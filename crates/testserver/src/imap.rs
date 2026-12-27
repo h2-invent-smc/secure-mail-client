@@ -111,6 +111,13 @@ pub struct Mailstore {
     /// `SEARCH SINCE` nach der `Date:`-Kopfzeile auswerten (sonst wie
     /// bisher überlesen). Für Tests des Abgleich-Umfangs (Feature 35).
     pub honor_since: bool,
+    /// APPEND legt die Nachricht ab, dann bricht die Verbindung ohne
+    /// Antwort ab (Übertragung mit unklarem Ausgang).
+    pub append_drops: bool,
+    /// `UID EXPUNGE` und `UID MOVE` scheitern mit NO.
+    pub remove_fails: bool,
+    /// Datumsangaben der empfangenen APPEND-Befehle.
+    pub append_dates: Vec<Option<String>>,
 }
 
 impl Default for Mailstore {
@@ -137,6 +144,9 @@ impl Default for Mailstore {
             store_fails: false,
             quiet_store: false,
             honor_since: false,
+            append_drops: false,
+            remove_fails: false,
+            append_dates: Vec::new(),
         };
         s.create("INBOX", &[]);
         s
@@ -348,6 +358,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                     let out = {
                         let st = cfg.store.lock().unwrap();
                         let condstore = st.condstore;
+                        let no_keywords = st.no_keywords;
                         st.mailboxes.iter().find(|m| m.name == name).map(|m| {
                             let mut o = format!(
                                 "* {} EXISTS\r\n* 0 RECENT\r\n* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n* OK [UIDVALIDITY {}] UIDs\r\n* OK [UIDNEXT {}] naechste UID\r\n",
@@ -355,6 +366,10 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                                 m.uidvalidity,
                                 m.uidnext
                             );
+                            o.push_str(&format!(
+                                "* OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft{})] dauerhaft\r\n",
+                                if no_keywords { "" } else { " \\*" }
+                            ));
                             if condstore {
                                 o.push_str(&format!(
                                     "* OK [HIGHESTMODSEQ {}] Stand\r\n",
@@ -391,6 +406,21 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                                 .await?;
                         }
                     }
+                    continue;
+                }
+                // RFC 3501 6.4.2: entfernt `\Deleted` nur, wenn das Postfach
+                // schreibend gewählt war.
+                "CLOSE" if selected.is_some() => {
+                    let name = selected.take().unwrap_or_default();
+                    if read_write {
+                        let mut st = cfg.store.lock().unwrap();
+                        st.plain_expunges += 1;
+                        st.mailbox(&name)
+                            .messages
+                            .retain(|m| !m.flags.iter().any(|f| f == "\\Deleted"));
+                    }
+                    s.write_all(format!("{tag} OK CLOSE erledigt\r\n").as_bytes())
+                        .await?;
                     continue;
                 }
                 "STATUS" => {
@@ -598,6 +628,10 @@ async fn append<S: AsyncRead + AsyncWrite + Unpin>(
             .collect(),
         _ => Vec::new(),
     };
+    let date = line
+        .split_once(") \"")
+        .and_then(|(_, r)| r.split_once('"'))
+        .map(|(d, _)| d.to_owned());
     let len: usize = line
         .rsplit_once('{')
         .and_then(|(_, r)| r.trim_end_matches('}').trim_end_matches('+').parse().ok())
@@ -609,6 +643,7 @@ async fn append<S: AsyncRead + AsyncWrite + Unpin>(
     let _ = read_line(s).await?;
     let ok = {
         let mut st = cfg.store.lock().unwrap();
+        st.append_dates.push(date);
         if st.append_fails {
             false
         } else if st.mailboxes.iter().any(|m| m.name == name) {
@@ -619,6 +654,9 @@ async fn append<S: AsyncRead + AsyncWrite + Unpin>(
             false
         }
     };
+    if cfg.store.lock().unwrap().append_drops {
+        return Err(std::io::ErrorKind::ConnectionAborted.into());
+    }
     if ok {
         s.write_all(format!("{tag} OK APPEND erledigt\r\n").as_bytes())
             .await?;
@@ -868,6 +906,7 @@ async fn uid_command<S: AsyncWrite + Unpin>(
                 let mut st = cfg.store.lock().unwrap();
                 st.write_commands += 1;
                 let allowed = match sub.as_str() {
+                    "MOVE" | "EXPUNGE" if st.remove_fails => false,
                     "MOVE" => !st.no_move,
                     "EXPUNGE" => !st.no_uidplus,
                     _ => true,

@@ -394,7 +394,7 @@ pub fn prepare(conn: &Connection, account: &str, draft: i64, fresh: &str) -> Res
     })
 }
 
-async fn find(session: &mut ImapSession, message_id: &str) -> Result<Vec<u32>> {
+pub(crate) async fn find(session: &mut ImapSession, message_id: &str) -> Result<Vec<u32>> {
     if !message_id.is_ascii()
         || message_id
             .chars()

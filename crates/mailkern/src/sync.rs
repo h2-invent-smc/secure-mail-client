@@ -66,7 +66,7 @@ fn special_use(name: &str, attrs: &[NameAttribute<'_>]) -> Option<SpecialUse> {
     None
 }
 
-fn flags_string<'a>(flags: impl Iterator<Item = Flag<'a>>) -> String {
+pub(crate) fn flags_string<'a>(flags: impl Iterator<Item = Flag<'a>>) -> String {
     let mut v: Vec<String> = flags
         .filter_map(|f| match f {
             Flag::Seen => Some("\\Seen".into()),
@@ -273,7 +273,7 @@ async fn push_marks<D: Db>(session: &mut ImapSession, account: &str, db: &D) -> 
 
 /// Lädt die angegebenen Nachrichten (Größe zuerst; zu große nur mit Kopf).
 /// Der Ordner muss ausgewählt sein. Gibt die Zahl neu abgelegter zurück.
-async fn download<D: Db>(
+pub(crate) async fn download<D: Db>(
     session: &mut ImapSession,
     account: &str,
     folder: i64,

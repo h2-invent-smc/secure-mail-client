@@ -131,8 +131,8 @@ describe("Gemeinsamer Posteingang", () => {
     await waitFor(() => expect(api.setMessageFlag).toHaveBeenCalledTimes(2));
     expect(api.setMessageFlag).toHaveBeenCalledWith("b", 11, [21, 22], "seen", true);
     expect(api.setMessageFlag).toHaveBeenCalledWith("a", 1, [10], "seen", true);
-    // Verschieben über Kontogrenzen: abgelehnt, keine Serveraktion.
-    expect(screen.queryByTestId("mehrere-verschieben")).toBeNull();
+    // Verschieben: Ordner beider Konten stehen zur Wahl (KontenVerschieben.test.ts).
+    expect(screen.getByTestId("mehrere-verschieben").querySelectorAll("optgroup")).toHaveLength(2);
     // Löschen: je Konto in den Papierkorb.
     await fireEvent.click(screen.getByTestId("mehrere-loeschen"));
     await waitFor(() => expect(api.deleteMessages).toHaveBeenCalledTimes(2));
@@ -141,7 +141,7 @@ describe("Gemeinsamer Posteingang", () => {
     expect(api.moveMessages).not.toHaveBeenCalled();
   });
 
-  it("Verschieben mehrerer Nachrichten nur innerhalb eines Kontos", async () => {
+  it("Verschieben mehrerer Nachrichten innerhalb eines Kontos", async () => {
     await oeffneGemeinsam();
     await fireEvent.click(row("Firma neu"));
     await fireEvent.click(row("Firma alt"), { ctrlKey: true });
