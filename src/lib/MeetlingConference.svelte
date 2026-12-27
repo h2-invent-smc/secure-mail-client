@@ -1,12 +1,12 @@
 <script lang="ts">
-  // Termin bearbeiten: Meetling-Konferenz erstellen und in Notiz und Ort
-  // eintragen. An Meetling geht nur die Wahl des Servers, kein Termininhalt.
+  // Termin bearbeiten: Option „Meetling-Konferenz“, standardmäßig aus. Nur
+  // wenn sie an ist, legt das Speichern des Termins eine Konferenz an
+  // (`ensure`) und trägt sie in Notiz und Ort ein. An Meetling geht nur die
+  // Wahl des Servers, kein Termininhalt.
   // Das Anlegen lässt sich nicht zurücknehmen und nicht gefahrlos
-  // wiederholen: kein automatischer zweiter Versuch, während des Anlegens
-  // bleibt der Dialog offen (`creating`).
-  import { onDestroy, tick } from "svelte";
+  // wiederholen: Nach einem Fehler ist die Option wieder aus, ein weiteres
+  // Speichern legt also nie unbemerkt eine zweite Konferenz an.
   import * as api from "./api";
-  import Icon from "./Icon.svelte";
 
   let {
     description = $bindable(),
@@ -19,59 +19,58 @@
   const MAX_NOTE = 8000;
   const exists = $derived(/Meetling-Konferenz\s+Teilnehmen:/.test(description));
 
-  let loading = $state(false);
+  let on = $state(false);
   let servers = $state<api.MeetlingServer[]>([]);
   let server = $state("");
   let error = $state("");
-  let info = $state("");
-  let select = $state<HTMLSelectElement | null>(null);
-  let alive = true;
-  onDestroy(() => (alive = false));
+  /** Laufende Abfrage der Server; das Speichern wartet darauf. */
+  let ready: Promise<void> | null = null;
 
-  async function add() {
-    error = info = "";
-    if (description.length > MAX_NOTE) {
-      error = "Die Notiz ist zu lang für die Konferenzdaten. Bitte zuerst kürzen.";
-      return;
-    }
-    loading = true;
+  function off(msg: string) {
+    on = false;
+    servers = [];
+    error = msg;
+  }
+
+  async function load() {
     try {
       const s = await api.meetlingGet();
-      if (!alive) return;
-      if (!s.url) {
-        error = "Du bist nicht bei Meetling angemeldet. Das geht unter Einstellungen → Meetling.";
-        return;
-      }
+      if (!s.url) return off("Du bist nicht bei Meetling angemeldet. Das geht unter Einstellungen → Meetling.");
       const list = await api.meetlingServers();
-      // Bearbeitung inzwischen abgebrochen: nichts mehr anlegen.
-      if (!alive) return;
-      if (list.length === 0) {
-        error = "Dein Meetling-Konto hat keinen Server für Konferenzen.";
-      } else if (list.length === 1) {
-        await create(list[0]!.id);
-      } else {
-        servers = list;
-        server = list[0]!.id;
-        void tick().then(() => select?.focus());
-      }
+      if (list.length === 0) return off("Dein Meetling-Konto hat keinen Server für Konferenzen.");
+      servers = list;
+      server = list[0]!.id;
     } catch (e) {
-      error = api.errorText(e);
-    } finally {
-      loading = false;
+      off(api.errorText(e));
     }
   }
 
-  async function create(id: string) {
-    error = info = "";
+  function toggle() {
+    error = "";
+    servers = [];
+    ready = on ? load() : null;
+  }
+
+  /** Vor dem Speichern: legt die Konferenz an, falls gewünscht. `false`:
+   *  gescheitert, der Termin wird nicht gespeichert. */
+  export async function ensure(): Promise<boolean> {
+    if (!on || exists) return true;
+    error = "";
     creating = true;
     try {
-      const c = await api.meetlingCreate(id);
-      servers = [];
+      await ready;
+      if (!on || !server) return false;
+      if (description.length > MAX_NOTE) {
+        error = "Die Notiz ist zu lang für die Konferenzdaten. Bitte zuerst kürzen.";
+        return false;
+      }
+      const c = await api.meetlingCreate(server);
       description = description.trim() ? `${description.trimEnd()}\n\n${c.text}` : c.text;
       if (!location.trim()) location = c.location;
-      info = "Konferenz erstellt und in die Notiz eingetragen. Zum Übernehmen den Termin speichern.";
+      return true;
     } catch (e) {
-      error = api.errorText(e);
+      off(`${api.errorText(e)} Der Termin ist noch nicht gespeichert.`);
+      return false;
     } finally {
       creating = false;
     }
@@ -79,26 +78,23 @@
 </script>
 
 <div class="meetling" data-testid="meetling">
-  {#if servers.length > 0}
-    <label>Meetling-Server
-      <select bind:value={server} bind:this={select} disabled={creating} data-testid="meetling-server">
-        {#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
-      </select>
+  {#if exists}
+    <p class="hint" data-testid="meetling-vorhanden">Dieser Termin enthält eine Meetling-Konferenz.</p>
+  {:else}
+    <label class="check">
+      <input type="checkbox" bind:checked={on} onchange={toggle} disabled={disabled || creating} aria-describedby={on ? "meetling-hinweis-termin" : undefined} data-testid="meetling-option" />
+      Meetling-Konferenz
     </label>
-    <div class="actions">
-      <button type="button" disabled={disabled || creating} onclick={() => create(server)} data-testid="meetling-erstellen">{creating ? "Wird erstellt …" : "Konferenz erstellen"}</button>
-      <button type="button" class="secondary" disabled={creating} onclick={() => (servers = [])}>Ohne Konferenz</button>
-    </div>
-  {:else if !exists}
-    <button type="button" class="secondary add" disabled={disabled || loading || creating} onclick={add} aria-describedby="meetling-sofort" data-testid="meetling-hinzufuegen">
-      <Icon name="video" size="s" /> {loading || creating ? "Wird erstellt …" : "Meetling-Konferenz hinzufügen"}
-    </button>
-    <p class="hint" id="meetling-sofort">Die Konferenz entsteht sofort in Meetling, auch wenn du den Termin danach nicht speicherst.</p>
-  {:else if !info}
-    <p class="hint" data-testid="meetling-vorhanden">Dieser Termin enthält bereits eine Meetling-Konferenz.</p>
+    {#if on && servers.length > 1}
+      <label>Meetling-Server
+        <select bind:value={server} disabled={disabled || creating} data-testid="meetling-server">
+          {#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    {#if on}<p class="hint" id="meetling-hinweis-termin">{creating ? "Konferenz wird erstellt …" : "Beim Speichern wird die Konferenz erstellt. Link und Einwahl kommen in die Notiz."}</p>{/if}
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if info}<p class="hint" role="status">{info}</p>{/if}
 </div>
 
 <style>
@@ -106,15 +102,11 @@
     display: grid;
     gap: var(--sp-1);
   }
-  .add {
-    display: inline-flex;
+  .check {
+    display: flex;
     align-items: center;
     gap: var(--sp-2);
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
+    color: var(--text);
   }
   .hint,
   .error {

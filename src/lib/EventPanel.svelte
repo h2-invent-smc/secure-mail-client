@@ -7,6 +7,7 @@
   import { recipientChip, recipientParts } from "./format";
   import Icon from "./Icon.svelte";
   import MeetlingConference from "./MeetlingConference.svelte";
+  import { isOwnMeetling } from "./meetlingLink";
   import LinkConfirm from "./LinkConfirm.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import { collectionColor } from "./davcolors";
@@ -55,6 +56,7 @@
   // Meetling-Konferenz wird gerade angelegt: Der Dialog bleibt offen, sonst
   // ginge der Link einer bereits angelegten Konferenz verloren.
   let creating = $state(false);
+  let meetling = $state<{ ensure: () => Promise<boolean> } | null>(null);
 
   // Formular
   let summary = $state("");
@@ -99,6 +101,13 @@
     pinnedTop = dialog?.getBoundingClientRect().top ?? 0;
     confirmLink = n;
   }
+  // Links zur eigenen Meetling-Installation öffnen ohne Rückfrage. Bis die
+  // Adresse bekannt ist (oder ohne Anmeldung), gilt die Bestätigung.
+  let meetlingUrl = $state<string | null>(null);
+  void Promise.resolve()
+    .then(() => api.meetlingGet())
+    .then((s) => (meetlingUrl = s?.url ?? null))
+    .catch(() => {});
   async function openLink(n: number) {
     if (!item) return;
     error = "";
@@ -377,23 +386,28 @@
   }
 
   async function save() {
-    if (creating) return;
+    if (busy || creating) return;
     error = "";
     info = "";
-    const ev = input();
+    let ev = input();
     if (!ev) return;
     const rec = recurrenceChange();
     if (rec === null) return;
-    if (item && recurringItem) {
-      ev.scope = scope === "occurrence" && occurrence ? { kind: "occurrence", start: occurrence.start } : { kind: "series" };
-    }
-    if (rec) ev.recurrence = rec;
-    if (ev.scope || ev.recurrence) ev.tz = api.localZone();
     const coll = item?.collectionId ?? collectionId;
     if (coll === null) {
       error = "Kein beschreibbarer Kalender vorhanden (abonnierte Kalender sind nur lesbar).";
       return;
     }
+    // Erst wenn der Termin gültig ist: Konferenz anlegen (Option an) und
+    // Notiz und Ort neu übernehmen.
+    if (meetling && !(await meetling.ensure())) return;
+    ev = input();
+    if (!ev) return;
+    if (item && recurringItem) {
+      ev.scope = scope === "occurrence" && occurrence ? { kind: "occurrence", start: occurrence.start } : { kind: "series" };
+    }
+    if (rec) ev.recurrence = rec;
+    if (ev.scope || ev.recurrence) ev.tz = api.localZone();
     busy = true;
     try {
       const mailing = (ev.attendees?.length ?? 0) > 0 || removedAttendees > 0 || (scope === "occurrence" && ownInvite);
@@ -705,7 +719,7 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
-        <MeetlingConference bind:description bind:location bind:creating disabled={busy} />
+        <MeetlingConference bind:this={meetling} bind:description bind:location bind:creating disabled={busy} />
         {#if item?.server?.htmlDescription}
           <p class="hint" data-testid="notiz-html-hinweis">Die Notiz liegt auch formatiert vor. Änderst du sie, gilt danach nur noch dieser Text.</p>
         {/if}
@@ -786,7 +800,7 @@
           </label>
         {/if}
         <div class="actions">
-          <button type="submit" disabled={busy || creating}>{busy ? "Wird gespeichert …" : "Speichern"}</button>
+          <button type="submit" disabled={busy || creating}>{busy || creating ? "Wird gespeichert …" : "Speichern"}</button>
           <button type="button" class="secondary" disabled={creating} onclick={cancelEdit}>Abbrechen</button>
         </div>
         <p class="hint">Wird direkt auf dem Server gespeichert.</p>
@@ -860,6 +874,7 @@
                     <LinkConfirm
                       {href}
                       pending={confirmLink === i + 1}
+                      direct={isOwnMeetling(href, meetlingUrl)}
                       onask={() => askLink(i + 1)}
                       onconfirm={() => void openLink(i + 1)}
                       oncancel={() => (confirmLink = null)}

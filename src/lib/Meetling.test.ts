@@ -17,6 +17,9 @@ vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
   return {
     ...real,
+    davItem: vi.fn(async (id: number) => ({ kind: "event", id, collectionId: 1, server: { summary: "Abstimmung", location: "", description: "x", allDay: false, start: 1796374800, end: 1796378400, startDate: null, endDate: null, recurring: false, links: ["https://meet.example.org/join/a1", "https://boese.example.com/join/a1"], htmlDescription: false }, mine: null, pending: null, pendingError: null })),
+    davEventHtml: vi.fn(async () => ({ url: "smc-html://localhost/a", token: "a", links: [], remoteImages: 0, loadedImages: 0 })),
+    davOpenLink: vi.fn(async () => {}),
     davSaveEvent: vi.fn(async () => ({ id: 7, outcome: "sent" })),
     meetlingGet: vi.fn(),
     meetlingLogin: vi.fn(),
@@ -32,6 +35,7 @@ vi.mock("./api", async (orig) => {
 
 import * as api from "./api";
 import EventPanel from "./EventPanel.svelte";
+import { isOwnMeetling } from "./meetlingLink";
 import MeetlingSettings from "./MeetlingSettings.svelte";
 import Settings from "./Settings.svelte";
 
@@ -151,94 +155,180 @@ describe("Termin", () => {
     });
   const notiz = () => screen.getByLabelText("Notiz") as HTMLTextAreaElement;
   const ort = () => screen.getByLabelText("Ort") as HTMLInputElement;
-  const klick = () => fireEvent.click(screen.getByTestId("meetling-hinzufuegen"));
+  const option = () => screen.getByTestId("meetling-option") as HTMLInputElement;
+  const titel = () => fireEvent.input(screen.getByTestId("titel"), { target: { value: "Abstimmung" } });
+  const speichern = () => fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+  const gespeichert = () => vi.mocked(api.davSaveEvent).mock.calls[0]![2];
 
-  it("erstellt die Konferenz und speichert Link und Ort im Termin", async () => {
+  it("Option ist aus: Termin ohne Konferenz, Meetling wird nicht angefragt", async () => {
     neu();
-    await fireEvent.input(screen.getByTestId("titel"), { target: { value: "Abstimmung" } });
+    await titel();
+    expect(option().checked).toBe(false);
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalledTimes(1));
+    expect(gespeichert().description).toBe("");
+    expect(gespeichert().location).toBe("");
+    expect(api.meetlingServers).not.toHaveBeenCalled();
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
+  });
+
+  it("Option an: erst das Speichern legt an; Link und Ort stehen im Termin", async () => {
+    neu();
+    await titel();
     await fireEvent.input(notiz(), { target: { value: "Agenda\n" } });
-    await klick();
-    await waitFor(() => expect(notiz().value).toBe(`Agenda\n\n${KONF.text}`));
+    await fireEvent.click(option());
+    await waitFor(() => expect(api.meetlingServers).toHaveBeenCalled());
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalledTimes(1));
     expect(api.meetlingCreate).toHaveBeenCalledExactlyOnceWith("1");
-    expect(ort().value).toBe("Meetling Konferenz");
-    // Keine zweite Konferenz im selben Termin.
-    expect(screen.queryByTestId("meetling-hinzufuegen")).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
-    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalled());
-    const ev = vi.mocked(api.davSaveEvent).mock.calls[0]![2];
-    expect(ev.description).toContain(KONF.url);
-    expect(ev.location).toBe("Meetling Konferenz");
+    expect(gespeichert().description).toBe(`Agenda\n\n${KONF.text}`);
+    expect(gespeichert().location).toBe("Meetling Konferenz");
+  });
+
+  it("wieder ausgeschaltet oder Termin ungültig: nichts wird angelegt", async () => {
+    neu();
+    await fireEvent.click(option());
+    await waitFor(() => expect(api.meetlingServers).toHaveBeenCalled());
+    // Ohne Titel.
+    await fireEvent.submit(document.querySelector("form")!);
+    await screen.findByText("Bitte einen Titel eingeben.");
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
+    await titel();
+    await fireEvent.click(option());
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalledTimes(1));
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
   });
 
   it("überschreibt einen eingetragenen Ort nicht", async () => {
     neu();
+    await titel();
     await fireEvent.input(ort(), { target: { value: "Raum 2" } });
-    await klick();
-    await waitFor(() => expect(notiz().value).toBe(KONF.text));
-    expect(ort().value).toBe("Raum 2");
+    await fireEvent.click(option());
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalled());
+    expect(gespeichert().location).toBe("Raum 2");
+    expect(gespeichert().description).toBe(KONF.text);
   });
 
-  it("mehrere Server: erst wählen, dann anlegen", async () => {
+  it("mehrere Server: Auswahl unter der Option", async () => {
     vi.mocked(api.meetlingServers).mockResolvedValue([{ id: "1", name: "Haupt" }, { id: "2", name: "Zweit" }]);
     neu();
-    await klick();
-    const wahl = await screen.findByTestId("meetling-server");
-    expect(api.meetlingCreate).not.toHaveBeenCalled();
-    await fireEvent.change(wahl, { target: { value: "2" } });
-    await fireEvent.click(screen.getByTestId("meetling-erstellen"));
-    await waitFor(() => expect(notiz().value).toBe(KONF.text));
+    await titel();
+    await fireEvent.click(option());
+    await fireEvent.change(await screen.findByTestId("meetling-server"), { target: { value: "2" } });
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalled());
     expect(api.meetlingCreate).toHaveBeenCalledExactlyOnceWith("2");
   });
 
-  it("nicht angemeldet, kein Server, zu lange Notiz: nichts wird angelegt", async () => {
+  it("nicht angemeldet, kein Server: Meldung, Option geht aus", async () => {
     neu();
     vi.mocked(api.meetlingGet).mockResolvedValueOnce(AB);
-    await klick();
+    await fireEvent.click(option());
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("nicht bei Meetling angemeldet"));
+    expect(option().checked).toBe(false);
     vi.mocked(api.meetlingServers).mockResolvedValueOnce([]);
-    await klick();
+    await fireEvent.click(option());
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("keinen Server"));
-    await fireEvent.input(notiz(), { target: { value: "x".repeat(8001) } });
-    await klick();
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("zu lang"));
-    expect(api.meetlingCreate).not.toHaveBeenCalled();
+    expect(option().checked).toBe(false);
   });
 
-  it("Fehler beim Anlegen: Meldung, Termin unverändert, kein zweiter Versuch", async () => {
+  it("zu lange Notiz: weder Konferenz noch Speichern", async () => {
+    neu();
+    await titel();
+    await fireEvent.input(notiz(), { target: { value: "x".repeat(8001) } });
+    await fireEvent.click(option());
+    await speichern();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("zu lang"));
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
+    expect(api.davSaveEvent).not.toHaveBeenCalled();
+  });
+
+  it("Fehler beim Anlegen: nicht gespeichert, nächstes Speichern ohne zweiten Versuch", async () => {
     vi.mocked(api.meetlingCreate).mockRejectedValue("Unklar, ob die Konferenz angelegt wurde.");
     neu();
-    await klick();
+    await titel();
+    await fireEvent.click(option());
+    await speichern();
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Unklar"));
+    expect(api.davSaveEvent).not.toHaveBeenCalled();
+    expect(option().checked).toBe(false);
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalledTimes(1));
     expect(api.meetlingCreate).toHaveBeenCalledTimes(1);
-    expect(notiz().value).toBe("");
-    expect(ort().value).toBe("");
+  });
+
+  it("Speichern scheitert nach dem Anlegen: Link bleibt, keine zweite Konferenz", async () => {
+    vi.mocked(api.davSaveEvent).mockRejectedValueOnce("Server nicht erreichbar.");
+    neu();
+    await titel();
+    await fireEvent.click(option());
+    await speichern();
+    await screen.findByText("Server nicht erreichbar.");
+    expect(notiz().value).toBe(KONF.text);
+    await speichern();
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalledTimes(2));
+    expect(api.meetlingCreate).toHaveBeenCalledTimes(1);
   });
 
   it("während des Anlegens lässt sich der Termin nicht schließen", async () => {
     const o = offen<api.MeetlingConference>();
     vi.mocked(api.meetlingCreate).mockReturnValue(o.p);
     neu();
-    await klick();
+    await titel();
+    await fireEvent.click(option());
+    await speichern();
     await waitFor(() => expect(api.meetlingCreate).toHaveBeenCalled());
     await waitFor(() => expect((screen.getByRole("button", { name: "Abbrechen" }) as HTMLButtonElement).disabled).toBe(true));
     await fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     await fireEvent.click(screen.getByRole("button", { name: "Schließen" }));
     expect(onclose).not.toHaveBeenCalled();
     o.ok(KONF);
-    await waitFor(() => expect(notiz().value).toBe(KONF.text));
-    await fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
-    expect(onclose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("Links im Termin", () => {
+  const ansicht = () =>
+    render(EventPanel, { itemId: 7, day: null, calendars: kalender as api.DavCollection[], onclose: () => {}, onchanged: () => {} });
+
+  it("eigene Installation öffnet sofort, fremde Ziele erst nach Bestätigung", async () => {
+    ansicht();
+    await waitFor(() => expect(screen.getAllByTestId("termin-link-oeffnen").map((b) => b.textContent)).toEqual(["Öffnen", "Öffnen …"]));
+    const [eigen, fremd] = screen.getAllByTestId("termin-link-oeffnen");
+    await fireEvent.click(eigen!);
+    await waitFor(() => expect(api.davOpenLink).toHaveBeenCalledExactlyOnceWith(7, 1));
+    await fireEvent.click(fremd!);
+    expect(api.davOpenLink).toHaveBeenCalledTimes(1);
+    await fireEvent.click(await screen.findByTestId("termin-link-ja"));
+    expect(api.davOpenLink).toHaveBeenLastCalledWith(7, 2);
   });
 
-  it("vor dem Anlegen abgebrochen: keine Konferenz", async () => {
-    const o = offen<api.MeetlingServer[]>();
-    vi.mocked(api.meetlingServers).mockReturnValue(o.p);
-    const r = neu();
-    await klick();
-    await waitFor(() => expect(api.meetlingServers).toHaveBeenCalled());
-    r.unmount();
-    o.ok([{ id: "1", name: "Haupt" }]);
-    await new Promise((f) => setTimeout(f, 10));
-    expect(api.meetlingCreate).not.toHaveBeenCalled();
+  it("ohne Anmeldung bei Meetling bleibt die Bestätigung", async () => {
+    vi.mocked(api.meetlingGet).mockResolvedValue(AB);
+    ansicht();
+    await fireEvent.click((await screen.findAllByTestId("termin-link-oeffnen"))[0]!);
+    expect(await screen.findByTestId("termin-link-ja")).toBeTruthy();
+    expect(api.davOpenLink).not.toHaveBeenCalled();
+  });
+
+  it("nur der exakte Ursprung über HTTPS gilt als eigen", () => {
+    const base = "https://meet.example.org/";
+    expect(isOwnMeetling("https://meet.example.org/join/a1", base)).toBe(true);
+    for (const h of [
+      "http://meet.example.org/join/a1",
+      "https://meet.example.org:8443/join/a1",
+      "https://meet.example.org.boese.example.com/",
+      "https://x.meet.example.org/",
+      "https://meet.example.org@boese.example.com/",
+      "https://meet.example.org\\@boese.example.com/",
+      "javascript:alert(1)",
+      "",
+    ]) {
+      expect(isOwnMeetling(h, base), h).toBe(false);
+    }
+    expect(isOwnMeetling("https://meet.example.org/", null)).toBe(false);
   });
 });

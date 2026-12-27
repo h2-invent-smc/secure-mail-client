@@ -5,17 +5,19 @@ Konferenzen einer Meetling-Installation (jitsi-admin) lassen sich in Kalenderter
 ## Bedienung
 
 1. Einstellungen → Meetling: Adresse der Installation eingeben und anmelden. Es öffnet sich ein eigenes Fenster mit der gewohnten Anmeldung, auch mit SSO und zweitem Faktor.
-2. Termin anlegen oder bearbeiten: „Meetling-Konferenz hinzufügen“. Bei mehreren Servern erscheint eine Auswahl. Teilnahmelink, Einwahl und Bearbeitungslink kommen in die Notiz, „Meetling Konferenz“ in den Ort, falls er leer ist.
-3. Termin speichern. Eingeladene erhalten den Link mit der Einladung.
+2. Termin anlegen oder bearbeiten und die Option „Meetling-Konferenz“ einschalten. Sie ist standardmäßig aus; ohne sie entsteht keine Konferenz. Bei mehreren Servern erscheint eine Auswahl.
+3. Termin speichern. Dabei entsteht die Konferenz: Teilnahmelink, Einwahl und Bearbeitungslink kommen in die Notiz, „Meetling Konferenz“ in den Ort, falls er leer ist. Eingeladene erhalten den Link mit der Einladung.
+4. Teilnehmen: „Öffnen“ unter „Links in diesem Termin“ startet die Konferenz im Browser des Systems.
 
-Die Konferenz entsteht sofort. Wird der Termin danach verworfen oder gelöscht, bleibt sie in Meetling bestehen; die Schnittstelle kennt kein Löschen.
+Wird der Termin später gelöscht, bleibt sie in Meetling bestehen; die Schnittstelle kennt kein Löschen.
 
 ## Schutzgrenzen
 
 - **Anmeldefenster:** privater Modus, nur HTTPS, keine Downloads, keine weiteren Fenster, keine Rechte an der App (`capabilities/default.json` gilt nur für `main`). Der Titel nennt den Host der Seite. Übernommen wird nur die Antwort des exakten Anmelde-Endpunkts der eingegebenen Adresse. Nach fünf Minuten, beim Sperren und beim Schließen der Einstellungen schließt es sich.
 - **Token:** im Schlüsselbund des Systems; ohne Schlüsselbund nur bis zur Sperre im Arbeitsspeicher. Die Oberfläche erhält es nicht. Ausnahme ist der Ersatzweg „Im Browser anmelden“: Dort fügt der Nutzer die Antwort selbst ein. Adresse und Anzeigename liegen im Tresor.
 - **Daten an Meetling:** Token und Server-ID. Titel, Zeit, Notiz und Teilnehmer werden nicht übertragen.
-- **Kein zweiter Versuch:** Bricht die Verbindung beim Anlegen ab, meldet die App, dass der Ausgang unklar ist. Automatisch wiederholt wird nichts.
+- **Links ohne Rückfrage:** Im Termin öffnen Links zur eigenen Installation sofort. Dazu müssen HTTPS, Host und Port der angemeldeten Installation genau übereinstimmen. Alle anderen Links, auch zu fremden Meetling-Installationen, werden weiter bestätigt, in Mails immer.
+- **Kein zweiter Versuch:** Bricht die Verbindung beim Anlegen ab, meldet die App, dass der Ausgang unklar ist, speichert den Termin nicht und schaltet die Option aus. Automatisch wiederholt wird nichts.
 - **Abmelden:** nur auf diesem Gerät oder überall. „Überall“ widerruft das Token auf dem Server; es gilt je Nutzer, also auch für das Outlook-Add-in.
 
 ## Mit Relay
