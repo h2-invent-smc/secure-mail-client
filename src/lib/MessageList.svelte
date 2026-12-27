@@ -84,8 +84,9 @@
     onflag?: (ids: number[], flagged: boolean) => void;
     /** #193: Entwurfsordner: Entwurf bearbeiten (Doppelklick, Kontextmenü). */
     onedit?: (id: number) => void;
-    /** #192: Zielordner für das Kontextmenü (bzw. warum es keine gibt). */
-    moveTargetsFor?: (ids: number[]) => { targets: { id: number; label: string }[]; hint: string };
+    /** #192: Zielordner für das Kontextmenü (bzw. warum es keine gibt);
+     *  `group`: Name des Kontos als Überschrift, wenn es mehrere gibt. */
+    moveTargetsFor?: (ids: number[]) => { targets: { id: number; label: string; group?: string }[]; hint: string };
     /** #192: Kontextmenü: Nachrichten in den Ordner verschieben. */
     onmove?: (ids: number[], target: number) => void;
     /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
@@ -138,6 +139,8 @@
       const ids = marked.length > 1 && marked.includes(press.id) ? [...marked] : [press.id];
       const first = messages.find((m) => m.id === press!.id);
       msgDrag.ids = ids;
+      const at = messages.filter((m) => ids.includes(m.id)).map((m) => (m as { folderId?: number }).folderId);
+      msgDrag.sources = [...new Set(at.filter((f) => f !== undefined))];
       msgDrag.label = ids.length > 1 ? `${ids.length} Nachrichten` : listSubject(first?.subject ?? "");
       msgDrag.active = true;
       window.getSelection()?.removeAllRanges();
@@ -867,8 +870,11 @@
             bind:this={subEl}
             data-testid="ctx-zielordner"
           >
-            {#each move.targets as t (t.id)}
-              <button type="button" role="menuitem" tabindex="-1" title={t.label} onclick={() => chooseTarget(t.id)}>
+            {#each move.targets as t, i (t.id)}
+              {#if t.group && t.group !== move.targets[i - 1]?.group}
+                <p class="ctxgroup" role="presentation" data-testid="ctx-zielkonto">{t.group}</p>
+              {/if}
+              <button type="button" role="menuitem" tabindex="-1" title={t.group ? `${t.group} · ${t.label}` : t.label} aria-label={t.group ? `${t.label}, Konto ${t.group}` : undefined} onclick={() => chooseTarget(t.id)}>
                 <Icon name="folder" size="s" /><span class="ctxlabel">{t.label}</span>
               </button>
             {/each}
@@ -940,6 +946,16 @@
     max-width: 240px;
     padding: 0 var(--sp-2) var(--sp-1);
     font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .ctxgroup {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-2) var(--sp-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-xs);
+    font-weight: 600;
     color: var(--text-2);
   }
   .submenu {

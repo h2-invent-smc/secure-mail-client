@@ -108,6 +108,21 @@ pub enum Error {
     )]
     DeleteUnsupported,
 
+    #[error(
+        "Der Server des Zielkontos hat die Nachricht nicht angenommen. Das Original liegt unverändert im bisherigen Ordner."
+    )]
+    TransferRefused,
+
+    #[error(
+        "Die Verbindung zum Zielkonto brach während der Übertragung ab. Das Original liegt unverändert im bisherigen Ordner; im Zielordner kann schon eine Kopie liegen."
+    )]
+    TransferUnclear,
+
+    #[error(
+        "Die Nachricht liegt im Zielordner, aber das Original ließ sich nicht entfernen. Sie ist jetzt in beiden Konten vorhanden."
+    )]
+    TransferOriginalKept,
+
     #[error("Verschlüsseln oder Signieren ist fehlgeschlagen.")]
     Encryption,
 

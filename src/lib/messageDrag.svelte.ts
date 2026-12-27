@@ -15,6 +15,9 @@ export const msgDrag = $state({
   active: false,
   /** Gezogene Nachrichten (lokale IDs). */
   ids: [] as number[],
+  /** Ordner, in denen sie liegen, soweit die Liste ihn je Zeile kennt
+   *  (gemeinsamer Posteingang). */
+  sources: [] as number[],
   /** Kurzer Text am Zeiger. */
   label: "",
   x: 0,
@@ -36,6 +39,7 @@ export function dropTargetAt(x: number, y: number): { accountId: string; folderI
 export function resetDrag() {
   msgDrag.active = false;
   msgDrag.ids = [];
+  msgDrag.sources = [];
   msgDrag.label = "";
   msgDrag.over = null;
 }

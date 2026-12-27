@@ -690,6 +690,20 @@ export const deleteFolder = (accountId: string, folderId: number, confirmed: num
   invoke<void>("delete_folder", { accountId, folderId, confirmed });
 export const moveMessages = (accountId: string, folderId: number, messageIds: number[], targetFolderId: number) =>
   invoke<number>("move_messages", { accountId, folderId, messageIds, targetFolderId });
+/** Ergebnis von `transferMessages`: vollständig verschobene Nachrichten und
+ *  der erste Fehler (alle übrigen liegen noch im Quellordner). */
+export interface TransferReport {
+  moved: number[];
+  error: string | null;
+}
+/** In einen Ordner eines anderen Kontos verschieben. */
+export const transferMessages = (
+  accountId: string,
+  folderId: number,
+  messageIds: number[],
+  targetAccountId: string,
+  targetFolderId: number,
+) => invoke<TransferReport>("transfer_messages", { accountId, folderId, messageIds, targetAccountId, targetFolderId });
 export const archiveMessages = (accountId: string, folderId: number, messageIds: number[]) =>
   invoke<number>("archive_messages", { accountId, folderId, messageIds });
 export const setMessageFlag = (accountId: string, folderId: number, messageIds: number[], flag: "flagged" | "seen", on: boolean) =>

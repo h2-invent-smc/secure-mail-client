@@ -791,6 +791,7 @@ pub fn run() {
             tray::autostart_set,
             tray::tray_available,
             mail::move_messages,
+            mail::transfer_messages,
             mail::create_folder,
             mail::rename_folder,
             mail::folder_delete_check,

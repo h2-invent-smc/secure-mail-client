@@ -114,3 +114,15 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   - den Umfang legt allein der Relay fest; die App führt ihn vollständig aus, eine lokale
     Begrenzung gibt es nicht (Entscheidung 2026-12-20, #186);
   - „vollständig gelöscht“ wird nur bei Erfolg gemeldet.
+
+## Verschieben zwischen Konten (#203)
+
+- IMAP kennt kein Verschieben über Kontogrenzen. Die App lädt das Original, legt es im Zielordner ab
+  und entfernt es erst nach der Bestätigung des Zielservers. Danach liegt der Inhalt beim Anbieter des
+  Zielkontos.
+- Bricht der Vorgang dazwischen ab (Netz, Sperre), bleibt das Original. Im Zielordner kann dann schon
+  eine Kopie liegen, die beim erneuten Verschieben doppelt erscheint. Die App sucht bewusst nicht nach
+  vorhandenen Kopien: Zeigen zwei Konten auf dasselbe Postfach, wäre der Treffer das Original.
+- Verschlüsselte Nachrichten bleiben verschlüsselt. Lesbar sind sie nur, wenn im Zielkonto der passende
+  private Schlüssel hinterlegt ist; darauf weist eine Rückfrage hin.
+- Nachrichten über 25 MiB werden nicht verschoben.
