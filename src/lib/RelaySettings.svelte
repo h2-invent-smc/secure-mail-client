@@ -267,11 +267,14 @@
           {#each preview.dav as d (d.id)}
             <li>Kalender und Kontakte <b>{d.name}</b> ({d.url}){d.exists ? " – wird aktualisiert" : ""}</li>
           {/each}
+          {#if preview.sip}
+            <li>Telefon (SIP) <b>{preview.sip.username}</b> ({preview.sip.server}){preview.sip.exists ? " – wird aktualisiert" : ""}</li>
+          {/if}
         </ul>
         {#if preview.released > 0}
           <p class="hint">{preview.released} bisher vom Relay eingerichtete Einträge sind nicht mehr enthalten. Sie bleiben erhalten und sind danach wieder bearbeitbar.</p>
         {/if}
-        <p class="hint">Vor dem Speichern meldet sich die App bei jedem Server an. Danach startet sie neu.</p>
+        <p class="hint">Vor dem Speichern meldet sich die App bei jedem Mail- und Kalenderserver an. Danach startet sie neu.</p>
         <div class="actions">
           <button type="button" disabled={cfgBusy} onclick={applyConfig} data-testid="relay-config-anwenden">
             {cfgBusy ? "Wird angewendet …" : "Anwenden und neu starten"}

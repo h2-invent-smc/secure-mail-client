@@ -1,0 +1,213 @@
+// Telefon: Reiter, Anrufanzeige (entsperrt und gesperrt) und Einstellungen.
+// Nur synthetische Daten.
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const ZUGANG = { server: "sip.example.org", port: 5060, domain: null, username: "200", authUsername: null, displayName: null };
+const LEER = { microphone: null, speaker: null, ringer: null };
+
+let onState: ((v: api.PhoneView) => void) | undefined;
+let onLocked: ((r: api.LockReason) => void) | undefined;
+
+vi.mock("./api", async (orig) => {
+  const real = await orig<typeof import("./api")>();
+  return {
+    ...real,
+    status: vi.fn(async () => ({ initialized: true, unlocked: false, autoLockMinutes: 15 })),
+    hwtokenStatus: vi.fn(async () => ({ factors: [], present: [], systemDialog: false })),
+    onLocked: vi.fn(async (cb: (r: api.LockReason) => void) => {
+      onLocked = cb;
+      return () => {};
+    }),
+    onPhoneState: vi.fn(async (cb: (v: api.PhoneView) => void) => {
+      onState = cb;
+      return () => {};
+    }),
+    onPhoneEnded: vi.fn(async () => () => {}),
+    onPhoneHistory: vi.fn(async () => () => {}),
+    phoneStatus: vi.fn(),
+    phoneAnswer: vi.fn(async () => {}),
+    phoneHangup: vi.fn(async () => {}),
+    phoneMute: vi.fn(async () => {}),
+    phoneKey: vi.fn(async () => {}),
+    phoneDial: vi.fn(async () => {}),
+    phoneSettingsGet: vi.fn(),
+    phoneAccountSave: vi.fn(),
+    phoneAccountRemove: vi.fn(),
+    phoneLocalSet: vi.fn(),
+    phoneDevices: vi.fn(async () => ({ inputs: [{ id: "m1", name: "Headset" }], outputs: [{ id: "l1", name: "Boxen" }] })),
+    phoneTestSound: vi.fn(async () => {}),
+    phoneContacts: vi.fn(async () => [
+      { id: 1, name: "Erika Beispiel", phones: [{ kind: "work", value: "+49 30 123456" }] },
+      { id: 2, name: "Max Muster", phones: [{ kind: "cell", value: "0170 9999" }, { kind: "home", value: "030 777" }] },
+    ]),
+    phoneHistory: vi.fn(async () => [
+      { incoming: true, number: "030123456", name: "Erika Beispiel", remoteName: null, at: 1798300000, seconds: 0, outcome: "missed" },
+      { incoming: false, number: "", name: null, remoteName: null, at: 1798200000, seconds: 65, outcome: "answered" },
+    ]),
+    phoneHistoryClear: vi.fn(async () => {}),
+  };
+});
+
+import * as api from "./api";
+import App from "../App.svelte";
+import CallOverlay from "./CallOverlay.svelte";
+import Phone from "./Phone.svelte";
+import { duration, phone } from "./phone.svelte";
+import PhoneSettings from "./PhoneSettings.svelte";
+
+const BEREIT: api.PhoneView = { configured: true, registration: { state: "online" }, call: null };
+const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false };
+const EINST: api.PhoneSettings = { account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  onState = onLocked = undefined;
+  phone.view = structuredClone(BEREIT);
+  vi.mocked(api.phoneStatus).mockResolvedValue(BEREIT);
+  vi.mocked(api.phoneSettingsGet).mockResolvedValue(EINST);
+  vi.mocked(api.phoneLocalSet).mockImplementation(async (locked, devices) => ({ ...EINST, locked, devices }));
+});
+afterEach(cleanup);
+
+describe("Anrufanzeige", () => {
+  it("eingehend: Name und Nummer, annehmen und ablehnen, kein Fokus", async () => {
+    render(CallOverlay);
+    expect(screen.queryByTestId("anruf")).toBeNull();
+    phone.view = { ...BEREIT, call: ANRUF };
+    expect((await screen.findByTestId("anruf-wer")).textContent).toBe("Erika Beispiel");
+    expect(screen.getByTestId("anruf").textContent).toContain("+4930123456");
+    expect(screen.getByTestId("anruf").contains(document.activeElement)).toBe(false);
+    await fireEvent.click(screen.getByTestId("anruf-annehmen"));
+    expect(api.phoneAnswer).toHaveBeenCalledWith(7);
+    await fireEvent.click(screen.getByTestId("anruf-ablehnen"));
+    expect(api.phoneHangup).toHaveBeenCalledWith(7);
+  });
+
+  it("Fehler beim Annehmen (kein Mikrofon) wird gezeigt, es klingelt weiter", async () => {
+    vi.mocked(api.phoneAnswer).mockRejectedValueOnce("Das Mikrofon lässt sich nicht öffnen.");
+    phone.view = { ...BEREIT, call: { ...ANRUF, name: null } };
+    render(CallOverlay);
+    expect(screen.getByTestId("anruf").textContent).toContain("laut Netz „Netzname“");
+    await fireEvent.click(screen.getByTestId("anruf-annehmen"));
+    await waitFor(() => expect(screen.getByTestId("anruf").textContent).toContain("Mikrofon lässt sich nicht öffnen"));
+    expect(screen.getByTestId("anruf-annehmen")).toBeTruthy();
+  });
+
+  it("Gespräch: Dauer, stumm, Tasten, auflegen", async () => {
+    phone.view = { ...BEREIT, call: { ...ANRUF, phase: "active", since: Math.floor(Date.now() / 1000) - 65 } };
+    render(CallOverlay);
+    expect(screen.getByTestId("anruf-status").textContent).toMatch(/^1:0[5-7]$/);
+    await fireEvent.click(screen.getByTestId("anruf-stumm"));
+    expect(api.phoneMute).toHaveBeenCalledWith(7, true);
+    await fireEvent.click(screen.getByTestId("anruf-tasten"));
+    await fireEvent.click(within(screen.getByRole("group", { name: "Tastenwahl" })).getByRole("button", { name: "5" }));
+    expect(api.phoneKey).toHaveBeenCalledWith(7, "5");
+    await fireEvent.click(screen.getByTestId("anruf-auflegen"));
+    expect(api.phoneHangup).toHaveBeenCalledWith(7);
+    expect(duration(3725)).toBe("1:02:05");
+  });
+
+  it("gesperrt: Anruf erscheint mit Nummer; beim Sperren verschwindet der Name sofort", async () => {
+    render(App);
+    await screen.findByText("Gesperrt");
+    await waitFor(() => expect(onState).toBeTruthy());
+    onState!({ ...BEREIT, call: { ...ANRUF, name: null, remoteName: null } });
+    expect((await screen.findByTestId("anruf-wer")).textContent).toBe("+4930123456");
+    await fireEvent.click(screen.getByTestId("anruf-annehmen"));
+    expect(api.phoneAnswer).toHaveBeenCalledWith(7);
+
+    onState!({ ...BEREIT, call: ANRUF });
+    await waitFor(() => expect(screen.getByTestId("anruf-wer").textContent).toBe("Erika Beispiel"));
+    // Kern antwortet nicht: Der Name muss trotzdem weg sein.
+    vi.mocked(api.phoneStatus).mockReturnValue(new Promise(() => {}));
+    onLocked!("manual");
+    await waitFor(() => expect(screen.getByTestId("anruf-wer").textContent).toBe("+4930123456"));
+    expect(document.body.textContent).not.toContain("Erika");
+    expect(document.body.textContent).not.toContain("Netzname");
+  });
+});
+
+describe("Reiter Telefon", () => {
+  const go = () => render(Phone, { onmode: () => {} });
+
+  it("Anrufliste und Kontakte mit Anrufknopf", async () => {
+    go();
+    const rows = await screen.findAllByTestId("telefon-anruf");
+    expect(rows[0]!.textContent).toContain("Verpasst");
+    expect(rows[1]!.textContent).toContain("Unbekannte Nummer");
+    expect(within(rows[1]!).queryByRole("button")).toBeNull();
+    await fireEvent.click(within(rows[0]!).getByRole("button", { name: "Erika Beispiel anrufen" }));
+    expect(api.phoneDial).toHaveBeenCalledWith("030123456");
+    await fireEvent.click(screen.getByTestId("telefon-kontakte"));
+    await fireEvent.click(await screen.findByRole("button", { name: "Max Muster (Privat) anrufen" }));
+    expect(api.phoneDial).toHaveBeenLastCalledWith("030 777");
+  });
+
+  it("wählt eine Nummer oder den eindeutigen Kontakt", async () => {
+    go();
+    await screen.findAllByTestId("telefon-anruf");
+    const f = screen.getByTestId("telefon-nummer");
+    await fireEvent.click(within(screen.getByRole("group", { name: "Wähltasten" })).getByRole("button", { name: "1" }));
+    await fireEvent.click(within(screen.getByRole("group", { name: "Wähltasten" })).getByRole("button", { name: "0" }));
+    await fireEvent.click(screen.getByTestId("telefon-anrufen"));
+    expect(api.phoneDial).toHaveBeenLastCalledWith("10");
+    await fireEvent.input(f, { target: { value: "erika" } });
+    await fireEvent.click(screen.getByTestId("telefon-anrufen"));
+    expect(api.phoneDial).toHaveBeenLastCalledWith("+49 30 123456");
+  });
+
+  it("ohne Anmeldung kein Anruf; ohne Zugang führt der Knopf in die Einstellungen", async () => {
+    phone.view = { ...BEREIT, registration: { state: "failed", rejected: true, reason: "Anmeldung abgelehnt." } };
+    const r = go();
+    await fireEvent.input(await screen.findByTestId("telefon-nummer"), { target: { value: "110" } });
+    expect((screen.getByTestId("telefon-anrufen") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("telefon-zustand").textContent).toBe("Anmeldung abgelehnt.");
+    r.unmount();
+
+    phone.view = { configured: false, registration: { state: "off" }, call: null };
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
+    const onsettings = vi.fn();
+    render(Phone, { onmode: () => {}, onsettings });
+    await fireEvent.click(await screen.findByTestId("telefon-einrichten"));
+    expect(onsettings).toHaveBeenCalledWith("telefon");
+  });
+});
+
+describe("Einstellungen", () => {
+  it("speichert den Zugang; das Passwort bleibt nicht im Feld", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
+    vi.mocked(api.phoneAccountSave).mockResolvedValue(EINST);
+    render(PhoneSettings);
+    const set = async (id: string, value: string) => fireEvent.input(await screen.findByTestId(id), { target: { value } });
+    const pw = Math.random().toString(36);
+    await set("telefon-server", "sip.example.org");
+    await set("telefon-benutzer", "200");
+    await set("telefon-passwort", pw);
+    await waitFor(() => expect((screen.getByTestId("telefon-speichern") as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(screen.getByTestId("telefon-speichern"));
+    await waitFor(() => expect(api.phoneAccountSave).toHaveBeenCalledWith(ZUGANG, pw));
+    expect((screen.getByTestId("telefon-passwort") as HTMLInputElement).value).toBe("");
+  });
+
+  it("vom Relay vorgegeben: keine Eingabefelder, Tongeräte bleiben wählbar", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, managed: true });
+    render(PhoneSettings);
+    expect((await screen.findByTestId("telefon-verwaltet")).textContent).toContain("nicht änderbar");
+    for (const id of ["telefon-server", "telefon-passwort", "telefon-speichern", "telefon-entfernen"]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    await screen.findByRole("option", { name: "Headset" });
+    await waitFor(() => expect((screen.getByTestId("telefon-microphone") as HTMLSelectElement).disabled).toBe(false));
+    await fireEvent.change(screen.getByTestId("telefon-microphone"), { target: { value: "m1" } });
+    expect(api.phoneLocalSet).toHaveBeenCalledWith(true, { ...LEER, microphone: "m1" });
+  });
+
+  it("abgezogenes Gerät und fehlender Schlüsselbund werden erklärt", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, lockedAvailable: false, devices: { ...LEER, speaker: "weg" } });
+    render(PhoneSettings);
+    expect(await screen.findByRole("option", { name: "Nicht angeschlossen" })).toBeTruthy();
+    const box = screen.getByTestId("telefon-gesperrt") as HTMLInputElement;
+    expect([box.checked, box.disabled]).toEqual([false, true]);
+  });
+});

@@ -36,6 +36,8 @@ use crate::{AppState, CmdResult};
 const EVENT_STATE: &str = "telefon-status";
 /// Die Anrufliste hat sich geändert (ohne Inhalt).
 const EVENT_HISTORY: &str = "telefon-anrufliste";
+/// Ein Anruf ist beendet ([`EndedView`], ohne Nummer und Name).
+const EVENT_ENDED: &str = "telefon-beendet";
 const FILE: &str = "telefon.json";
 /// Gesperrt beendete Anrufe, die beim Entsperren in den Tresor gehen.
 const BACKLOG_MAX: usize = 50;
@@ -171,6 +173,13 @@ struct CallView {
     phase: Phase,
     since: Option<i64>,
     muted: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndedView {
+    incoming: bool,
+    outcome: Outcome,
 }
 
 /// `session`: entsperrte Sitzung; ohne sie erscheint kein Name.
@@ -330,6 +339,13 @@ fn handle(app: &AppHandle, e: Event) {
                 }
             }
             flush(app, &state);
+            let _ = app.emit(
+                EVENT_ENDED,
+                EndedView {
+                    incoming: r.incoming,
+                    outcome: r.outcome,
+                },
+            );
             if r.incoming && r.outcome == Outcome::Missed {
                 let name = find_name(&state, &r.number);
                 announce(app, "Verpasster Anruf", &r.number, name);

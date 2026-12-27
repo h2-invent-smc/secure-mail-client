@@ -5,6 +5,9 @@
   import Mailbox from "./lib/Mailbox.svelte";
   import Calendar from "./lib/Calendar.svelte";
   import Contacts from "./lib/Contacts.svelte";
+  import Phone from "./lib/Phone.svelte";
+  import CallOverlay from "./lib/CallOverlay.svelte";
+  import { phone } from "./lib/phone.svelte";
   import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";
@@ -18,7 +21,8 @@
 
   let view = $state<View>("loading");
   let settingsOpen = $state(false);
-  // Bereich: Mail, Kalender oder Kontakte (nur für diese Sitzung).
+  let settingsTab = $state<"telefon" | undefined>(undefined);
+  // Bereich: Mail, Kalender, Kontakte oder Telefon (nur für diese Sitzung).
   let mode = $state<Mode>("mail");
   let composeTo = $state<{ address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null>(null);
 
@@ -27,7 +31,7 @@
     mode = m;
   }
 
-  // Strg/⌘ + 1/2/3 wechselt den Bereich.
+  // Strg/⌘ + 1 bis 4 wechselt den Bereich.
   function modeKey(e: KeyboardEvent) {
     if (view !== "unlocked" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
     // Strg/⌘ + Komma: Einstellungen.
@@ -36,7 +40,7 @@
       settingsOpen = true;
       return;
     }
-    const m = ({ "1": "mail", "2": "calendar", "3": "contacts" } as const)[e.key as "1" | "2" | "3"];
+    const m = ({ "1": "mail", "2": "calendar", "3": "contacts", "4": "phone" } as const)[e.key as "1" | "2" | "3" | "4"];
     if (m) {
       e.preventDefault();
       setMode(m);
@@ -154,6 +158,7 @@
   });
 
   onMount(() => {
+    const stopPhone = phone.follow();
     const stopMailto = api.onMailto(() => void takeMailto()).catch(() => null);
     // Erscheinungsbild: gespeicherte Wahl laden, „System“ folgt live.
     const stopTheme = followTheme(() => prefs.theme);
@@ -162,6 +167,7 @@
       // Ansichten leeren: Mail- und Einstellungsbereich werden entfernt.
       password = confirm = "";
       view = "locked";
+      phone.locked();
       forgot = false;
       resetWord = "";
       settingsOpen = false;
@@ -218,6 +224,7 @@
       void stopWipe.then((f) => f?.());
       void stopMailto.then((f) => f?.());
       stopTheme();
+      stopPhone();
       void unlisten.then((f) => f());
     };
   });
@@ -232,6 +239,15 @@
         <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
       {:else if mode === "calendar"}
         <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
+      {:else if mode === "phone"}
+        <Phone
+          onsettings={(tab) => {
+            settingsTab = tab;
+            settingsOpen = true;
+          }}
+          onlock={doLock}
+          onmode={setMode}
+        />
       {:else}
         <Contacts
           onsettings={() => (settingsOpen = true)}
@@ -245,7 +261,14 @@
       {/if}
     {/key}
     {#if settingsOpen}
-      <Settings {autoLockMinutes} onclose={() => (settingsOpen = false)} />
+      <Settings
+        {autoLockMinutes}
+        initialTab={settingsTab}
+        onclose={() => {
+          settingsOpen = false;
+          settingsTab = undefined;
+        }}
+      />
     {/if}
     {#if wipeNotice}
       <WipeNotice wipe={wipeNotice} onclose={() => (wipeNotice = null)} />
@@ -340,6 +363,8 @@
     </main>
   </div>
 {/if}
+<!-- Auch gesperrt: Anrufe annehmen, dann ohne Namen. -->
+<CallOverlay />
 
 <style>
   .app {

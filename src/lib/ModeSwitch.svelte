@@ -1,9 +1,9 @@
 <script lang="ts">
-  // Umschalter Mail / Kalender / Kontakte oben in der Seitenleiste.
-  // Tastatur: Pfeiltasten im Umschalter, global Strg/⌘ + 1/2/3.
+  // Umschalter Mail / Kalender / Kontakte / Telefon oben in der Seitenleiste.
+  // Tastatur: Pfeiltasten im Umschalter, global Strg/⌘ + 1 bis 4.
   import Icon from "./Icon.svelte";
 
-  export type Mode = "mail" | "calendar" | "contacts";
+  export type Mode = "mail" | "calendar" | "contacts" | "phone";
 
   let { mode, onmode }: { mode: Mode; onmode: (m: Mode) => void } = $props();
 
@@ -11,6 +11,7 @@
     { id: "mail", label: "Mail", icon: "mail" },
     { id: "calendar", label: "Kalender", icon: "calendar" },
     { id: "contacts", label: "Kontakte", icon: "contacts" },
+    { id: "phone", label: "Telefon", icon: "phone" },
   ];
 
   function key(e: KeyboardEvent) {
