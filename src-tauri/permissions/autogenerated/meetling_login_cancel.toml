@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-meetling-login-cancel"
+description = "Enables the meetling_login_cancel command without any pre-configured scope."
+commands.allow = ["meetling_login_cancel"]
+
+[[permission]]
+identifier = "deny-meetling-login-cancel"
+description = "Denies the meetling_login_cancel command without any pre-configured scope."
+commands.deny = ["meetling_login_cancel"]

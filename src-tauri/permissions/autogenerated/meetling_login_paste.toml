@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-meetling-login-paste"
+description = "Enables the meetling_login_paste command without any pre-configured scope."
+commands.allow = ["meetling_login_paste"]
+
+[[permission]]
+identifier = "deny-meetling-login-paste"
+description = "Denies the meetling_login_paste command without any pre-configured scope."
+commands.deny = ["meetling_login_paste"]

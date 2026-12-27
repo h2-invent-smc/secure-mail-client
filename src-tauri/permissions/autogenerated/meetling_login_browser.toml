@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-meetling-login-browser"
+description = "Enables the meetling_login_browser command without any pre-configured scope."
+commands.allow = ["meetling_login_browser"]
+
+[[permission]]
+identifier = "deny-meetling-login-browser"
+description = "Denies the meetling_login_browser command without any pre-configured scope."
+commands.deny = ["meetling_login_browser"]

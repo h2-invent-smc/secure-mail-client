@@ -52,6 +52,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 </table>
 
 - **Eigene CalDAV/CardDAV-Konten**, unabhängig von den Mailkonten. Monats-, Wochen- und Tagesansicht, Farben je Kalender, Erinnerungen.
+- **Meetling-Konferenzen** direkt im Termin erstellen; Link und Einwahl stehen in der Notiz ([docs/meetling.md](docs/meetling.md)).
 - **Ohne Verbindung** werden Änderungen im Tresor vorgemerkt und später gesendet. Änderungen vom Server werden je Feld zusammengeführt; nur echte Widersprüche zeigen beide Fassungen.
 - **Einladungen** (`.ics`) zusagen, vorbehaltlich zusagen oder absagen; die Antwort geht nur an den Organisator.
 - **Kontakte** mit OpenPGP-Schlüssel (vCard `KEY`), übernehmbar in den Schlüsselbund.

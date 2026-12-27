@@ -18,6 +18,7 @@ mod keys;
 pub mod linux_env;
 mod mail;
 mod mailto;
+mod meetling;
 mod notify;
 mod outbox;
 mod reactions;
@@ -641,6 +642,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Nur das Hauptfenster: Das Anmeldefenster für Meetling zeigt
+            // fremde Seiten, wird wirklich geschlossen und nimmt keine
+            // Dateien an.
+            if window.label() != "main" {
+                return;
+            }
             // Mit Tray: Schließen blendet nur aus, die App läuft weiter.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && tray::active()
@@ -732,6 +739,15 @@ pub fn run() {
             ui::html_default_set,
             ui::calendar_view_get,
             ui::calendar_view_set,
+            meetling::meetling_get,
+            meetling::meetling_login,
+            meetling::meetling_login_return,
+            meetling::meetling_login_cancel,
+            meetling::meetling_login_browser,
+            meetling::meetling_login_paste,
+            meetling::meetling_logout,
+            meetling::meetling_servers,
+            meetling::meetling_create,
             ui::flag_color_get,
             ui::flag_color_set,
             ui::work_hours_get,
