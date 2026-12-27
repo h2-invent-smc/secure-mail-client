@@ -185,12 +185,14 @@ fn open_call(
     audio: &CallAudio,
     back: &mpsc::Sender<Cmd>,
 ) -> Result<(Stream, Stream), String> {
-    let mic = input(d.microphone.as_deref(), audio.mic.clone(), back).ok_or(
-        "Das Mikrofon lässt sich nicht öffnen. Bitte Auswahl und Mikrofonrecht des Systems prüfen.",
-    )?;
+    // Lautsprecher zuerst: Er weckt das Tonsystem; das Mikrofon wartet auf
+    // seine ersten Daten.
     let speaker = audio.speaker.clone();
     let out = output(d.speaker.as_deref(), move || speaker.pop(), back)
         .ok_or("Der Lautsprecher lässt sich nicht öffnen. Bitte die Auswahl prüfen.")?;
+    let mic = input(d.microphone.as_deref(), audio.mic.clone(), back).ok_or(
+        "Das Mikrofon lässt sich nicht öffnen. Bitte Auswahl und Mikrofonrecht des Systems prüfen.",
+    )?;
     Ok((mic, out))
 }
 

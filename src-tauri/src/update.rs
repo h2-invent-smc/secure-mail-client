@@ -573,7 +573,9 @@ pub fn update_restart(app: AppHandle, updates: State<'_, Updates>) -> CmdResult<
     if !matches!(updates.get(), UpdateState::Ready { .. }) {
         return Err("Es liegt kein Update bereit.".to_owned());
     }
-    app.restart()
+    // Räumt vorher auf (geöffnete Anhänge, Abmelden des Telefons).
+    app.request_restart();
+    Ok(())
 }
 
 /// Öffnet ein geladenes Debian-Paket mit dem Paketinstaller des Systems.

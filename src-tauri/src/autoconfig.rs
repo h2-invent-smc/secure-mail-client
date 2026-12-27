@@ -335,5 +335,7 @@ pub fn relay_managed(state: State<'_, Arc<AppState>>) -> CmdResult<ManagedIds> {
 /// Schritt 3: App neu starten.
 #[tauri::command]
 pub fn app_restart(app: AppHandle) {
-    app.restart();
+    // Nicht `restart()`: Das überspringt im Hauptthread das Aufräumen beim
+    // Beenden (geöffnete Anhänge, Abmelden des Telefons).
+    app.request_restart();
 }
