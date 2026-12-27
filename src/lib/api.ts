@@ -637,6 +637,8 @@ export const calendarViewSet = (view: CalendarView) => invoke<CalendarView>("cal
 export interface MeetlingStatus {
   url: string | null;
   name: string | null;
+  /** Vom Relay vorgegebene Installation: Adresse nicht änderbar. */
+  fixedUrl?: string | null;
   /** Anmeldefenster nutzbar (nicht unter macOS mit Relay). */
   window: boolean;
 }
@@ -1369,10 +1371,12 @@ export const relayProbe = () => invoke<RelayStatus>("relay_probe");
 export interface RelayConfigPreview {
   accounts: { id: string; name: string; email: string; imap: string; smtp: string; aliases: string[]; exists: boolean }[];
   dav: { id: string; name: string; url: string; exists: boolean }[];
+  /** Vorgegebene Meetling-Adresse (ab smc-config.v5). */
+  meetling?: string | null;
   released: number;
 }
 export interface RelayConfigReport {
-  entries: { kind: "account" | "dav"; id: string; name: string; ok: boolean; error: string | null }[];
+  entries: { kind: "account" | "dav" | "meetling"; id: string; name: string; ok: boolean; error: string | null }[];
   released: number;
 }
 export const relayConfigFetch = () => invoke<RelayConfigPreview>("relay_config_fetch");

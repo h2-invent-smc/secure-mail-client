@@ -20,6 +20,20 @@ Wird der Termin später gelöscht, bleibt sie in Meetling bestehen; die Schnitts
 - **Kein zweiter Versuch:** Bricht die Verbindung beim Anlegen ab, meldet die App, dass der Ausgang unklar ist, speichert den Termin nicht und schaltet den Knopf aus. Automatisch wiederholt wird nichts.
 - **Abmelden:** nur auf diesem Gerät oder überall. „Überall“ widerruft das Token auf dem Server; es gilt je Nutzer, also auch für das Outlook-Add-in.
 
+## Adresse vorgeben
+
+Der Betreiber des Relays kann die Installation in der Client-Konfiguration vorgeben (`smc-config.v5`, [PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-relay/blob/main/PROTOCOL.md)):
+
+```json
+{"version": 5, "accounts": [], "dav": [], "meetling": {"url": "https://meet.example.org/"}}
+```
+
+- Nach dem Anwenden steht die Adresse fest. Das setzt der Kern durch, nicht nur die Oberfläche. Anmelden muss sich der Nutzer selbst.
+- Eine Anmeldung bei einer anderen Installation wird vom Gerät entfernt.
+- Fehlt `meetling` beim nächsten Anwenden, ist die Adresse wieder frei wählbar.
+- Remote-Wipe „bereitgestellte Konten“ entfernt auch Vorgabe und Anmeldung.
+- Ältere Clients lehnen Version 5 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
+
 ## Mit Relay
 
 API und Anmeldefenster laufen durch den Tunnel, nie direkt. Der Relay muss die Hosts der Meetling-Installation **und** der Anmeldung (SSO, eingebundene Skripte) in `allowed_hosts` erlauben.

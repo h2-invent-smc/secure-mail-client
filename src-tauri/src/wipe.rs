@@ -166,7 +166,7 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
     let Ok(targets) = db.run(|c| autoconfig::wipe_targets(c, scope)) else {
         return Outcome::Nothing;
     };
-    if scope == WipeScope::Managed && targets.accounts.is_empty() && targets.dav.is_empty() {
+    if scope == WipeScope::Managed && targets.is_empty() {
         return Outcome::Nothing;
     }
     // Kennung vor dem Löschen festhalten: auch nach einem Abbruch wird die
@@ -224,12 +224,24 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         .await;
         if ok { dav += 1 } else { failed += 1 }
     }
+    // Vorgegebene Meetling-Installation: Anmeldung entfernen; erst danach
+    // die Vorgabe selbst (sie bleibt bei einem Fehler bestehen).
+    let mut meetling_ok = true;
+    if targets.meetling {
+        let st = Arc::clone(state);
+        meetling_ok = crate::blocking(move || crate::meetling::forget(&st))
+            .await
+            .is_ok();
+    }
     if let Some(d) = vault_db(state) {
         let _ = d.run(|c| autoconfig::prune_managed(c));
+        if targets.meetling && meetling_ok {
+            meetling_ok = d.run(|c| autoconfig::release_meetling(c)).is_ok();
+        }
     }
     // Ergebnis ersetzt den Eintrag „begonnen“ (Protokoll liegt außerhalb
     // des Tresors und überdauert auch einen Tresor-Reset).
-    let mut complete = failed == 0;
+    let mut complete = failed == 0 && meetling_ok;
     let mut vault_deleted = false;
     if scope == WipeScope::All {
         // Meetling-Token liegt wie die Passwörter im Schlüsselbund.

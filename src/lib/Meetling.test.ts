@@ -82,6 +82,32 @@ describe("Einstellungen", () => {
     expect((await screen.findByTestId("meetling-name")).textContent).toBe("Erika Beispiel");
   });
 
+  it("vom Relay vorgegebene Adresse: fest und schon eingetragen, auch nach dem Abmelden", async () => {
+    const fixedUrl = "https://meet.example.org/";
+    vi.mocked(api.meetlingGet).mockResolvedValue({ ...AB, fixedUrl });
+    vi.mocked(api.meetlingLogin).mockResolvedValue({ ...AN, fixedUrl });
+    vi.mocked(api.meetlingLogout).mockResolvedValue({ ...AB, fixedUrl });
+    render(MeetlingSettings);
+    const feld = () => screen.getByTestId("meetling-adresse") as HTMLInputElement;
+    expect((await screen.findByTestId("meetling-vorgegeben")).textContent).toContain("nicht ändern");
+    expect(feld().readOnly).toBe(true);
+    expect(feld().value).toBe(fixedUrl);
+    await fireEvent.click(screen.getByTestId("meetling-anmelden"));
+    expect(api.meetlingLogin).toHaveBeenCalledWith(fixedUrl);
+    await fireEvent.click(await screen.findByTestId("meetling-abmelden"));
+    await fireEvent.click(await screen.findByTestId("meetling-abmelden-hier"));
+    await screen.findByTestId("meetling-anmelden");
+    expect(feld().readOnly).toBe(true);
+    expect(feld().value).toBe(fixedUrl);
+  });
+
+  it("ohne Vorgabe ist die Adresse frei", async () => {
+    vi.mocked(api.meetlingGet).mockResolvedValue(AB);
+    render(MeetlingSettings);
+    expect(((await screen.findByTestId("meetling-adresse")) as HTMLInputElement).readOnly).toBe(false);
+    expect(screen.queryByTestId("meetling-vorgegeben")).toBeNull();
+  });
+
   it("ohne Adresse kein Fenster; Fehler wird angezeigt", async () => {
     vi.mocked(api.meetlingGet).mockResolvedValue(AB);
     vi.mocked(api.meetlingLogin).mockRejectedValue("Meetling: Adresse ungültig.");
