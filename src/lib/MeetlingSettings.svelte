@@ -5,6 +5,16 @@
   import { onDestroy, onMount, tick } from "svelte";
   import * as api from "./api";
 
+  let {
+    onlogin,
+    onclose,
+  }: {
+    /** Im Termin eingebettet: nur die Anmeldung, ohne Überschrift. */
+    onlogin?: (s: api.MeetlingStatus) => void;
+    onclose?: () => void;
+  } = $props();
+
+  let field = $state<HTMLInputElement | null>(null);
   let status = $state<api.MeetlingStatus | null>(null);
   let url = $state("");
   let error = $state("");
@@ -20,7 +30,10 @@
 
   onMount(() => {
     api.meetlingGet().then(
-      (s) => (status = s ?? null),
+      (s) => {
+        status = s ?? null;
+        if (onlogin) void tick().then(() => field?.focus());
+      },
       (e) => (error = api.errorText(e)),
     );
   });
@@ -35,6 +48,7 @@
     paste = false;
     answer = "";
     info = "Angemeldet.";
+    onlogin?.(s);
   }
 
   async function login() {
@@ -67,6 +81,19 @@
     }
   }
 
+  function submit() {
+    if (waiting || busy || paste) return;
+    if (status?.window) void login();
+    else paste = true;
+  }
+  /** Kein eigenes Formular: Im Termin würde es im Terminformular liegen, und
+   *  Enter würde den Termin speichern. */
+  function enter(e: KeyboardEvent, f: () => void) {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    f();
+  }
+
   const openBrowser = () => run(() => api.meetlingLoginBrowser(url));
   const usePaste = () =>
     run(async () => {
@@ -90,7 +117,7 @@
     });
 </script>
 
-<h2 id="meetling-titel">Meetling-Konferenzen</h2>
+{#if !onlogin}<h2 id="meetling-titel">Meetling-Konferenzen</h2>{/if}
 {#if status?.url}
   <p class="hint">
     Angemeldet als <b data-testid="meetling-name">{status.name}</b> bei {status.url}. Konferenzen fügst du beim Bearbeiten eines Termins hinzu.
@@ -109,7 +136,7 @@
   {/if}
 {:else if status}
   <p class="hint" id="meetling-hinweis">Melde dich an, um in Terminen Konferenzen zu erstellen. Mit Relay müssen die Hosts von Meetling und der Anmeldung (SSO) dort freigegeben sein.</p>
-  <form onsubmit={(e) => { e.preventDefault(); if (status?.window) void login(); else paste = true; }}>
+  <div class="fields">
     <label>Adresse der Installation
       <input
         type="text"
@@ -119,6 +146,8 @@
         maxlength="500"
         placeholder="https://meetling.example.org"
         bind:value={url}
+        bind:this={field}
+        onkeydown={(e) => enter(e, submit)}
         disabled={waiting || busy}
         aria-describedby="meetling-hinweis"
         data-testid="meetling-adresse"
@@ -133,15 +162,16 @@
     {:else if !paste}
       {#if status.window}
         <div class="actions">
-          <button type="submit" disabled={busy} data-testid="meetling-anmelden">Anmelden …</button>
+          <button type="button" onclick={submit} disabled={busy} data-testid="meetling-anmelden">Anmelden …</button>
           <button type="button" class="secondary" disabled={busy} onclick={() => (paste = true)} data-testid="meetling-ersatzweg">Im Browser anmelden …</button>
+          {#if onclose}<button type="button" class="secondary" onclick={onclose} data-testid="meetling-anmeldung-zu">Abbrechen</button>{/if}
         </div>
       {:else}
         <p class="hint">Mit eingeschaltetem Relay geht die Anmeldung unter macOS nur über den Browser. Der Browser nutzt das Relay nicht.</p>
-        <button type="submit" disabled={busy} data-testid="meetling-ersatzweg">Im Browser anmelden …</button>
+        <button type="button" onclick={submit} disabled={busy} data-testid="meetling-ersatzweg">Im Browser anmelden …</button>
       {/if}
     {/if}
-  </form>
+  </div>
   {#if paste && !waiting}
     <div class="box" role="group" aria-label="Anmeldung im Browser">
       <ol>
@@ -151,7 +181,7 @@
       </ol>
       <button type="button" class="secondary" disabled={busy || !url.trim()} onclick={openBrowser} data-testid="meetling-browser">Anmeldeseite öffnen</button>
       <label>Kopierter Text
-        <input type="password" autocomplete="off" maxlength="4096" bind:value={answer} disabled={busy} data-testid="meetling-antwort" />
+        <input type="password" autocomplete="off" maxlength="4096" bind:value={answer} onkeydown={(e) => enter(e, () => { if (!busy && url.trim() && answer.trim()) void usePaste(); })} disabled={busy} data-testid="meetling-antwort" />
       </label>
       <div class="actions">
         <button type="button" disabled={busy || !url.trim() || !answer.trim()} onclick={usePaste} data-testid="meetling-uebernehmen">Übernehmen</button>
@@ -173,7 +203,7 @@
     font-size: var(--fs-s);
     overflow-wrap: anywhere;
   }
-  form,
+  .fields,
   .box {
     display: grid;
     gap: var(--sp-2);

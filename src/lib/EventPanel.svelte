@@ -103,7 +103,7 @@
   }
   // Links zur eigenen Meetling-Installation öffnen ohne Rückfrage. Bis die
   // Adresse bekannt ist (oder ohne Anmeldung), gilt die Bestätigung.
-  let meetlingUrl = $state<string | null>(null);
+  let meetlingUrl = $state<string | null | undefined>(undefined);
   void Promise.resolve()
     .then(() => api.meetlingGet())
     .then((s) => (meetlingUrl = s?.url ?? null))
@@ -719,7 +719,7 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
-        <MeetlingConference bind:this={meetling} bind:description bind:location bind:creating disabled={busy} />
+        <MeetlingConference bind:this={meetling} bind:description bind:location bind:creating bind:url={meetlingUrl} disabled={busy} />
         {#if item?.server?.htmlDescription}
           <p class="hint" data-testid="notiz-html-hinweis">Die Notiz liegt auch formatiert vor. Änderst du sie, gilt danach nur noch dieser Text.</p>
         {/if}
@@ -874,7 +874,7 @@
                     <LinkConfirm
                       {href}
                       pending={confirmLink === i + 1}
-                      direct={isOwnMeetling(href, meetlingUrl)}
+                      direct={isOwnMeetling(href, meetlingUrl ?? null)}
                       onask={() => askLink(i + 1)}
                       onconfirm={() => void openLink(i + 1)}
                       oncancel={() => (confirmLink = null)}

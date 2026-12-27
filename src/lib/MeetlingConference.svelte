@@ -1,25 +1,34 @@
 <script lang="ts">
-  // Termin bearbeiten: Option „Meetling-Konferenz“, standardmäßig aus. Nur
+  // Termin bearbeiten: Knopf „Meetling-Konferenz“, standardmäßig aus. Nur
   // wenn sie an ist, legt das Speichern des Termins eine Konferenz an
   // (`ensure`) und trägt sie in Notiz und Ort ein. An Meetling geht nur die
   // Wahl des Servers, kein Termininhalt.
   // Das Anlegen lässt sich nicht zurücknehmen und nicht gefahrlos
   // wiederholen: Nach einem Fehler ist die Option wieder aus, ein weiteres
   // Speichern legt also nie unbemerkt eine zweite Konferenz an.
+  import { tick } from "svelte";
   import * as api from "./api";
+  import Icon from "./Icon.svelte";
+  import MeetlingSettings from "./MeetlingSettings.svelte";
 
   let {
     description = $bindable(),
     location = $bindable(),
     creating = $bindable(false),
+    url = $bindable(),
     disabled = false,
-  }: { description: string; location: string; creating?: boolean; disabled?: boolean } = $props();
+  }: { description: string; location: string; creating?: boolean; url: string | null | undefined; disabled?: boolean } = $props();
+
+  // `url`: Installation, bei der der Nutzer angemeldet ist; `null`: nicht
+  // angemeldet, `undefined`: noch unbekannt.
 
   /** Platz für den Konferenztext (die Notiz fasst 10.000 Zeichen). */
   const MAX_NOTE = 8000;
   const exists = $derived(/Meetling-Konferenz\s+Teilnehmen:/.test(description));
 
   let on = $state(false);
+  let signingIn = $state(false);
+  let button = $state<HTMLButtonElement | null>(null);
   let servers = $state<api.MeetlingServer[]>([]);
   let server = $state("");
   let error = $state("");
@@ -30,12 +39,21 @@
     on = false;
     servers = [];
     error = msg;
+    // Abgelaufene Anmeldung: Der Kern hat sie entfernt, hier neu anbieten.
+    void api.meetlingGet().then(
+      (s) => (url = s.url),
+      () => {},
+    );
+  }
+
+  function signedIn(s: api.MeetlingStatus) {
+    url = s.url;
+    signingIn = false;
+    void tick().then(() => button?.focus());
   }
 
   async function load() {
     try {
-      const s = await api.meetlingGet();
-      if (!s.url) return off("Du bist nicht bei Meetling angemeldet. Das geht unter Einstellungen → Meetling.");
       const list = await api.meetlingServers();
       if (list.length === 0) return off("Dein Meetling-Konto hat keinen Server für Konferenzen.");
       servers = list;
@@ -46,6 +64,7 @@
   }
 
   function toggle() {
+    on = !on;
     error = "";
     servers = [];
     ready = on ? load() : null;
@@ -80,11 +99,30 @@
 <div class="meetling" data-testid="meetling">
   {#if exists}
     <p class="hint" data-testid="meetling-vorhanden">Dieser Termin enthält eine Meetling-Konferenz.</p>
-  {:else}
-    <label class="check">
-      <input type="checkbox" bind:checked={on} onchange={toggle} disabled={disabled || creating} aria-describedby={on ? "meetling-hinweis-termin" : undefined} data-testid="meetling-option" />
-      Meetling-Konferenz
-    </label>
+  {:else if url === null}
+    {#if signingIn}
+      <div class="login" role="group" aria-label="Bei Meetling anmelden" data-testid="meetling-anmeldung">
+        <MeetlingSettings onlogin={signedIn} onclose={() => (signingIn = false)} />
+      </div>
+    {:else}
+      <button type="button" class="secondary add" {disabled} onclick={() => { error = ""; signingIn = true; }} data-testid="meetling-termin-anmelden">
+        <Icon name="video" size="s" /> Bei Meetling anmelden
+      </button>
+    {/if}
+  {:else if url}
+    <button
+      type="button"
+      class="add"
+      class:secondary={!on}
+      aria-pressed={on}
+      bind:this={button}
+      onclick={toggle}
+      disabled={disabled || creating}
+      aria-describedby={on ? "meetling-hinweis-termin" : undefined}
+      data-testid="meetling-option"
+    >
+      <Icon name={on ? "check" : "video"} size="s" /> Meetling-Konferenz
+    </button>
     {#if on && servers.length > 1}
       <label>Meetling-Server
         <select bind:value={server} disabled={disabled || creating} data-testid="meetling-server">
@@ -92,7 +130,7 @@
         </select>
       </label>
     {/if}
-    {#if on}<p class="hint" id="meetling-hinweis-termin">{creating ? "Konferenz wird erstellt …" : "Beim Speichern wird die Konferenz erstellt. Link und Einwahl kommen in die Notiz."}</p>{/if}
+    {#if on}<p class="hint" id="meetling-hinweis-termin">{creating ? "Konferenz wird erstellt …" : "Beim Speichern wird die Konferenz erstellt. Link und Einwahl kommen in die Notiz. Erneut klicken schaltet sie wieder aus."}</p>{/if}
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </div>
@@ -102,11 +140,15 @@
     display: grid;
     gap: var(--sp-1);
   }
-  .check {
-    display: flex;
+  .add {
+    display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-    color: var(--text);
+  }
+  .login {
+    padding: var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-m);
   }
   .hint,
   .error {
