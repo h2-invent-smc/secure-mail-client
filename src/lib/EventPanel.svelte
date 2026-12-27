@@ -6,6 +6,7 @@
   import { addDays, fromInputs, isoDate, isoTime, whenLabel } from "./caldates";
   import { recipientChip, recipientParts } from "./format";
   import Icon from "./Icon.svelte";
+  import MeetlingConference from "./MeetlingConference.svelte";
   import LinkConfirm from "./LinkConfirm.svelte";
   import RecipientInput from "./RecipientInput.svelte";
   import { collectionColor } from "./davcolors";
@@ -50,6 +51,10 @@
   // die ganze Serie; die Wahl ist die Bestätigung.
   let askDelete = $state(false);
   let deleteBox = $state<HTMLDivElement | null>(null);
+
+  // Meetling-Konferenz wird gerade angelegt: Der Dialog bleibt offen, sonst
+  // ginge der Link einer bereits angelegten Konferenz verloren.
+  let creating = $state(false);
 
   // Formular
   let summary = $state("");
@@ -327,6 +332,7 @@
   }
 
   function cancelEdit() {
+    if (creating) return;
     if (!item) return onclose();
     editing = false;
     scope = "series";
@@ -371,6 +377,7 @@
   }
 
   async function save() {
+    if (creating) return;
     error = "";
     info = "";
     const ev = input();
@@ -619,7 +626,7 @@
       </button>
     {/if}
     <span class="grow"></span>
-    <button type="button" class="iconbtn" aria-label="Schließen" title="Schließen (Esc)" onclick={onclose}><Icon name="close" /></button>
+    <button type="button" class="iconbtn" aria-label="Schließen" title="Schließen (Esc)" disabled={creating} onclick={() => { if (!creating) onclose(); }}><Icon name="close" /></button>
   </div>
 
   <div class="body">
@@ -698,6 +705,7 @@
         </div>
         <label>Ort <input bind:value={location} maxlength="300" /></label>
         <label>Notiz <textarea bind:value={description} rows="5" maxlength="10000"></textarea></label>
+        <MeetlingConference bind:description bind:location bind:creating disabled={busy} />
         {#if item?.server?.htmlDescription}
           <p class="hint" data-testid="notiz-html-hinweis">Die Notiz liegt auch formatiert vor. Änderst du sie, gilt danach nur noch dieser Text.</p>
         {/if}
@@ -778,8 +786,8 @@
           </label>
         {/if}
         <div class="actions">
-          <button type="submit" disabled={busy}>{busy ? "Wird gespeichert …" : "Speichern"}</button>
-          <button type="button" class="secondary" onclick={cancelEdit}>Abbrechen</button>
+          <button type="submit" disabled={busy || creating}>{busy ? "Wird gespeichert …" : "Speichern"}</button>
+          <button type="button" class="secondary" disabled={creating} onclick={cancelEdit}>Abbrechen</button>
         </div>
         <p class="hint">Wird direkt auf dem Server gespeichert.</p>
       </form>

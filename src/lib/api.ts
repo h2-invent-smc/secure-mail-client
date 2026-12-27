@@ -630,6 +630,36 @@ export const htmlDefaultSet = (on: boolean) => invoke<boolean>("html_default_set
 export type CalendarView = "month" | "week" | "day";
 export const calendarViewGet = () => invoke<CalendarView>("calendar_view_get");
 export const calendarViewSet = (view: CalendarView) => invoke<CalendarView>("calendar_view_set", { view });
+
+// ----------------------------------------------------------------- Meetling
+
+/** Anmeldung bei Meetling; das Token bleibt im Kern. */
+export interface MeetlingStatus {
+  url: string | null;
+  name: string | null;
+  /** Anmeldefenster nutzbar (nicht unter macOS mit Relay). */
+  window: boolean;
+}
+export interface MeetlingServer {
+  id: string;
+  name: string;
+}
+export interface MeetlingConference {
+  url: string;
+  editUrl: string | null;
+  text: string;
+  location: string;
+}
+export const meetlingGet = () => invoke<MeetlingStatus>("meetling_get");
+export const meetlingLogin = (url: string) => invoke<MeetlingStatus>("meetling_login", { url });
+export const meetlingLoginReturn = (url: string) => invoke<void>("meetling_login_return", { url });
+export const meetlingLoginCancel = () => invoke<void>("meetling_login_cancel");
+export const meetlingLoginBrowser = (url: string) => invoke<void>("meetling_login_browser", { url });
+export const meetlingLoginPaste = (url: string, response: string) => invoke<MeetlingStatus>("meetling_login_paste", { url, response });
+export const meetlingLogout = (everywhere: boolean) => invoke<MeetlingStatus>("meetling_logout", { everywhere });
+export const meetlingServers = () => invoke<MeetlingServer[]>("meetling_servers");
+export const meetlingCreate = (serverId: string) => invoke<MeetlingConference>("meetling_create", { serverId });
+
 /** Vorbelegung aus einem mailto-Link (im Kern geprüft). */
 export interface MailtoDraft {
   to: string;

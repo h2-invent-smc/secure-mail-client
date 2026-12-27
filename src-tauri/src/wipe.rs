@@ -232,6 +232,11 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
     let mut complete = failed == 0;
     let mut vault_deleted = false;
     if scope == WipeScope::All {
+        // Meetling-Token liegt wie die Passwörter im Schlüsselbund.
+        let st = Arc::clone(state);
+        complete &= crate::blocking(move || crate::meetling::forget(&st))
+            .await
+            .is_ok();
         // Token entfernen (weitere Abfragen und Tunnel enden), dann den
         // Tresor löschen wie bei „Master-Passwort vergessen“.
         let token_removed = crate::relay::forget_token(app, &state.trust).is_ok();

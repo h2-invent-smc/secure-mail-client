@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-meetling-logout"
+description = "Enables the meetling_logout command without any pre-configured scope."
+commands.allow = ["meetling_logout"]
+
+[[permission]]
+identifier = "deny-meetling-logout"
+description = "Denies the meetling_logout command without any pre-configured scope."
+commands.deny = ["meetling_logout"]

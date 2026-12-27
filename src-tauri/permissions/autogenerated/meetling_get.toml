@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-meetling-get"
+description = "Enables the meetling_get command without any pre-configured scope."
+commands.allow = ["meetling_get"]
+
+[[permission]]
+identifier = "deny-meetling-get"
+description = "Denies the meetling_get command without any pre-configured scope."
+commands.deny = ["meetling_get"]
