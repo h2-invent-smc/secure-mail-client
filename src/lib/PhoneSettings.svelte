@@ -3,7 +3,7 @@
   // gesperrten Zustand. Vom Relay vorgegeben: Zugang nur lesbar.
   import { onMount } from "svelte";
   import * as api from "./api";
-  import { phone, registrationText } from "./phone.svelte";
+  import { phone, registrationText } from "./telephony.svelte";
 
   let settings = $state<api.PhoneSettings | null>(null);
   let devices = $state<api.PhoneDeviceList | null>(null);

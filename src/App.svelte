@@ -7,7 +7,7 @@
   import Contacts from "./lib/Contacts.svelte";
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
-  import { phone } from "./lib/phone.svelte";
+  import { phone } from "./lib/telephony.svelte";
   import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";

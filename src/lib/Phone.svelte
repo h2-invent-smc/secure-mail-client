@@ -6,7 +6,7 @@
   import { initials, listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
-  import { duration, KEYS, phone, registrationText } from "./phone.svelte";
+  import { duration, KEYS, phone, registrationText } from "./telephony.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import RelayStatus from "./RelayStatus.svelte";
   import Splitter from "./Splitter.svelte";

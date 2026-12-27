@@ -53,7 +53,7 @@ import * as api from "./api";
 import App from "../App.svelte";
 import CallOverlay from "./CallOverlay.svelte";
 import Phone from "./Phone.svelte";
-import { duration, phone } from "./phone.svelte";
+import { duration, phone } from "./telephony.svelte";
 import PhoneSettings from "./PhoneSettings.svelte";
 
 const BEREIT: api.PhoneView = { configured: true, registration: { state: "online" }, call: null };

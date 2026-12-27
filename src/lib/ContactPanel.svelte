@@ -5,7 +5,7 @@
   import * as api from "./api";
   import { fingerprint as fmtFp, initials } from "./format";
   import Icon from "./Icon.svelte";
-  import { phone } from "./phone.svelte";
+  import { phone } from "./telephony.svelte";
   import { collectionColor } from "./davcolors";
 
   let {

@@ -4,7 +4,7 @@
   // einen Anruf nicht versehentlich annehmen.
   import * as api from "./api";
   import Icon from "./Icon.svelte";
-  import { duration, KEYS, phone } from "./phone.svelte";
+  import { duration, KEYS, phone } from "./telephony.svelte";
 
   const call = $derived(phone.view.call);
   const who = $derived(call?.name || call?.number || "Unbekannte Nummer");
