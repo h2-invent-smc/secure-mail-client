@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mailkern::Error;
+use mailkern::autoconfig;
 use mailkern::credentials::CredentialKey;
 use mailkern::meetling::{self, Account, Client, Conference, Login, Server};
 use mailkern::relay::{self, BrowserProxy, Mode, Url};
@@ -64,6 +65,9 @@ pub struct MeetlingStatus {
     /// Angemeldete Installation; `None`: nicht angemeldet.
     url: Option<String>,
     name: Option<String>,
+    /// Vom Relay vorgegebene Installation (Konfiguration ab
+    /// `smc-config.v5`): Die Adresse lässt sich nicht ändern.
+    fixed_url: Option<String>,
     /// Das Anmeldefenster ist nutzbar (nicht unter macOS mit Relay).
     window: bool,
 }
@@ -72,12 +76,27 @@ fn window_supported(mode: &Mode) -> bool {
     !cfg!(target_os = "macos") || matches!(mode, Mode::Direct)
 }
 
+/// Adresse für eine Anmeldung; eine Vorgabe vom Relay setzt der Kern durch.
+fn login_base(state: &AppState, url: &str) -> CmdResult<Url> {
+    db(state)?
+        .run(|c| autoconfig::meetling_base(c, url))
+        .map_err(kern)
+}
+
 fn status(state: &AppState) -> CmdResult<MeetlingStatus> {
-    let acc = db(state)?.run(|c| meetling::account(c)).map_err(kern)?;
+    let (acc, fixed) = db(state)?
+        .run(|c| {
+            Ok((
+                autoconfig::meetling_account(c)?,
+                autoconfig::managed_meetling(c)?,
+            ))
+        })
+        .map_err(kern)?;
     let (url, name) = acc.map(|a| (a.url, a.name)).unzip();
     Ok(MeetlingStatus {
         url,
         name,
+        fixed_url: fixed.map(|u| u.to_string()),
         window: window_supported(&relay::mode()),
     })
 }
@@ -258,6 +277,8 @@ async fn save(state: &Arc<AppState>, base: Url, login: Login) -> CmdResult<Meetl
     let st = Arc::clone(state);
     crate::blocking(move || {
         let d = db(&st)?;
+        // Vorgabe erneut prüfen: Sie kann während der Anmeldung gekommen sein.
+        login_base(&st, base.as_str())?;
         let old = d.run(|c| meetling::account(c)).map_err(kern)?;
         let key = CredentialKey::meetling(&base);
         st.creds.store(&key, &login.token).map_err(kern)?;
@@ -284,8 +305,7 @@ pub async fn meetling_login(
     state: State<'_, Arc<AppState>>,
     url: String,
 ) -> CmdResult<MeetlingStatus> {
-    db(&state)?;
-    let base = meetling::parse_base(&url).map_err(kern)?;
+    let base = login_base(&state, &url)?;
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.set_focus();
         return Err("Eine Anmeldung bei Meetling läuft bereits.".into());
@@ -299,8 +319,12 @@ pub async fn meetling_login(
 /// Lädt im offenen Fenster erneut den Anmelde-Endpunkt (falls das SSO nach
 /// der Anmeldung nicht von selbst zurückführt) bzw. schließt es.
 #[tauri::command]
-pub fn meetling_login_return(app: AppHandle, url: String) -> CmdResult<()> {
-    let base = meetling::parse_base(&url).map_err(kern)?;
+pub fn meetling_login_return(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    url: String,
+) -> CmdResult<()> {
+    let base = login_base(&state, &url)?;
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.navigate(meetling::login_url(&base).map_err(kern)?);
         let _ = w.set_focus();
@@ -324,8 +348,7 @@ pub fn meetling_login_browser(
     url: String,
 ) -> CmdResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    db(&state)?;
-    let base = meetling::parse_base(&url).map_err(kern)?;
+    let base = login_base(&state, &url)?;
     app.opener()
         .open_url(
             meetling::login_url(&base).map_err(kern)?.as_str(),
@@ -342,8 +365,7 @@ pub async fn meetling_login_paste(
     response: String,
 ) -> CmdResult<MeetlingStatus> {
     let response = Zeroizing::new(response);
-    db(&state)?;
-    let base = meetling::parse_base(&url).map_err(kern)?;
+    let base = login_base(&state, &url)?;
     if response.len() > MAX_LOGIN_TEXT {
         return Err("Die eingefügte Antwort ist zu lang.".into());
     }
@@ -372,6 +394,16 @@ pub(crate) fn forget(state: &AppState) -> CmdResult<()> {
     d.run(|c| meetling::set_account(c, None)).map_err(kern)
 }
 
+/// Übernimmt die Vorgabe vom Relay: Eine Anmeldung bei einer anderen
+/// Installation wird auf diesem Gerät entfernt.
+pub(crate) fn enforce(state: &AppState, fixed: &Url) -> CmdResult<()> {
+    let acc = db(state)?.run(|c| meetling::account(c)).map_err(kern)?;
+    if acc.is_some_and(|a| a.base().is_ok_and(|b| b != *fixed)) {
+        forget(state)?;
+    }
+    Ok(())
+}
+
 async fn forget_later(state: &Arc<AppState>) -> CmdResult<()> {
     let st = Arc::clone(state);
     crate::blocking(move || forget(&st)).await
@@ -382,7 +414,7 @@ async fn client(state: &Arc<AppState>) -> CmdResult<Client> {
     let st = Arc::clone(state);
     crate::blocking(move || {
         let base = db(&st)?
-            .run(|c| meetling::account(c))
+            .run(|c| autoconfig::meetling_account(c))
             .map_err(kern)?
             .ok_or_else(|| kern(Error::MeetlingAuth))?
             .base()

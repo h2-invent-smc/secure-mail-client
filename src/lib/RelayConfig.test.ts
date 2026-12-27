@@ -54,6 +54,16 @@ describe("Konfiguration vom Relay", () => {
     await waitFor(() => expect(api.appRestart).toHaveBeenCalled());
   });
 
+  it("Vorschau nennt die vorgegebene Meetling-Adresse, sonst nichts", async () => {
+    vi.mocked(api.relayConfigFetch).mockResolvedValueOnce({ accounts: [], dav: [], meetling: "https://meet.example.org/", released: 0 });
+    render(RelaySettings);
+    await fireEvent.click(await screen.findByTestId("relay-config-laden"));
+    expect((await screen.findByTestId("relay-config-meetling")).textContent).toContain("https://meet.example.org/");
+    await fireEvent.click(screen.getByTestId("relay-config-laden"));
+    await waitFor(() => expect(screen.getByTestId("relay-config-vorschau").textContent).toContain("alice@example.org"));
+    expect(screen.queryByTestId("relay-config-meetling")).toBeNull();
+  });
+
   it("Fehler einzelner Einträge: kein automatischer Neustart", async () => {
     vi.mocked(api.relayConfigApply).mockResolvedValueOnce({
       entries: [

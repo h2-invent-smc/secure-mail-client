@@ -32,6 +32,7 @@
     api.meetlingGet().then(
       (s) => {
         status = s ?? null;
+        url = s?.fixedUrl ?? "";
         if (onlogin) void tick().then(() => field?.focus());
       },
       (e) => (error = api.errorText(e)),
@@ -110,8 +111,9 @@
   }
   const logout = (everywhere: boolean) =>
     run(async () => {
-      url = status?.url ?? "";
+      const before = status?.url ?? "";
       status = await api.meetlingLogout(everywhere);
+      url = status.fixedUrl ?? before;
       askLogout = false;
       info = "Abgemeldet.";
     });
@@ -120,7 +122,7 @@
 {#if !onlogin}<h2 id="meetling-titel">Meetling-Konferenzen</h2>{/if}
 {#if status?.url}
   <p class="hint">
-    Angemeldet als <b data-testid="meetling-name">{status.name}</b> bei {status.url}. Konferenzen fügst du beim Bearbeiten eines Termins hinzu.
+    Angemeldet als <b data-testid="meetling-name">{status.name}</b> bei {status.url}{status.fixedUrl ? " (vom Relay vorgegeben)" : ""}. Konferenzen fügst du beim Bearbeiten eines Termins hinzu.
   </p>
   {#if askLogout}
     <div class="box" role="group" aria-labelledby="meetling-abmelden-frage" bind:this={logoutBox}>
@@ -149,10 +151,12 @@
         bind:this={field}
         onkeydown={(e) => enter(e, submit)}
         disabled={waiting || busy}
-        aria-describedby="meetling-hinweis"
+        readonly={!!status.fixedUrl}
+        aria-describedby={status.fixedUrl ? "meetling-hinweis meetling-vorgegeben" : "meetling-hinweis"}
         data-testid="meetling-adresse"
       />
     </label>
+    {#if status.fixedUrl}<p class="hint" id="meetling-vorgegeben" data-testid="meetling-vorgegeben">Vom Relay vorgegeben. Die Adresse lässt sich nicht ändern.</p>{/if}
     {#if waiting}
       <p class="hint" role="status">Melde dich im geöffneten Fenster an. Kehrt es danach nicht von selbst zurück, hilft „Zurück zu Meetling“.</p>
       <div class="actions">

@@ -246,7 +246,7 @@
   <section class="autocfg" aria-labelledby="autocfg-titel" data-testid="relay-config">
     <h3 id="autocfg-titel">Konfiguration vom Relay</h3>
     <p class="hint">
-      Lädt Mailkonten sowie Kalender- und Kontaktserver vom Relay und richtet sie ein. Passwörter kommen in den
+      Lädt Mailkonten, Kalender- und Kontaktserver, die Meetling-Adresse und den Telefonzugang (SIP) vom Relay und richtet sie ein. Passwörter kommen in den
       Schlüsselbund. So eingerichtete Einträge sind schreibgeschützt; eigene Konten bleiben unverändert.
     </p>
     {#if !hasToken}
@@ -269,6 +269,9 @@
           {/each}
           {#if preview.sip}
             <li>Telefon (SIP) <b>{preview.sip.username}</b> ({preview.sip.server}){preview.sip.exists ? " – wird aktualisiert" : ""}</li>
+          {/if}
+          {#if preview.meetling}
+            <li data-testid="relay-config-meetling">Meetling-Adresse <b>{preview.meetling}</b>, danach nicht änderbar. Eine Anmeldung bei einer anderen Adresse wird entfernt.</li>
           {/if}
         </ul>
         {#if preview.released > 0}

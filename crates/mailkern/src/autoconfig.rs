@@ -28,7 +28,11 @@ pub const VERSION: u32 = 1;
 /// Version 1 plus optionales Feld `aliases`. In Version 1 sind Aliase ein
 /// Fehler.
 pub const ALIAS_VERSION: u32 = 3;
-/// Schema-Version mit SIP-Zugang (`smc-config.v6`): wie Version 3 plus
+/// Schema-Version mit vorgegebener Meetling-Adresse (`smc-config.v5`): wie
+/// Version 3 plus optionales Feld `meetling`; in älteren Versionen ein
+/// Fehler.
+pub const MEETLING_VERSION: u32 = 5;
+/// Schema-Version mit SIP-Zugang (`smc-config.v6`): wie Version 5 plus
 /// optionales Objekt `sip`. In älteren Versionen ist `sip` ein Fehler.
 pub const SIP_VERSION: u32 = 6;
 const MAX_ENTRIES: usize = 20;
@@ -102,6 +106,12 @@ struct RawSip {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawMeetling {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     version: u32,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -110,6 +120,7 @@ struct Raw {
     dav: Vec<RawDav>,
     #[serde(default)]
     sip: Option<RawSip>,
+    meetling: Option<RawMeetling>,
 }
 
 /// Fehlende Liste oder `null` gilt als leer: Der Relay (Go) schreibt eine
@@ -151,6 +162,8 @@ pub struct ClientConfig {
     pub accounts: Vec<ManagedAccount>,
     pub dav: Vec<ManagedDav>,
     pub sip: Option<ManagedSip>,
+    /// Vorgegebene Meetling-Installation (Version 5).
+    pub meetling: Option<url::Url>,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -159,6 +172,7 @@ impl std::fmt::Debug for ClientConfig {
             .field("accounts", &self.accounts.len())
             .field("dav", &self.dav.len())
             .field("sip", &self.sip.is_some())
+            .field("meetling", &self.meetling.is_some())
             .finish()
     }
 }
@@ -198,7 +212,9 @@ fn check_aliases(
         return Ok(Vec::new());
     };
     let bad = || Error::InvalidInput("Relay-Konfiguration: ungültige Aliase");
-    if version == VERSION || raw.len() > crate::aliases::MAX_ALIASES {
+    if !matches!(version, ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION)
+        || raw.len() > crate::aliases::MAX_ALIASES
+    {
         return Err(bad());
     }
     let mut v: Vec<(String, Option<String>)> = Vec::with_capacity(raw.len());
@@ -226,8 +242,13 @@ fn server(s: RawServer) -> Result<Server> {
 
 /// Versionen, deren Inhalt eine Config ist.
 fn is_config(version: u32) -> bool {
-    matches!(version, VERSION | ALIAS_VERSION | SIP_VERSION)
+    matches!(
+        version,
+        VERSION | ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION
+    )
 }
+
+const BAD_MEETLING: Error = Error::InvalidInput("Relay-Konfiguration: ungültige Meetling-Adresse");
 
 /// Liest und prüft die Antwort des Relays.
 pub fn parse(data: &[u8]) -> Result<ClientConfig> {
@@ -241,7 +262,15 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
             "Relay-Konfiguration hat eine unbekannte Version",
         ));
     }
-    if raw.accounts.is_empty() && raw.dav.is_empty() && raw.sip.is_none() {
+    let meetling = match raw.meetling {
+        // Anders als bei der Eingabe von Hand muss das Schema dastehen.
+        Some(m) if raw.version >= MEETLING_VERSION && m.url.starts_with("https://") => {
+            Some(crate::meetling::parse_base(&m.url).map_err(|_| BAD_MEETLING)?)
+        }
+        Some(_) => return Err(BAD_MEETLING),
+        None => None,
+    };
+    if raw.accounts.is_empty() && raw.dav.is_empty() && meetling.is_none() && raw.sip.is_none() {
         return Err(Error::InvalidInput("Relay-Konfiguration ist leer"));
     }
     if raw.accounts.len() > MAX_ENTRIES || raw.dav.len() > MAX_ENTRIES {
@@ -308,7 +337,12 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
         }
         None => None,
     };
-    Ok(ClientConfig { accounts, dav, sip })
+    Ok(ClientConfig {
+        accounts,
+        dav,
+        meetling,
+        sip,
+    })
 }
 
 // ------------------------------------------------------------ Remote-Wipe
@@ -565,6 +599,14 @@ pub struct WipeTargets {
     pub dav: Vec<String>,
     /// SIP-Zugang des Telefons.
     pub sip: bool,
+    /// Bei `managed`: vorgegebene Meetling-Adresse samt Anmeldung.
+    pub meetling: bool,
+}
+
+impl WipeTargets {
+    pub fn is_empty(&self) -> bool {
+        self.accounts.is_empty() && self.dav.is_empty() && !self.meetling && !self.sip
+    }
 }
 
 /// Was ein Wipe im Umfang `scope` löscht. `managed`: nur die Zuordnungen,
@@ -585,6 +627,8 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
             accounts: all_acc,
             dav: all_dav,
             sip,
+            // `all` entfernt die Anmeldung immer (siehe Ausführung).
+            meetling: false,
         },
         WipeScope::Managed => {
             let m = managed(conn)?;
@@ -602,6 +646,7 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
                     .cloned()
                     .collect(),
                 sip: sip && m.sip,
+                meetling: m.meetling.is_some(),
             }
         }
     })
@@ -753,6 +798,9 @@ pub struct Managed {
     /// Der SIP-Zugang stammt vom Relay (höchstens einer).
     #[serde(default)]
     pub sip: bool,
+    /// Vorgegebene Meetling-Installation: eine andere ist nicht erlaubt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meetling: Option<String>,
 }
 
 impl Managed {
@@ -791,6 +839,43 @@ pub fn save_managed(conn: &Connection, m: &Managed) -> Result<()> {
         params![MANAGED_KEY, v],
     )?;
     Ok(())
+}
+
+/// Vorgegebene Meetling-Installation. Ist der gespeicherte Wert unlesbar,
+/// ein Fehler: Die Vorgabe wird nie still gelockert.
+pub fn managed_meetling(conn: &Connection) -> Result<Option<url::Url>> {
+    managed(conn)?
+        .meetling
+        .map(|u| crate::meetling::parse_base(&u))
+        .transpose()
+}
+
+/// Gespeicherte Meetling-Anmeldung, sofern sie zur Vorgabe passt.
+pub fn meetling_account(conn: &Connection) -> Result<Option<crate::meetling::Account>> {
+    let fixed = managed_meetling(conn)?;
+    Ok(crate::meetling::account(conn)?
+        .filter(|a| fixed.is_none_or(|f| a.base().is_ok_and(|b| b == f))))
+}
+
+/// Hebt die Vorgabe auf (Remote-Wipe der bereitgestellten Einträge).
+pub fn release_meetling(conn: &Connection) -> Result<()> {
+    let mut m = managed(conn)?;
+    m.meetling = None;
+    save_managed(conn, &m)
+}
+
+/// Installation für eine Anmeldung: Eine Vorgabe vom Relay gilt immer; eine
+/// andere Eingabe ist ein Fehler.
+pub fn meetling_base(conn: &Connection, input: &str) -> Result<url::Url> {
+    let Some(fixed) = managed_meetling(conn)? else {
+        return crate::meetling::parse_base(input);
+    };
+    if input.trim().is_empty() || crate::meetling::parse_base(input).is_ok_and(|u| u == fixed) {
+        return Ok(fixed);
+    }
+    Err(Error::InvalidInput(
+        "Die Meetling-Adresse ist vom Relay vorgegeben und lässt sich nicht ändern",
+    ))
 }
 
 /// Fehler für Änderungen an vom Relay eingerichteten Einträgen.
@@ -861,6 +946,8 @@ pub struct Preview {
     pub accounts: Vec<PreviewAccount>,
     pub dav: Vec<PreviewDav>,
     pub sip: Option<PreviewSip>,
+    /// Vorgegebene Meetling-Adresse.
+    pub meetling: Option<String>,
     /// Bisher vom Relay eingerichtet, aber nicht mehr enthalten (werden
     /// wieder normal bearbeitbar, nichts wird gelöscht).
     pub released: usize,
@@ -877,7 +964,8 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
             .keys()
             .filter(|k| !cfg.dav.iter().any(|d| &d.id == *k))
             .count()
-        + usize::from(m.sip && cfg.sip.is_none());
+        + usize::from(m.sip && cfg.sip.is_none())
+        + usize::from(m.meetling.is_some() && cfg.meetling.is_none());
     Preview {
         accounts: cfg
             .accounts
@@ -907,6 +995,7 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
             username: s.account.username.clone(),
             exists: m.sip,
         }),
+        meetling: cfg.meetling.as_ref().map(url::Url::to_string),
         released,
     }
 }
@@ -958,6 +1047,7 @@ mod tests {
             assert!(parse(data.as_bytes()).is_err(), "{alt} -> {neu}");
         }
         assert!(parse(br#"{"version":1}"#).is_err());
+        assert!(parse(br#"{"version":5}"#).is_err());
         assert!(parse(b"kein json").is_err());
     }
 
@@ -995,7 +1085,101 @@ mod tests {
         // Version 6 mit Konten samt Aliasen bleibt möglich.
         let v6 = json("").replacen("\"version\":1", "\"version\":6", 1);
         assert!(parse(v6.as_bytes()).unwrap().sip.is_none());
+        // Version 6 schließt die Meetling-Vorgabe aus Version 5 ein.
+        let both = sip.replacen(
+            "\"sip\"",
+            r#""meetling":{"url":"https://meet.example.org/"},"sip""#,
+            1,
+        );
+        let c = parse(both.as_bytes()).unwrap();
+        assert!(c.sip.is_some() && c.meetling.is_some());
         // Ältere Zuordnungen ohne `sip` bleiben lesbar.
         assert!(!serde_json::from_str::<Managed>("{}").unwrap().sip);
+    }
+
+    #[test]
+    fn meetling_adresse_nur_ab_version_5() {
+        let mit = |v: u32, m: &str| {
+            parse(
+                json(&format!(r#""meetling":{m},"#))
+                    .replacen(r#""version":1"#, &format!(r#""version":{v}"#), 1)
+                    .as_bytes(),
+            )
+        };
+        let gut = r#"{"url":"https://meet.example.org"}"#;
+        let c = mit(5, gut).unwrap();
+        assert_eq!(
+            c.meetling.as_ref().unwrap().as_str(),
+            "https://meet.example.org/"
+        );
+        assert_eq!(
+            preview(&c, &Managed::default()).meetling.as_deref(),
+            Some("https://meet.example.org/")
+        );
+        // Allein, ohne Konten; ohne Vorgabe weiter gültig.
+        let nur = format!(r#"{{"version":5,"meetling":{gut}}}"#);
+        assert!(parse(nur.as_bytes()).is_ok());
+        assert!(mit(5, "null").unwrap().meetling.is_none());
+        assert!(mit(1, gut).is_err() && mit(3, gut).is_err());
+        for bad in [
+            "{}",
+            r#"{"url":"http://meet.example.org/"}"#,
+            r#"{"url":"meet.example.org"}"#,
+            r#"{"url":"https://a:b@meet.example.org/"}"#,
+            r#"{"url":"https://meet.example.org/?x=1"}"#,
+            r#"{"url":"https://meet.example.org/","token":"x"}"#,
+        ] {
+            assert!(mit(5, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn vorgegebene_meetling_adresse_ist_fest() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        // Ohne Vorgabe zählt die Eingabe.
+        assert_eq!(
+            meetling_base(&conn, "frei.example.org").unwrap().as_str(),
+            "https://frei.example.org/"
+        );
+        let mut m = Managed {
+            meetling: Some("https://meet.example.org/".into()),
+            ..Managed::default()
+        };
+        save_managed(&conn, &m).unwrap();
+        for ok in ["", "meet.example.org", "https://meet.example.org/"] {
+            assert_eq!(
+                meetling_base(&conn, ok).unwrap().as_str(),
+                "https://meet.example.org/"
+            );
+        }
+        for bad in [
+            "frei.example.org",
+            "https://meet.example.org:8443/",
+            "https://meet.example.org/pfad",
+            "http://meet.example.org/",
+        ] {
+            assert!(meetling_base(&conn, bad).is_err(), "{bad}");
+        }
+        // Eine Anmeldung bei einer anderen Installation zählt nicht.
+        let acc = |url: &str| crate::meetling::Account {
+            url: url.into(),
+            name: "Erika".into(),
+        };
+        crate::meetling::set_account(&conn, Some(&acc("https://frei.example.org/"))).unwrap();
+        assert!(meetling_account(&conn).unwrap().is_none());
+        crate::meetling::set_account(&conn, Some(&acc("https://meet.example.org/"))).unwrap();
+        assert!(meetling_account(&conn).unwrap().is_some());
+        // Remote-Wipe der bereitgestellten Einträge schließt sie ein.
+        release_meetling(&conn).unwrap();
+        assert!(managed_meetling(&conn).unwrap().is_none());
+        // Defekter Wert: Fehler statt freier Wahl.
+        m.meetling = Some("kaputt://".into());
+        save_managed(&conn, &m).unwrap();
+        assert!(meetling_base(&conn, "frei.example.org").is_err());
+        // Freigegeben: wieder wählbar.
+        save_managed(&conn, &Managed::default()).unwrap();
+        assert!(meetling_base(&conn, "frei.example.org").is_ok());
     }
 }
