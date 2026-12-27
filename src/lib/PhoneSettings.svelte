@@ -216,6 +216,7 @@
   .cards {
     display: grid;
     gap: var(--sp-4);
+    padding: var(--sp-5) var(--sp-6) var(--sp-6);
   }
   .card {
     display: grid;

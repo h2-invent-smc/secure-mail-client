@@ -340,8 +340,8 @@
     flex-direction: column;
     align-items: center;
     gap: 3px;
-    min-width: 76px;
-    padding: 6px 8px;
+    min-width: 60px;
+    padding: 6px 7px;
     box-sizing: border-box;
     border-radius: var(--radius-s);
     color: var(--text-2);

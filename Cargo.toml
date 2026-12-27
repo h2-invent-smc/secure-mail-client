@@ -16,3 +16,7 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Leert je Lesevorgang 1 MB; ohne Optimierung stockt der Ton im Testbau.
+[profile.dev.package.pulseaudio]
+opt-level = 3

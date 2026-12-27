@@ -9,7 +9,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
+use cpal::{
+    BufferSize, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedBufferSize,
+    SupportedStreamConfig,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::RATE;
@@ -293,6 +296,19 @@ fn pick(id: Option<&str>, input: bool) -> Option<cpal::Device> {
         })
 }
 
+/// Unter Linux puffert PulseAudio von sich aus bis zu zwei Sekunden; für ein
+/// Gespräch gelten 20 ms. macOS und Windows liefern von Haus aus kurze Stücke.
+fn short_buffer(c: &SupportedStreamConfig) -> StreamConfig {
+    let mut out = c.config();
+    let frames = c.sample_rate() / 50;
+    if cfg!(target_os = "linux")
+        && let SupportedBufferSize::Range { min, max } = c.buffer_size()
+    {
+        out.buffer_size = BufferSize::Fixed(frames.clamp(*min, *max));
+    }
+    out
+}
+
 fn on_error(back: &mpsc::Sender<Cmd>) -> impl FnMut(cpal::Error) + Send + 'static {
     let back = back.clone();
     let mut sent = false;
@@ -338,7 +354,7 @@ fn input(id: Option<&str>, to: Queue, back: &mpsc::Sender<Cmd>) -> Option<Stream
     }
     let d = pick(id, true)?;
     let c = d.default_input_config().ok()?;
-    let (f, c) = (c.sample_format(), c.config());
+    let (f, c) = (c.sample_format(), short_buffer(&c));
     let s = match f {
         SampleFormat::F32 => build::<f32>(&d, c, to, back),
         SampleFormat::F64 => build::<f64>(&d, c, to, back),
@@ -380,7 +396,7 @@ fn output(
     }
     let d = pick(id, false)?;
     let c = d.default_output_config().ok()?;
-    let (f, c) = (c.sample_format(), c.config());
+    let (f, c) = (c.sample_format(), short_buffer(&c));
     let s = match f {
         SampleFormat::F32 => build::<f32>(&d, c, source, back),
         SampleFormat::F64 => build::<f64>(&d, c, source, back),
