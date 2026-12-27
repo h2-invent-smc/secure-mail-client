@@ -381,7 +381,7 @@ struct RawVersion {
 /// Antwort von `GET /v1/config`: Config oder Wipe-Anweisung.
 #[derive(Debug)]
 pub enum Fetched {
-    Config(ClientConfig),
+    Config(Box<ClientConfig>),
     /// Klartext-Anweisung (`smc-config.v2`, nur [`parse_any`]); aktuelle
     /// Clients führen sie nicht mehr aus (#184).
     Wipe(WipeScope),
@@ -446,7 +446,7 @@ pub fn parse_any(data: &[u8]) -> Result<Fetched> {
     let v: RawVersion = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match v.version {
-        v if is_config(v) => parse(data).map(Fetched::Config),
+        v if is_config(v) => parse(data).map(|c| Fetched::Config(Box::new(c))),
         WIPE_VERSION => {
             let w: RawWipe = serde_json::from_slice(data).map_err(|_| {
                 Error::InvalidInput("Wipe-Anweisung des Relays ist ungültig (smc-config.v2)")
@@ -572,7 +572,7 @@ pub fn parse_fetched_at(data: &[u8], token: &str, now: i64) -> Result<Fetched> {
     let inner: RawVersion = serde_json::from_slice(&plain)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match inner.version {
-        v if is_config(v) => parse(&plain).map(Fetched::Config),
+        v if is_config(v) => parse(&plain).map(|c| Fetched::Config(Box::new(c))),
         WIPE_VERSION => parse_sealed_wipe(&plain, now).map(Fetched::SealedWipe),
         _ => Err(Error::InvalidInput(
             "Verschlüsselte Relay-Konfiguration enthält keine Config",
