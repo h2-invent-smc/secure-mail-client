@@ -243,6 +243,24 @@ pub async fn relay_config_apply(
         });
     }
 
+    // Meetling-Adresse: vorgeben oder (nicht mehr enthalten) freigeben. Eine
+    // Anmeldung bei einer anderen Installation wird vorher entfernt; gelingt
+    // das nicht, gilt die Vorgabe trotzdem.
+    let meetling_released = m.meetling.is_some() && cfg.meetling.is_none();
+    m.meetling = cfg.meetling.as_ref().map(ToString::to_string);
+    if let Some(u) = cfg.meetling {
+        let st = Arc::clone(&state);
+        let base = u.clone();
+        let r = crate::blocking(move || crate::meetling::enforce(&st, &base)).await;
+        entries.push(ApplyEntry {
+            kind: "meetling",
+            id: "meetling".into(),
+            name: format!("Meetling {u}"),
+            ok: r.is_ok(),
+            error: r.err(),
+        });
+    }
+
     // Einträge, die der Relay nicht mehr liefert, werden freigegeben (nichts
     // wird gelöscht).
     let keep_acc: Vec<&String> = entries
@@ -263,7 +281,7 @@ pub async fn relay_config_apply(
     }
     m.accounts.retain(|k, _| keep_acc.contains(&k));
     m.dav.retain(|k, _| keep_dav.contains(&k));
-    let released = before - m.accounts.len() - m.dav.len();
+    let released = before - m.accounts.len() - m.dav.len() + usize::from(meetling_released);
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
     // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
     // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.

@@ -62,6 +62,11 @@ impl CredentialKey {
         CredentialKey(format!("relay/{}", url.as_str()))
     }
 
+    /// Token für Meetling, gebunden an die Adresse der Installation.
+    pub fn meetling(base: &url::Url) -> CredentialKey {
+        CredentialKey(format!("meetling/{}", base.as_str()))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

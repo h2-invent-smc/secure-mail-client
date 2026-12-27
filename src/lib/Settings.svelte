@@ -22,6 +22,7 @@
   import * as api from "./api";
   import Accounts from "./Accounts.svelte";
   import Keys from "./Keys.svelte";
+  import MeetlingSettings from "./MeetlingSettings.svelte";
   import DavAccounts from "./DavAccounts.svelte";
   import Notifications from "./Notifications.svelte";
   import Icon from "./Icon.svelte";
@@ -30,13 +31,14 @@
 
   let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
 
-  type Tab = "konten" | "kalender" | "kontakte" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
+  type Tab = "konten" | "kalender" | "kontakte" | "meetling" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
     { id: "konten", label: "Konten", icon: "user" },
     // #157: eigene Reiter für Kalender und Kontakte. Die Kalender- und
     // Kontaktkonten (CalDAV/CardDAV) stehen im Reiter Kalender.
     { id: "kalender", label: "Kalender", icon: "calendar" },
     { id: "kontakte", label: "Kontakte", icon: "contacts" },
+    { id: "meetling", label: "Meetling", icon: "video" },
     { id: "schluessel", label: "Schlüssel", icon: "key" },
     { id: "mitteilungen", label: "Mitteilungen", icon: "bell" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
@@ -172,6 +174,10 @@
             />
           </section>
         </div>
+      {:else if tab === "meetling"}
+        <div class="cards">
+          <section class="card" aria-labelledby="meetling-titel"><MeetlingSettings /></section>
+        </div>
       {:else if tab === "mitteilungen"}
         <Notifications />
       {:else if tab === "schluessel"}
@@ -300,7 +306,7 @@
     padding: var(--sp-4);
   }
   .dialog {
-    width: min(860px, 100%);
+    width: min(920px, 100%);
     height: min(760px, 100%);
     max-height: 100%;
     min-height: 0;
@@ -315,10 +321,12 @@
     position: relative;
     flex: none;
     display: flex;
-    justify-content: center;
+    /* `safe`: In schmalen Fenstern bleibt der erste Reiter erreichbar. */
+    justify-content: safe center;
     overflow-x: auto;
     gap: var(--sp-1);
-    padding: var(--sp-3);
+    /* Seitlich Platz für den Schließen-Knopf. */
+    padding: var(--sp-3) 44px;
     border-bottom: 1px solid var(--line);
     background: var(--bg-toolbar);
   }
@@ -328,14 +336,21 @@
     flex-direction: column;
     align-items: center;
     gap: 3px;
-    min-width: 80px;
-    padding: 6px 10px;
+    min-width: 76px;
+    padding: 6px 8px;
     box-sizing: border-box;
     border-radius: var(--radius-s);
     color: var(--text-2);
     font-size: var(--fs-xs);
     cursor: pointer;
     white-space: nowrap;
+  }
+  /* Kleinste Fensterbreite (820 px): alle zehn Reiter ohne Scrollen. */
+  @media (max-width: 920px) {
+    .tab {
+      min-width: 64px;
+      padding: 6px 4px;
+    }
   }
   .tab:hover {
     background: var(--bg-hover);

@@ -13,7 +13,8 @@
 //!   zusätzlich Schlüssel-Pin; Bearer-Token aus dem Schlüsselbund.
 //! - Lokale Weiterleitung und Proxy lauschen nur auf 127.0.0.1. Der Proxy
 //!   verlangt ein Zufallspasswort je Programmstart; die Weiterleitung lebt
-//!   nur so lange wie die SMTP-Verbindung.
+//!   nur so lange wie die SMTP-Verbindung. Das Anmeldefenster für Meetling
+//!   hat einen eigenen, kurzlebigen Proxy ([`BrowserProxy`]).
 
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
@@ -738,7 +739,17 @@ fn random_hex(n: usize) -> Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-async fn proxy_conn(mut c: TcpStream, cfg: Arc<RelayConfig>, auth: Arc<String>) {
+/// Wer den lokalen Proxy nutzen darf.
+#[derive(Clone)]
+enum Access {
+    /// Nur mit Zufallspasswort (Verbindungen des Kerns).
+    Password(Arc<String>),
+    /// Ohne Passwort, nur Port 443 und der Port der angegebenen
+    /// Installation ([`BrowserProxy`]).
+    Browser(u16),
+}
+
+async fn proxy_conn(mut c: TcpStream, cfg: Arc<RelayConfig>, access: Access) {
     let mut head = Vec::with_capacity(1024);
     let mut byte = [0u8; 1];
     let read_head = async {
@@ -773,7 +784,9 @@ async fn proxy_conn(mut c: TcpStream, cfg: Arc<RelayConfig>, auth: Arc<String>) 
         .find(|(k, _)| k.trim().eq_ignore_ascii_case("proxy-authorization"))
         .map(|(_, v)| v.trim().to_owned())
         .unwrap_or_default();
-    if !subtle_eq(given.as_bytes(), auth.as_bytes()) {
+    if let Access::Password(auth) = &access
+        && !subtle_eq(given.as_bytes(), auth.as_bytes())
+    {
         let _ = c
             .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"smc\"\r\nContent-Length: 0\r\n\r\n")
             .await;
@@ -790,6 +803,15 @@ async fn proxy_conn(mut c: TcpStream, cfg: Arc<RelayConfig>, auth: Arc<String>) 
             .await;
         return;
     };
+    if let Access::Browser(own) = access
+        && port != 443
+        && port != own
+    {
+        let _ = c
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .await;
+        return;
+    }
     match open(&cfg, &host, port).await {
         Ok(mut t) => {
             if c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -812,14 +834,13 @@ fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Startet den lokalen Proxy bei Bedarf. Er läuft in einem eigenen Thread
-/// mit eigener Laufzeit (unabhängig davon, wo der HTTP-Client entsteht)
-/// und endet, sobald die Einstellung wechselt.
-fn proxy_for(cfg: Arc<RelayConfig>) -> Result<(String, String, Zeroizing<String>)> {
-    let mut slot = PROXY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = slot.as_ref() {
-        return Ok((p.url.clone(), p.user.clone(), p.pass.clone()));
-    }
+/// Startet einen lokalen Proxy auf 127.0.0.1 in einem eigenen Thread mit
+/// eigener Laufzeit (unabhängig davon, wo der HTTP-Client entsteht). Er
+/// endet mit `stop`, auch wenn der Sender verworfen wird.
+fn spawn_proxy(
+    cfg: Arc<RelayConfig>,
+    access: Access,
+) -> Result<(u16, tokio::sync::watch::Sender<bool>)> {
     let std_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|_| Error::Connect)?;
     std_listener
         .set_nonblocking(true)
@@ -828,12 +849,6 @@ fn proxy_for(cfg: Arc<RelayConfig>) -> Result<(String, String, Zeroizing<String>
         .local_addr()
         .map_err(|_| Error::Connect)?
         .port();
-    let user = random_hex(8)?;
-    let pass = Zeroizing::new(random_hex(16)?);
-    let auth = Arc::new(format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{}", pass.as_str()))
-    ));
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     std::thread::Builder::new()
         .name("smc-relay-proxy".into())
@@ -854,7 +869,7 @@ fn proxy_for(cfg: Arc<RelayConfig>) -> Result<(String, String, Zeroizing<String>
                         a = l.accept() => {
                             let Ok((c, peer)) = a else { return };
                             if peer.ip().is_loopback() {
-                                tokio::spawn(proxy_conn(c, cfg.clone(), auth.clone()));
+                                tokio::spawn(proxy_conn(c, cfg.clone(), access.clone()));
                             }
                         }
                     }
@@ -862,6 +877,23 @@ fn proxy_for(cfg: Arc<RelayConfig>) -> Result<(String, String, Zeroizing<String>
             });
         })
         .map_err(|_| Error::Connect)?;
+    Ok((port, stop))
+}
+
+/// Proxy des Kerns, bei Bedarf gestartet; er endet, sobald die Einstellung
+/// wechselt.
+fn proxy_for(cfg: Arc<RelayConfig>) -> Result<(String, String, Zeroizing<String>)> {
+    let mut slot = PROXY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = slot.as_ref() {
+        return Ok((p.url.clone(), p.user.clone(), p.pass.clone()));
+    }
+    let user = random_hex(8)?;
+    let pass = Zeroizing::new(random_hex(16)?);
+    let auth = Arc::new(format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{}", pass.as_str()))
+    ));
+    let (port, stop) = spawn_proxy(cfg, Access::Password(auth))?;
     let url = format!("http://127.0.0.1:{port}");
     *slot = Some(Proxy {
         url: url.clone(),
@@ -870,6 +902,47 @@ fn proxy_for(cfg: Arc<RelayConfig>) -> Result<(String, String, Zeroizing<String>
         stop,
     });
     Ok((url, user, pass))
+}
+
+/// Eigener Proxy für ein Browserfenster der App (Anmeldung bei Meetling),
+/// damit auch dessen Verkehr durch den Relay geht. Browserfenster können
+/// kein Proxy-Passwort mitgeben; deshalb lebt er nur so lange wie das
+/// Fenster (`Drop` beendet ihn samt offenen Verbindungen) und erlaubt nur
+/// Port 443 und den Port der Installation. Welche Ziele erreichbar sind, begrenzt weiterhin der Relay.
+pub struct BrowserProxy {
+    port: u16,
+    cfg: Arc<RelayConfig>,
+    _stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl BrowserProxy {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+/// `None` ohne Relay; Fehler, wenn der Relay gesperrt ist. `port`: Port der
+/// Seite, die das Fenster lädt.
+pub fn browser_proxy(port: u16) -> Result<Option<BrowserProxy>> {
+    let Some(cfg) = active()? else {
+        return Ok(None);
+    };
+    let (port, stop) = spawn_proxy(cfg.clone(), Access::Browser(port))?;
+    Ok(Some(BrowserProxy {
+        port,
+        cfg,
+        _stop: stop,
+    }))
+}
+
+/// Passt der Weg eines offenen Browserfensters noch zur Einstellung? Sonst
+/// muss es geschlossen werden (z. B. Relay inzwischen eingeschaltet).
+pub fn browser_route_current(p: Option<&BrowserProxy>) -> bool {
+    match (mode(), p) {
+        (Mode::Direct, None) => true,
+        (Mode::Relay(c), Some(p)) => Arc::ptr_eq(&c, &p.cfg),
+        _ => false,
+    }
 }
 
 /// Adresse des laufenden lokalen Proxys (ohne Zugangsdaten), zur Diagnose.

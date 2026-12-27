@@ -1,0 +1,11 @@
+# Befristete Ausnahmen für `cargo audit` (Entscheidung Andreas 2026-12-27).
+[advisories]
+ignore = [
+    # zbus vor 6.9.0: Eine D-Bus-Nachricht mit unbekanntem Kopffeld trennt die
+    # App vom D-Bus (nur lokal, nur Verfügbarkeit). zbus 6 ist behoben; zbus 5
+    # kommt über die Tauri-Plugins notification, opener und single-instance,
+    # für die es noch keine Version mit zbus 6.9 gibt. zbus 4 steht nur im
+    # Lockfile (über secret-service) und wird nicht gebaut.
+    # Entfernen, sobald `cargo audit` ohne diese Zeile durchläuft.
+    "RUSTSEC-2026-0724",
+]

@@ -149,6 +149,17 @@ pub enum Error {
     #[error("{0}.")]
     RelayRejected(&'static str),
 
+    #[error("Meetling: {0}.")]
+    Meetling(&'static str),
+
+    #[error("Die Anmeldung bei Meetling gilt nicht (mehr). Bitte erneut anmelden.")]
+    MeetlingAuth,
+
+    #[error(
+        "Meetling hat nicht geantwortet. Die Konferenz kann trotzdem angelegt sein; es wird nicht automatisch wiederholt."
+    )]
+    MeetlingUnclear,
+
     #[error("Aktualisierung: {0}.")]
     Update(&'static str),
 

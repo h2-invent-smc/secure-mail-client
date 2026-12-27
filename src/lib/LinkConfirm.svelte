@@ -8,6 +8,7 @@
   let {
     href,
     pending,
+    direct = false,
     onask,
     onconfirm,
     oncancel,
@@ -17,6 +18,8 @@
     href: string;
     /** Bestätigung steht aus. */
     pending: boolean;
+    /** Vertrautes Ziel (eigene Meetling-Installation): ohne Rückfrage. */
+    direct?: boolean;
     onask: () => void;
     onconfirm: () => void;
     oncancel: () => void;
@@ -33,7 +36,7 @@
   }
 
   function press() {
-    if (pending) {
+    if (pending || direct) {
       onconfirm();
     } else {
       onask();
@@ -59,7 +62,7 @@
     onclick={press}
     aria-describedby={pending ? hint : undefined}
     data-testid={pending ? confirmTestid : askTestid}
-  >{pending ? "Öffnen" : "Öffnen …"}</button>
+  >{pending || direct ? "Öffnen" : "Öffnen …"}</button>
   {#if pending}
     <span class="confirm">
       <span class="hint" id={hint}>Im Browser öffnen: <strong>{href}</strong></span>
