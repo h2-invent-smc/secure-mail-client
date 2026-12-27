@@ -701,12 +701,39 @@ async fn ablehnen_und_verpassen() {
     assert_eq!(*r.audio.tone.lock().unwrap(), None);
 }
 
+/// Socket mit einer anderen Adresse als der Server, dessen Pakete auf
+/// 127.0.0.1 nachweislich ankommen (sonst prüfte der Test nichts).
+async fn foreign() -> UdpSocket {
+    // macOS kennt auf der Schleife nur 127.0.0.1: Netzadresse des Geräts.
+    let ip = if cfg!(target_os = "macos") {
+        let s = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        s.connect("192.0.2.1:9").await.unwrap();
+        s.local_addr().unwrap().ip()
+    } else {
+        "127.0.0.2".parse().unwrap()
+    };
+    let foreign = UdpSocket::bind((ip, 0)).await.unwrap();
+    let check = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    foreign
+        .send_to(b"x", check.local_addr().unwrap())
+        .await
+        .unwrap();
+    let mut buf = [0u8; 8];
+    let (_, from) = tokio::time::timeout(Duration::from_secs(5), check.recv_from(&mut buf))
+        .await
+        .expect("Paket kommt an")
+        .unwrap();
+    assert_eq!(from.ip(), ip);
+    assert_ne!(from.ip().to_string(), "127.0.0.1");
+    foreign
+}
+
 /// Anrufe klingeln nur, wenn sie vom eingestellten Server kommen.
 #[tokio::test]
 async fn fremde_absender_klingeln_nicht() {
     let mut r = rig().await;
     let to = r.server.client.unwrap();
-    let foreign = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+    let foreign = foreign().await;
     let me = foreign.local_addr().unwrap();
     let inv = request(
         "INVITE",
