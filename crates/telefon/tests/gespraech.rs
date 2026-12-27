@@ -1,0 +1,779 @@
+//! Gespräche gegen einen nachgebildeten SIP-Server (nur Loopback).
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rsipstack::dialog::authenticate::compute_digest;
+use rsipstack::sip::Method;
+use rsipstack::sip::headers::auth::Algorithm;
+use telefon::audio::{Audio, CallAudio, Tone};
+use telefon::codec::Codec;
+use telefon::media::Queue;
+use telefon::rtp;
+use telefon::{Account, CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot};
+use tokio::net::UdpSocket;
+use zeroize::Zeroizing;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+// ---------------------------------------------------- Nachgebildeter Server
+
+#[derive(Debug, Clone)]
+struct Msg {
+    start: String,
+    headers: Vec<(String, String)>,
+    body: String,
+    from: SocketAddr,
+}
+
+impl Msg {
+    fn parse(data: &[u8], from: SocketAddr) -> Option<Msg> {
+        let text = std::str::from_utf8(data).ok()?;
+        let (head, body) = text.split_once("\r\n\r\n")?;
+        let mut lines = head.split("\r\n");
+        let start = lines.next()?.to_owned();
+        if start.is_empty() {
+            return None;
+        }
+        let headers = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        Some(Msg {
+            start,
+            headers,
+            body: body.to_owned(),
+            from,
+        })
+    }
+
+    fn get(&self, name: &str) -> &str {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map_or("", |(_, v)| v)
+    }
+
+    fn is(&self, method: &str) -> bool {
+        self.start.starts_with(&format!("{method} "))
+    }
+
+    fn status(&self) -> u16 {
+        self.start
+            .strip_prefix("SIP/2.0 ")
+            .and_then(|s| s.get(..3))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
+    }
+}
+
+struct Server {
+    sock: UdpSocket,
+    password: String,
+    /// Anfragen nach der Anmeldung, die noch niemand abgeholt hat.
+    registers: u32,
+    logouts: u32,
+    client: Option<SocketAddr>,
+}
+
+fn random() -> String {
+    let mut b = [0u8; 12];
+    getrandom::fill(&mut b).unwrap();
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn digest_params(v: &str) -> HashMap<String, String> {
+    v.trim_start_matches("Digest ")
+        .split(',')
+        .filter_map(|p| p.trim().split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.trim_matches('"').to_owned()))
+        .collect()
+}
+
+impl Server {
+    async fn new() -> Server {
+        Server {
+            sock: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+            password: random(),
+            registers: 0,
+            logouts: 0,
+            client: None,
+        }
+    }
+
+    fn account(&self) -> Account {
+        Account {
+            server: "127.0.0.1".into(),
+            port: self.sock.local_addr().unwrap().port(),
+            domain: Some("example.org".into()),
+            username: "alice".into(),
+            auth_username: None,
+            password: Zeroizing::new(self.password.clone()),
+            display_name: None,
+        }
+    }
+
+    async fn respond(&self, m: &Msg, status: &str, tag: &str, extra: &str, body: &str) {
+        let mut s = format!("SIP/2.0 {status}\r\n");
+        for (k, v) in &m.headers {
+            match k.as_str() {
+                "via" => s += &format!("Via: {v};received=127.0.0.1\r\n"),
+                "from" => s += &format!("From: {v}\r\n"),
+                "to" if v.contains("tag=") || tag.is_empty() => s += &format!("To: {v}\r\n"),
+                "to" => s += &format!("To: {v};tag={tag}\r\n"),
+                "call-id" => s += &format!("Call-ID: {v}\r\n"),
+                "cseq" => s += &format!("CSeq: {v}\r\n"),
+                _ => {}
+            }
+        }
+        s += extra;
+        if !body.is_empty() {
+            s += "Content-Type: application/sdp\r\n";
+        }
+        s += &format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        self.sock.send_to(s.as_bytes(), m.from).await.unwrap();
+    }
+
+    /// Prüft die Digest-Antwort; fordert sie sonst an.
+    async fn authorized(&self, m: &Msg, method: Method) -> bool {
+        let header = m.get("authorization");
+        if !header.is_empty() {
+            assert!(!header.contains(&self.password), "Passwort im Klartext");
+            let p = digest_params(header);
+            let expected = compute_digest(
+                &p["username"],
+                &self.password,
+                &p["realm"],
+                &p["nonce"],
+                &method,
+                &p["uri"],
+                Algorithm::Md5,
+                None,
+            );
+            if p["username"] == "alice" && expected == p["response"] {
+                return true;
+            }
+        }
+        // Ohne `algorithm` gilt MD5 (RFC 3261); beides kommt vor.
+        let algorithm = if method == Method::Register {
+            ", algorithm=MD5"
+        } else {
+            ""
+        };
+        let extra = format!(
+            "WWW-Authenticate: Digest realm=\"example.org\", nonce=\"{}\"{algorithm}\r\n",
+            random()
+        );
+        self.respond(m, "401 Unauthorized", "srv", &extra, "").await;
+        false
+    }
+
+    /// Nächste Nachricht außer Anmeldungen und Lebenszeichen.
+    async fn next(&mut self) -> Msg {
+        let mut buf = vec![0u8; 65_536];
+        loop {
+            let (n, from) = tokio::time::timeout(WAIT, self.sock.recv_from(&mut buf))
+                .await
+                .expect("keine Nachricht vom Telefon")
+                .unwrap();
+            let Some(m) = Msg::parse(&buf[..n], from) else {
+                continue;
+            };
+            if !m.is("REGISTER") {
+                return m;
+            }
+            self.registers += 1;
+            if self.authorized(&m, Method::Register).await {
+                self.client = Some(from);
+                let expires = m.get("expires").to_owned();
+                if expires == "0" {
+                    self.logouts += 1;
+                }
+                let extra = format!("Contact: {};expires={expires}\r\n", m.get("contact"));
+                self.respond(&m, "200 OK", "srv", &extra, "").await;
+            }
+        }
+    }
+
+    /// Bearbeitet Anmeldungen, bis `f` fertig ist.
+    async fn during<T>(&mut self, f: impl Future<Output = T>) -> T {
+        tokio::pin!(f);
+        loop {
+            tokio::select! {
+                r = &mut f => return r,
+                m = self.next() => panic!("unerwartet: {}", m.start),
+            }
+        }
+    }
+
+    /// Nächste Nachricht, auf die `f` zutrifft; andere werden übergangen.
+    async fn until(&mut self, f: impl Fn(&Msg) -> bool) -> Msg {
+        loop {
+            let m = self.next().await;
+            if f(&m) {
+                return m;
+            }
+        }
+    }
+
+    fn invite(&self, call: &str, from: &str, body: &str) -> String {
+        let me = self.sock.local_addr().unwrap();
+        request("INVITE", me, call, "", from, 1, body)
+    }
+
+    async fn send(&self, text: &str) {
+        self.sock
+            .send_to(text.as_bytes(), self.client.unwrap())
+            .await
+            .unwrap();
+    }
+}
+
+fn request(
+    method: &str,
+    me: SocketAddr,
+    call: &str,
+    to_tag: &str,
+    from: &str,
+    cseq: u32,
+    body: &str,
+) -> String {
+    let content = if body.is_empty() {
+        String::new()
+    } else {
+        "Content-Type: application/sdp\r\n".into()
+    };
+    // CANCEL und ACK auf Fehler gehören zur Transaktion des INVITE.
+    let branch = if method == "ACK" && to_tag.starts_with('=') {
+        random()
+    } else {
+        format!("{call}{cseq}")
+    };
+    let to_tag = to_tag.trim_start_matches('=');
+    let to = if to_tag.is_empty() {
+        String::new()
+    } else {
+        format!(";tag={to_tag}")
+    };
+    format!(
+        "{method} sip:alice@example.org SIP/2.0\r\nVia: SIP/2.0/UDP {me};branch=z9hG4bK{branch}\r\n\
+         Max-Forwards: 70\r\nFrom: {from};tag=peer\r\nTo: <sip:alice@example.org>{to}\r\n\
+         Call-ID: {call}\r\nCSeq: {cseq} {method}\r\nContact: <sip:peer@{me}>\r\n{content}\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn tag(m: &Msg, header: &str) -> String {
+    m.get(header)
+        .split("tag=")
+        .nth(1)
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+fn offer(at: SocketAddr, direction: &str) -> String {
+    format!(
+        "v=0\r\no=- 1 1 IN IP4 {ip}\r\ns=-\r\nc=IN IP4 {ip}\r\nt=0 0\r\n\
+         m=audio {} RTP/AVP 8 101\r\na=rtpmap:8 PCMA/8000\r\n\
+         a=rtpmap:101 telephone-event/8000\r\na={direction}\r\n",
+        at.port(),
+        ip = at.ip()
+    )
+}
+
+fn sdp_port(body: &str) -> u16 {
+    let m = body.lines().find(|l| l.starts_with("m=audio ")).unwrap();
+    m.split(' ').nth(1).unwrap().parse().unwrap()
+}
+
+// ------------------------------------------------------ Telefon mit Attrappe
+
+#[derive(Default)]
+struct FakeAudio {
+    broken: Mutex<bool>,
+    open: Mutex<Option<CallAudio>>,
+    tone: Mutex<Option<Tone>>,
+}
+
+impl Audio for FakeAudio {
+    fn open(&self) -> Result<CallAudio, String> {
+        if *self.broken.lock().unwrap() {
+            return Err("Kein Mikrofon.".into());
+        }
+        let a = CallAudio {
+            mic: Queue::new(80_000),
+            speaker: Queue::new(80_000),
+        };
+        a.mic.push(&vec![8_000; 80_000]);
+        *self.open.lock().unwrap() = Some(a.clone());
+        Ok(a)
+    }
+    fn close(&self) {
+        *self.open.lock().unwrap() = None;
+    }
+    fn tone(&self, tone: Option<Tone>) {
+        *self.tone.lock().unwrap() = tone;
+    }
+}
+
+#[derive(Default)]
+struct Log(Mutex<Vec<CallRecord>>);
+
+impl Observer for Log {
+    fn changed(&self, _: &Snapshot) {}
+    fn ended(&self, r: &CallRecord) {
+        self.0.lock().unwrap().push(r.clone());
+    }
+}
+
+struct Rig {
+    server: Server,
+    phone: Arc<Phone>,
+    audio: Arc<FakeAudio>,
+    log: Arc<Log>,
+}
+
+async fn wait(phone: &Phone, f: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let r = tokio::time::timeout(WAIT, async {
+        loop {
+            let s = phone.snapshot();
+            if f(&s) {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    r.await
+        .unwrap_or_else(|_| panic!("Zustand nicht erreicht: {:?}", phone.snapshot()))
+}
+
+async fn rig() -> Rig {
+    let mut server = Server::new().await;
+    let audio = Arc::new(FakeAudio::default());
+    let log = Arc::new(Log::default());
+    let sound: Arc<dyn Audio> = Arc::clone(&audio) as _;
+    let phone = Arc::new(Phone::start(server.account(), sound, Arc::clone(&log) as _));
+    let s = server
+        .during(wait(&phone, |s| {
+            s.registration != Registration::Connecting && s.registration != Registration::Off
+        }))
+        .await;
+    assert_eq!(s.registration, Registration::Online);
+    Rig {
+        server,
+        phone,
+        audio,
+        log,
+    }
+}
+
+impl Rig {
+    fn last(&self) -> CallRecord {
+        self.log
+            .0
+            .lock()
+            .unwrap()
+            .last()
+            .expect("kein Eintrag")
+            .clone()
+    }
+
+    async fn phase(&self, p: Phase) -> telefon::CallInfo {
+        let s = wait(&self.phone, |s| {
+            s.call.as_ref().is_some_and(|c| c.phase == p)
+        });
+        s.await.call.unwrap()
+    }
+
+    async fn idle(&self) {
+        wait(&self.phone, |s| s.call.is_none()).await;
+        assert!(self.audio.open.lock().unwrap().is_none(), "Mikrofon offen");
+    }
+
+    /// Wählt und beantwortet die Anmeldeaufforderung des Servers.
+    async fn dial(&mut self, number: &str) -> Msg {
+        self.phone.dial(number).await.unwrap();
+        loop {
+            let m = self.server.until(|m| m.is("INVITE")).await;
+            if self.server.authorized(&m, Method::Invite).await {
+                return m;
+            }
+        }
+    }
+
+    /// Eingehender, angenommener Anruf; liefert das eigene Tag und den Port.
+    async fn talk(&mut self, call: &str, media: &UdpSocket) -> (String, u16) {
+        let body = offer(media.local_addr().unwrap(), "sendrecv");
+        let inv = self
+            .server
+            .invite(call, "\"Erika\" <sip:+4930123456@example.org>", &body);
+        self.server.send(&inv).await;
+        let info = self.phase(Phase::Incoming).await;
+        assert_eq!(info.number, "+4930123456");
+        assert_eq!(*self.audio.tone.lock().unwrap(), Some(Tone::Ring));
+        assert!(
+            self.audio.open.lock().unwrap().is_none(),
+            "Mikrofon beim Klingeln"
+        );
+        self.phone.answer(info.id).await.unwrap();
+        let ok = self.server.until(|m| m.status() == 200).await;
+        let t = tag(&ok, "to");
+        let me = self.server.sock.local_addr().unwrap();
+        self.server
+            .send(&request("ACK", me, call, &format!("={t}"), FROM, 1, ""))
+            .await;
+        self.phase(Phase::Active).await;
+        assert_eq!(*self.audio.tone.lock().unwrap(), None);
+        (t, sdp_port(&ok.body))
+    }
+}
+
+const FROM: &str = "\"Erika\" <sip:+4930123456@example.org>";
+
+/// Pakete in beide Richtungen; das Mikrofon der Attrappe ist laut.
+async fn audio_flows(rig: &Rig, media: &UdpSocket, port: u16) {
+    let mut buf = [0u8; 2048];
+    let loud = async {
+        loop {
+            let (n, _) = media.recv_from(&mut buf).await.unwrap();
+            let p = rtp::parse(&buf[..n]).unwrap();
+            if Codec::Pcma.decode(p.payload).iter().any(|s| *s > 7_000) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, loud)
+        .await
+        .expect("kein Ton gesendet");
+    let mut s = rtp::Sender::new();
+    for _ in 0..12 {
+        let p = s.packet(8, false, 0, &Codec::Pcma.encode(&[8_000; 160]));
+        media.send_to(&p, ("127.0.0.1", port)).await.unwrap();
+    }
+    let speaker = rig
+        .audio
+        .open
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .speaker
+        .clone();
+    let heard = async {
+        while !speaker.take(160).iter().any(|s| *s > 7_000) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, heard)
+        .await
+        .expect("kein Ton gehört");
+}
+
+async fn media() -> UdpSocket {
+    UdpSocket::bind("127.0.0.1:0").await.unwrap()
+}
+
+// -------------------------------------------------------------------- Tests
+
+#[tokio::test]
+async fn anmelden_und_abmelden() {
+    let mut r = rig().await;
+    assert!(r.server.registers >= 2, "ohne Aufforderung angemeldet");
+    let p = Arc::clone(&r.phone);
+    r.server.during(async move { p.stop().await }).await;
+    assert_eq!(r.server.logouts, 1);
+    assert_eq!(r.phone.snapshot().registration, Registration::Off);
+    assert!(r.phone.dial("123").await.is_err());
+}
+
+/// Ein falsches Passwort wird nicht wiederholt versucht (Sperre beim Anbieter).
+#[tokio::test]
+async fn falsches_passwort() {
+    let mut server = Server::new().await;
+    let mut account = server.account();
+    account.password = Zeroizing::new(random());
+    let phone = Phone::start(
+        account,
+        Arc::new(FakeAudio::default()),
+        Arc::new(Log::default()),
+    );
+    let s = server
+        .during(wait(&phone, |s| {
+            matches!(s.registration, Registration::Failed { .. })
+        }))
+        .await;
+    assert!(matches!(
+        s.registration,
+        Registration::Failed { rejected: true, .. }
+    ));
+    let before = server.registers;
+    server
+        .during(tokio::time::sleep(Duration::from_secs(4)))
+        .await;
+    assert_eq!(server.registers, before);
+    assert!(phone.dial("123").await.is_err(), "wählen ohne Anmeldung");
+    phone.retry();
+    server
+        .during(tokio::time::sleep(Duration::from_millis(500)))
+        .await;
+    assert!(server.registers > before, "erneut versuchen");
+}
+
+#[tokio::test]
+async fn anrufen_sprechen_auflegen() {
+    let mut r = rig().await;
+    let m = media().await;
+    let inv = r.dial("+4930999").await;
+    assert!(
+        inv.start.contains("sip:+4930999@example.org"),
+        "{}",
+        inv.start
+    );
+    assert!(r.phone.dial("1").await.is_err(), "zweites Gespräch");
+    r.server.respond(&inv, "180 Ringing", "peer", "", "").await;
+    r.phase(Phase::Ringing).await;
+    assert_eq!(*r.audio.tone.lock().unwrap(), Some(Tone::Ringback));
+    // Ein Contact mit fremder Adresse lenkt nichts um.
+    let extra = "Contact: <sip:x@127.0.0.9:9>\r\n";
+    let body = offer(m.local_addr().unwrap(), "sendrecv");
+    r.server.respond(&inv, "200 OK", "peer", extra, &body).await;
+    r.server.until(|m| m.is("ACK")).await;
+    let call = r.phase(Phase::Active).await;
+    assert!(call.since.is_some());
+    audio_flows(&r, &m, sdp_port(&inv.body)).await;
+    r.phone.key(call.id, '5').await.unwrap();
+    r.phone.hangup(call.id);
+    let bye = r.server.until(|m| m.is("BYE")).await;
+    r.server.respond(&bye, "200 OK", "", "", "").await;
+    r.idle().await;
+    let c = r.last();
+    assert_eq!(
+        (c.outcome, c.number.as_str(), c.incoming),
+        (Outcome::Answered, "+4930999", false)
+    );
+}
+
+#[tokio::test]
+async fn besetzt_unbekannt_abgebrochen() {
+    let mut r = rig().await;
+    for (status, outcome) in [
+        ("486 Busy Here", Outcome::Busy),
+        ("404 Not Found", Outcome::NotFound),
+        ("480 Temporarily Unavailable", Outcome::NoAnswer),
+        ("603 Decline", Outcome::Declined),
+        ("503 Service Unavailable", Outcome::Failed),
+    ] {
+        let inv = r.dial("123").await;
+        r.server.respond(&inv, status, "peer", "", "").await;
+        r.idle().await;
+        assert_eq!(r.last().outcome, outcome, "{status}");
+    }
+    // Vor dem Abheben auflegen.
+    let inv = r.dial("123").await;
+    r.server.respond(&inv, "180 Ringing", "peer", "", "").await;
+    let c = r.phase(Phase::Ringing).await;
+    r.phone.hangup(c.id);
+    let cancel = r.server.until(|m| m.is("CANCEL")).await;
+    r.server.respond(&cancel, "200 OK", "peer", "", "").await;
+    r.server
+        .respond(&inv, "487 Request Terminated", "peer", "", "")
+        .await;
+    r.idle().await;
+    assert_eq!(r.last().outcome, Outcome::Cancelled);
+}
+
+#[tokio::test]
+async fn ungueltige_nummern() {
+    let r = rig().await;
+    for n in [
+        "",
+        "0190@evil.test",
+        "1;transport=tcp",
+        "12 34",
+        "1\r\nVia: x",
+        &"9".repeat(41),
+    ] {
+        assert!(r.phone.dial(n).await.is_err(), "{n:?}");
+    }
+    *r.audio.broken.lock().unwrap() = true;
+    assert_eq!(r.phone.dial("1").await, Err("Kein Mikrofon.".into()));
+    assert!(r.phone.snapshot().call.is_none());
+}
+
+#[tokio::test]
+async fn annehmen_halten_und_ende_durch_gegenseite() {
+    let mut r = rig().await;
+    let m = media().await;
+    let (t, port) = r.talk("call-a", &m).await;
+    audio_flows(&r, &m, port).await;
+
+    // Halten und Fortsetzen.
+    let me = r.server.sock.local_addr().unwrap();
+    for (n, dir, phase) in [
+        (2, "sendonly", Phase::Active),
+        (3, "inactive", Phase::Held),
+        (4, "sendrecv", Phase::Active),
+    ] {
+        let body = offer(m.local_addr().unwrap(), dir);
+        let phase = if dir == "sendonly" {
+            Phase::Held
+        } else {
+            phase
+        };
+        r.server
+            .send(&request("INVITE", me, "call-a", &t, FROM, n, &body))
+            .await;
+        let ok = r.server.until(|m| m.status() == 200).await;
+        assert!(ok.body.contains("m=audio"), "{ok:?}");
+        r.server
+            .send(&request("ACK", me, "call-a", &format!("={t}"), FROM, n, ""))
+            .await;
+        r.phase(phase).await;
+    }
+    audio_flows(&r, &m, port).await;
+
+    // Ein zweiter Anrufer hört besetzt und steht in der Liste.
+    let body = offer(m.local_addr().unwrap(), "sendrecv");
+    let second = r.server.invite("call-b", "<sip:200@example.org>", &body);
+    r.server.send(&second).await;
+    let busy = r.server.until(|m| m.status() >= 300).await;
+    assert_eq!(busy.status(), 486);
+    r.server
+        .send(&request(
+            "ACK",
+            me,
+            "call-b",
+            &tag(&busy, "to"),
+            "<sip:200@example.org>",
+            1,
+            "",
+        ))
+        .await;
+    assert_eq!(
+        (r.last().number.as_str(), r.last().outcome),
+        ("200", Outcome::Missed)
+    );
+    r.phase(Phase::Active).await;
+
+    r.server
+        .send(&request("BYE", me, "call-a", &t, FROM, 5, ""))
+        .await;
+    r.server.until(|m| m.status() == 200).await;
+    r.idle().await;
+    assert_eq!(
+        (r.last().outcome, r.last().incoming),
+        (Outcome::Answered, true)
+    );
+}
+
+#[tokio::test]
+async fn ablehnen_und_verpassen() {
+    let mut r = rig().await;
+    let me = r.server.sock.local_addr().unwrap();
+    let body = offer(me, "sendrecv");
+    r.server.send(&r.server.invite("c1", FROM, &body)).await;
+    let c = r.phase(Phase::Incoming).await;
+    assert!(r.phone.answer(c.id + 1).await.is_err(), "falscher Anruf");
+    // Ohne Mikrofon klingelt es weiter, statt stumm abzuheben.
+    *r.audio.broken.lock().unwrap() = true;
+    assert!(r.phone.answer(c.id).await.is_err());
+    r.phase(Phase::Incoming).await;
+    r.phone.hangup(c.id);
+    let no = r.server.until(|m| m.status() >= 200).await;
+    assert_eq!(no.status(), 486);
+    r.server
+        .send(&request("ACK", me, "c1", &tag(&no, "to"), FROM, 1, ""))
+        .await;
+    r.idle().await;
+    assert_eq!(r.last().outcome, Outcome::Declined);
+
+    r.server.send(&r.server.invite("c2", FROM, &body)).await;
+    r.phase(Phase::Incoming).await;
+    r.server
+        .send(&request("CANCEL", me, "c2", "", FROM, 1, ""))
+        .await;
+    r.server.until(|m| m.status() == 487).await;
+    r.idle().await;
+    assert_eq!(r.last().outcome, Outcome::Missed);
+    assert_eq!(*r.audio.tone.lock().unwrap(), None);
+}
+
+/// Anrufe klingeln nur, wenn sie vom eingestellten Server kommen.
+#[tokio::test]
+async fn fremde_absender_klingeln_nicht() {
+    let mut r = rig().await;
+    let to = r.server.client.unwrap();
+    let foreign = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+    let me = foreign.local_addr().unwrap();
+    let inv = request(
+        "INVITE",
+        me,
+        "spam",
+        "",
+        "<sip:100@example.org>",
+        1,
+        &offer(me, "sendrecv"),
+    );
+    for _ in 0..3 {
+        foreign.send_to(inv.as_bytes(), to).await.unwrap();
+    }
+    let mut buf = [0u8; 2048];
+    let answer = foreign.recv_from(&mut buf);
+    r.server
+        .during(async {
+            let r = tokio::time::timeout(Duration::from_millis(500), answer).await;
+            assert!(r.is_err(), "Antwort an Fremde");
+        })
+        .await;
+    assert!(r.phone.snapshot().call.is_none());
+    assert!(r.log.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unbrauchbare_anfragen() {
+    let mut r = rig().await;
+    let me = r.server.sock.local_addr().unwrap();
+    // Nur Video bzw. verschlüsselter Ton: ablehnen, nicht klingeln.
+    let srtp = offer(me, "sendrecv").replace("RTP/AVP", "RTP/SAVP");
+    r.server.send(&r.server.invite("x1", FROM, &srtp)).await;
+    let no = r.server.until(|m| m.status() >= 200).await;
+    assert_eq!(no.status(), 488);
+    r.server
+        .send(&request("ACK", me, "x1", &tag(&no, "to"), FROM, 1, ""))
+        .await;
+    r.server
+        .send(&request("OPTIONS", me, "x2", "", FROM, 1, ""))
+        .await;
+    assert_eq!(r.server.until(|m| m.status() > 0).await.status(), 200);
+    r.server
+        .send(&request("BYE", me, "x3", "weg", FROM, 1, ""))
+        .await;
+    assert_eq!(r.server.until(|m| m.status() > 0).await.status(), 481);
+    r.server
+        .send(&request("MESSAGE", me, "x4", "", FROM, 1, ""))
+        .await;
+    assert_eq!(r.server.until(|m| m.status() > 0).await.status(), 405);
+    // Müll: weiterhin angemeldet und bereit.
+    for g in [
+        &b"\0\xff\xfe"[..],
+        b"INVITE\r\n\r\n",
+        b"SIP/2.0 200 OK\r\n\r\n",
+    ] {
+        r.server
+            .sock
+            .send_to(g, r.server.client.unwrap())
+            .await
+            .unwrap();
+    }
+    assert!(r.phone.snapshot().call.is_none());
+    r.server
+        .send(&r.server.invite("x5", FROM, &offer(me, "sendrecv")))
+        .await;
+    r.phase(Phase::Incoming).await;
+}
