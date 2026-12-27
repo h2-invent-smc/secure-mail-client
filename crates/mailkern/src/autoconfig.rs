@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::account::{NewAccount, Security, Server};
 use crate::error::{Error, Result};
+use crate::sip::SipAccount;
 
 /// Schema-Version.
 pub const VERSION: u32 = 1;
@@ -27,6 +28,9 @@ pub const VERSION: u32 = 1;
 /// Version 1 plus optionales Feld `aliases`. In Version 1 sind Aliase ein
 /// Fehler.
 pub const ALIAS_VERSION: u32 = 3;
+/// Schema-Version mit SIP-Zugang (`smc-config.v6`): wie Version 3 plus
+/// optionales Objekt `sip`. In älteren Versionen ist `sip` ein Fehler.
+pub const SIP_VERSION: u32 = 6;
 const MAX_ENTRIES: usize = 20;
 const MAX_PASSWORD: usize = 1024;
 const MANAGED_KEY: &str = "relay_managed";
@@ -82,12 +86,30 @@ struct RawDav {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSip {
+    server: String,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    domain: Option<String>,
+    username: String,
+    #[serde(default)]
+    auth_username: Option<String>,
+    password: Secret,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     version: u32,
     #[serde(default, deserialize_with = "null_as_empty")]
     accounts: Vec<RawAccount>,
     #[serde(default, deserialize_with = "null_as_empty")]
     dav: Vec<RawDav>,
+    #[serde(default)]
+    sip: Option<RawSip>,
 }
 
 /// Fehlende Liste oder `null` gilt als leer: Der Relay (Go) schreibt eine
@@ -118,10 +140,17 @@ pub struct ManagedDav {
     pub password: Zeroizing<String>,
 }
 
+/// Geprüfter SIP-Zugang aus der Konfiguration.
+pub struct ManagedSip {
+    pub account: SipAccount,
+    pub password: Zeroizing<String>,
+}
+
 /// Geprüfte Konfiguration.
 pub struct ClientConfig {
     pub accounts: Vec<ManagedAccount>,
     pub dav: Vec<ManagedDav>,
+    pub sip: Option<ManagedSip>,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -129,6 +158,7 @@ impl std::fmt::Debug for ClientConfig {
         f.debug_struct("ClientConfig")
             .field("accounts", &self.accounts.len())
             .field("dav", &self.dav.len())
+            .field("sip", &self.sip.is_some())
             .finish()
     }
 }
@@ -158,7 +188,7 @@ fn check_password(p: &str) -> Result<()> {
     Ok(())
 }
 
-/// Aliase eines Kontos (nur Version 3): gleiche Regeln wie beim Relay.
+/// Aliase eines Kontos (ab Version 3): gleiche Regeln wie beim Relay.
 fn check_aliases(
     version: u32,
     account_email: &str,
@@ -168,7 +198,7 @@ fn check_aliases(
         return Ok(Vec::new());
     };
     let bad = || Error::InvalidInput("Relay-Konfiguration: ungültige Aliase");
-    if version != ALIAS_VERSION || raw.len() > crate::aliases::MAX_ALIASES {
+    if version == VERSION || raw.len() > crate::aliases::MAX_ALIASES {
         return Err(bad());
     }
     let mut v: Vec<(String, Option<String>)> = Vec::with_capacity(raw.len());
@@ -194,6 +224,11 @@ fn server(s: RawServer) -> Result<Server> {
     })
 }
 
+/// Versionen, deren Inhalt eine Config ist.
+fn is_config(version: u32) -> bool {
+    matches!(version, VERSION | ALIAS_VERSION | SIP_VERSION)
+}
+
 /// Liest und prüft die Antwort des Relays.
 pub fn parse(data: &[u8]) -> Result<ClientConfig> {
     if data.len() > 256 * 1024 {
@@ -201,12 +236,12 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
     }
     let raw: Raw = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
-    if raw.version != VERSION && raw.version != ALIAS_VERSION {
+    if !is_config(raw.version) {
         return Err(Error::InvalidInput(
             "Relay-Konfiguration hat eine unbekannte Version",
         ));
     }
-    if raw.accounts.is_empty() && raw.dav.is_empty() {
+    if raw.accounts.is_empty() && raw.dav.is_empty() && raw.sip.is_none() {
         return Err(Error::InvalidInput("Relay-Konfiguration ist leer"));
     }
     if raw.accounts.len() > MAX_ENTRIES || raw.dav.len() > MAX_ENTRIES {
@@ -249,7 +284,31 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
             password: d.password.0,
         });
     }
-    Ok(ClientConfig { accounts, dav })
+    let sip = match raw.sip {
+        Some(_) if raw.version < SIP_VERSION => {
+            return Err(Error::InvalidInput(
+                "Relay-Konfiguration: sip gibt es erst ab Version 6",
+            ));
+        }
+        Some(s) => {
+            check_password(&s.password.0)?;
+            let account = SipAccount {
+                server: s.server,
+                port: s.port.unwrap_or(crate::sip::DEFAULT_PORT),
+                domain: s.domain,
+                username: s.username,
+                auth_username: s.auth_username,
+                display_name: s.display_name,
+            }
+            .validate()?;
+            Some(ManagedSip {
+                account,
+                password: s.password.0,
+            })
+        }
+        None => None,
+    };
+    Ok(ClientConfig { accounts, dav, sip })
 }
 
 // ------------------------------------------------------------ Remote-Wipe
@@ -353,7 +412,7 @@ pub fn parse_any(data: &[u8]) -> Result<Fetched> {
     let v: RawVersion = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match v.version {
-        VERSION | ALIAS_VERSION => parse(data).map(Fetched::Config),
+        v if is_config(v) => parse(data).map(Fetched::Config),
         WIPE_VERSION => {
             let w: RawWipe = serde_json::from_slice(data).map_err(|_| {
                 Error::InvalidInput("Wipe-Anweisung des Relays ist ungültig (smc-config.v2)")
@@ -479,7 +538,7 @@ pub fn parse_fetched_at(data: &[u8], token: &str, now: i64) -> Result<Fetched> {
     let inner: RawVersion = serde_json::from_slice(&plain)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match inner.version {
-        VERSION | ALIAS_VERSION => parse(&plain).map(Fetched::Config),
+        v if is_config(v) => parse(&plain).map(Fetched::Config),
         WIPE_VERSION => parse_sealed_wipe(&plain, now).map(Fetched::SealedWipe),
         _ => Err(Error::InvalidInput(
             "Verschlüsselte Relay-Konfiguration enthält keine Config",
@@ -504,6 +563,8 @@ pub fn is_sealed(data: &[u8]) -> bool {
 pub struct WipeTargets {
     pub accounts: Vec<String>,
     pub dav: Vec<String>,
+    /// SIP-Zugang des Telefons.
+    pub sip: bool,
 }
 
 /// Was ein Wipe im Umfang `scope` löscht. `managed`: nur die Zuordnungen,
@@ -518,10 +579,12 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
         .into_iter()
         .map(|a| a.id)
         .collect();
+    let sip = crate::sip::account(conn)?.is_some();
     Ok(match scope {
         WipeScope::All => WipeTargets {
             accounts: all_acc,
             dav: all_dav,
+            sip,
         },
         WipeScope::Managed => {
             let m = managed(conn)?;
@@ -538,6 +601,7 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
                     .filter(|id| all_dav.contains(id))
                     .cloned()
                     .collect(),
+                sip: sip && m.sip,
             }
         }
     })
@@ -555,10 +619,11 @@ pub fn prune_managed(conn: &Connection) -> Result<usize> {
         .into_iter()
         .map(|a| a.id)
         .collect();
-    let before = m.accounts.len() + m.dav.len();
+    let before = m.count();
     m.accounts.retain(|_, v| acc.contains(v));
     m.dav.retain(|_, v| dav.contains(v));
-    let removed = before - m.accounts.len() - m.dav.len();
+    m.sip &= crate::sip::account(conn)?.is_some();
+    let removed = before - m.count();
     if removed > 0 {
         save_managed(conn, &m)?;
     }
@@ -685,9 +750,16 @@ pub struct Managed {
     pub accounts: BTreeMap<String, String>,
     #[serde(default)]
     pub dav: BTreeMap<String, String>,
+    /// Der SIP-Zugang stammt vom Relay (höchstens einer).
+    #[serde(default)]
+    pub sip: bool,
 }
 
 impl Managed {
+    /// Anzahl der verwalteten Einträge.
+    pub fn count(&self) -> usize {
+        self.accounts.len() + self.dav.len() + usize::from(self.sip)
+    }
     pub fn has_account(&self, id: &str) -> bool {
         self.accounts.values().any(|v| v == id)
     }
@@ -740,6 +812,15 @@ pub fn ensure_not_managed_dav(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn ensure_not_managed_sip(conn: &Connection) -> Result<()> {
+    if managed(conn)?.sip {
+        return Err(Error::InvalidInput(
+            "Vom Relay eingerichtet: Der SIP-Zugang kann nicht geändert oder gelöscht werden",
+        ));
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------- Vorschau
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -765,12 +846,21 @@ pub struct PreviewDav {
     pub exists: bool,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSip {
+    pub server: String,
+    pub username: String,
+    pub exists: bool,
+}
+
 /// Was angewendet würde, ohne Passwörter.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub accounts: Vec<PreviewAccount>,
     pub dav: Vec<PreviewDav>,
+    pub sip: Option<PreviewSip>,
     /// Bisher vom Relay eingerichtet, aber nicht mehr enthalten (werden
     /// wieder normal bearbeitbar, nichts wird gelöscht).
     pub released: usize,
@@ -786,7 +876,8 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
         + m.dav
             .keys()
             .filter(|k| !cfg.dav.iter().any(|d| &d.id == *k))
-            .count();
+            .count()
+        + usize::from(m.sip && cfg.sip.is_none());
     Preview {
         accounts: cfg
             .accounts
@@ -811,6 +902,11 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
                 exists: m.dav.contains_key(&d.id),
             })
             .collect(),
+        sip: cfg.sip.as_ref().map(|s| PreviewSip {
+            server: format!("{}:{}", s.account.server, s.account.port),
+            username: s.account.username.clone(),
+            exists: m.sip,
+        }),
         released,
     }
 }
@@ -863,5 +959,43 @@ mod tests {
         }
         assert!(parse(br#"{"version":1}"#).is_err());
         assert!(parse(b"kein json").is_err());
+    }
+
+    #[test]
+    fn sip_ab_version_6() {
+        let sip = r#"{"version":6,"sip":{"server":"sip.example.org","username":"200","password":"pw-3"}}"#;
+        let c = parse(sip.as_bytes()).unwrap();
+        let s = c.sip.as_ref().unwrap();
+        assert_eq!((s.account.port, s.password.as_str()), (5060, "pw-3"));
+        let mut m = Managed::default();
+        let p = preview(&c, &m);
+        assert_eq!(p.sip.as_ref().unwrap().server, "sip.example.org:5060");
+        assert!(!serde_json::to_string(&p).unwrap().contains("pw-3"));
+        assert!(!format!("{c:?}").contains("pw-3"));
+        // Nicht mehr geliefert: wird freigegeben.
+        m.sip = true;
+        assert_eq!(
+            preview(&parse(json("").as_bytes()).unwrap(), &m).released,
+            1
+        );
+        for (alt, neu) in [
+            ("\"version\":6", "\"version\":3"),
+            ("\"version\":6", "\"version\":7"),
+            ("\"200\"", "\"200@evil.test\""),
+            ("\"pw-3\"", "\"\""),
+            ("\"username\"", "\"port\":0,\"username\""),
+            ("\"username\"", "\"proxy\":\"x\",\"username\""),
+            ("sip.example.org", "sip example"),
+        ] {
+            assert!(
+                parse(sip.replacen(alt, neu, 1).as_bytes()).is_err(),
+                "{neu}"
+            );
+        }
+        // Version 6 mit Konten samt Aliasen bleibt möglich.
+        let v6 = json("").replacen("\"version\":1", "\"version\":6", 1);
+        assert!(parse(v6.as_bytes()).unwrap().sip.is_none());
+        // Ältere Zuordnungen ohne `sip` bleiben lesbar.
+        assert!(!serde_json::from_str::<Managed>("{}").unwrap().sip);
     }
 }

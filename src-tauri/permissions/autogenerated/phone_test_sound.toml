@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-test-sound"
+description = "Enables the phone_test_sound command without any pre-configured scope."
+commands.allow = ["phone_test_sound"]
+
+[[permission]]
+identifier = "deny-phone-test-sound"
+description = "Denies the phone_test_sound command without any pre-configured scope."
+commands.deny = ["phone_test_sound"]

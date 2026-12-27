@@ -31,6 +31,7 @@ pub mod rules;
 pub mod search;
 pub mod send;
 pub mod server_drafts;
+pub mod sip;
 pub mod smtp;
 pub mod store;
 pub mod sync;

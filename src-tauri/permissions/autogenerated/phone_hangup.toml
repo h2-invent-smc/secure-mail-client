@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-hangup"
+description = "Enables the phone_hangup command without any pre-configured scope."
+commands.allow = ["phone_hangup"]
+
+[[permission]]
+identifier = "deny-phone-hangup"
+description = "Denies the phone_hangup command without any pre-configured scope."
+commands.deny = ["phone_hangup"]

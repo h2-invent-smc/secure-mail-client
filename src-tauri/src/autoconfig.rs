@@ -243,6 +243,25 @@ pub async fn relay_config_apply(
         });
     }
 
+    // SIP-Zugang: ersetzt einen selbst eingetragenen. Ob die Anmeldung
+    // gelingt, zeigt der Reiter Telefon.
+    let sip_before = m.sip;
+    m.sip = false;
+    if let Some(s) = cfg.sip {
+        let name = format!("{}@{}", s.account.username, s.account.server);
+        let st = Arc::clone(&state);
+        let r =
+            crate::blocking(move || crate::phone::save_account(&st, &s.account, &s.password)).await;
+        m.sip = r.is_ok() || sip_before;
+        entries.push(ApplyEntry {
+            kind: "sip",
+            id: "sip".into(),
+            name,
+            ok: r.is_ok(),
+            error: r.err(),
+        });
+    }
+
     // Einträge, die der Relay nicht mehr liefert, werden freigegeben (nichts
     // wird gelöscht).
     let keep_acc: Vec<&String> = entries
@@ -263,8 +282,9 @@ pub async fn relay_config_apply(
     }
     m.accounts.retain(|k, _| keep_acc.contains(&k));
     m.dav.retain(|k, _| keep_dav.contains(&k));
-    let released = before - m.accounts.len() - m.dav.len();
+    let released = before - m.accounts.len() - m.dav.len() + usize::from(sip_before && !m.sip);
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
+    crate::phone::refresh(&app).await;
     // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
     // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.
     if entries.iter().any(|e| e.ok) {
@@ -278,6 +298,7 @@ pub async fn relay_config_apply(
 pub struct ManagedIds {
     accounts: Vec<String>,
     dav: Vec<String>,
+    sip: bool,
 }
 
 /// Vom Relay eingerichtete Konten und DAV-Konten (für die Kennzeichnung).
@@ -287,6 +308,7 @@ pub fn relay_managed(state: State<'_, Arc<AppState>>) -> CmdResult<ManagedIds> {
     Ok(ManagedIds {
         accounts: m.accounts.into_values().collect(),
         dav: m.dav.into_values().collect(),
+        sip: m.sip,
     })
 }
 

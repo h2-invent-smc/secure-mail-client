@@ -229,5 +229,6 @@ pub async fn vault_reset(
     .await
     .map_err(internal)??;
     crate::notify::forget(&app);
+    crate::phone::forget(&app).await;
     Ok(())
 }

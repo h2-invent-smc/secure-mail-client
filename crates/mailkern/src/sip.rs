@@ -1,0 +1,395 @@
+//! Einstellungen und Daten des SIP-Telefons: Zugang, Rufnummern, Kontakte
+//! mit Telefonnummer und Anrufliste. Gesprochen wird in `crates/telefon`.
+//!
+//! Zugang (ohne Passwort) und Anrufliste liegen im Tresor, das Passwort im
+//! Schlüsselbund ([`crate::credentials::CredentialKey::sip`]).
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+use crate::account::validate_host;
+use crate::dav::ical;
+use crate::error::{Error, Result};
+use crate::store::{get_setting, set_setting};
+
+const KEY: &str = "sip.account";
+const HISTORY_KEY: &str = "sip.history";
+/// Höchstzahl der Einträge in der Anrufliste.
+pub const HISTORY_MAX: usize = 200;
+/// Standardport für SIP über UDP.
+pub const DEFAULT_PORT: u16 = 5060;
+/// Landesvorwahl für Nummern, die mit einer 0 beginnen.
+const COUNTRY: &str = "49";
+const MAX_NUMBER: usize = 40;
+
+// ------------------------------------------------------------------ Zugang
+
+/// Zugang beim SIP-Anbieter, ohne Passwort.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SipAccount {
+    pub server: String,
+    pub port: u16,
+    /// SIP-Domain, falls sie vom Server abweicht.
+    #[serde(default)]
+    pub domain: Option<String>,
+    pub username: String,
+    /// Benutzername der Anmeldung, falls er abweicht.
+    #[serde(default)]
+    pub auth_username: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+fn optional(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// Benutzerteil einer SIP-Adresse: nur Zeichen ohne Sonderbedeutung.
+fn valid_user(s: &str) -> bool {
+    (1..=100).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.+~*#".contains(&b))
+}
+
+impl SipAccount {
+    /// Bereinigt und prüft die Angaben.
+    pub fn validate(mut self) -> Result<SipAccount> {
+        self.server = self.server.trim().to_ascii_lowercase();
+        self.domain = optional(self.domain)
+            .map(|d| d.to_ascii_lowercase())
+            .filter(|d| *d != self.server);
+        self.username = self.username.trim().to_owned();
+        self.auth_username = optional(self.auth_username).filter(|u| *u != self.username);
+        self.display_name = optional(self.display_name);
+        validate_host(&self.server)?;
+        if let Some(d) = &self.domain {
+            validate_host(d).map_err(|_| Error::InvalidInput("SIP-Domain ist ungültig"))?;
+        }
+        if self.port == 0 {
+            return Err(Error::InvalidInput("Port ist ungültig"));
+        }
+        if !valid_user(&self.username) {
+            return Err(Error::InvalidInput(
+                "SIP-Benutzername fehlt oder enthält ungültige Zeichen",
+            ));
+        }
+        // Geht als Text in Anführungszeichen in die Anmeldung.
+        let text = |s: &str| {
+            s.chars().count() <= 100 && !s.chars().any(|c| c.is_control() || "\"\\<>".contains(c))
+        };
+        if !self.auth_username.as_deref().is_none_or(text) {
+            return Err(Error::InvalidInput(
+                "Benutzername für die Anmeldung ist ungültig",
+            ));
+        }
+        if !self.display_name.as_deref().is_none_or(text) {
+            return Err(Error::InvalidInput("Anzeigename ist ungültig"));
+        }
+        Ok(self)
+    }
+}
+
+/// Prüft das SIP-Passwort.
+pub fn check_password(p: &str) -> Result<()> {
+    if p.is_empty() || p.len() > 1024 || p.chars().any(char::is_control) {
+        return Err(Error::InvalidInput("SIP-Passwort fehlt oder ist ungültig"));
+    }
+    Ok(())
+}
+
+pub fn account(conn: &Connection) -> Result<Option<SipAccount>> {
+    Ok(get_setting(conn, KEY)?
+        .and_then(|v| serde_json::from_str::<SipAccount>(&v).ok())
+        .and_then(|a| a.validate().ok()))
+}
+
+pub fn set_account(conn: &Connection, a: Option<&SipAccount>) -> Result<()> {
+    match a {
+        Some(a) => {
+            let v = serde_json::to_string(a).map_err(|_| Error::Protocol)?;
+            set_setting(conn, KEY, &v)
+        }
+        None => {
+            conn.execute("DELETE FROM settings WHERE key = ?1", [KEY])?;
+            Ok(())
+        }
+    }
+}
+
+// -------------------------------------------------------------- Rufnummern
+
+/// Nummer zum Wählen: Trennzeichen entfernt, nur Ziffern, `*`, `#` und ein
+/// führendes `+`. Buchstaben und alles andere sind ein Fehler.
+pub fn dialable(input: &str) -> Result<String> {
+    let bad = || Error::InvalidInput("Die Rufnummer ist ungültig");
+    let s = input.trim();
+    let s = s.strip_prefix("tel:").unwrap_or(s);
+    // „+49 (0)30 …“: Die eingeklammerte Null wird mit Vorwahl nicht gewählt.
+    let s = if s.starts_with('+') || s.starts_with("00") {
+        s.replacen("(0)", "", 1)
+    } else {
+        s.to_owned()
+    };
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '0'..='9' | '*' | '#' => out.push(c),
+            '+' if out.is_empty() => out.push(c),
+            ' ' | '\u{a0}' | '\u{202f}' | '-' | '\u{2010}'..='\u{2013}' | '/' | '.' | '(' | ')' => {
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if out.len() > MAX_NUMBER || !out.bytes().any(|b| b != b'+') {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
+/// Einheitliche Schreibweise zum Vergleichen: `+49…` statt `0…` und
+/// `0049…`. Kurze interne Nummern bleiben, wie sie sind.
+fn canonical(number: &str) -> Option<String> {
+    let n = dialable(number).ok()?;
+    Some(if n.starts_with('+') {
+        n
+    } else if let Some(r) = n.strip_prefix("00") {
+        format!("+{r}")
+    } else if let Some(r) = n.strip_prefix('0') {
+        format!("+{COUNTRY}{r}")
+    } else {
+        n
+    })
+}
+
+/// Bezeichnen beide Angaben denselben Anschluss? Manche Anbieter liefern
+/// `49…` ohne `+`.
+fn same_number(a: &str, b: &str) -> bool {
+    match (canonical(a), canonical(b)) {
+        (Some(a), Some(b)) => {
+            let bare = |x: &str, y: &str| {
+                x.strip_prefix('+')
+                    .is_some_and(|x| x == y && y.starts_with(COUNTRY) && y.len() >= 8)
+            };
+            a == b || bare(&a, &b) || bare(&b, &a)
+        }
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------- Kontakte
+
+/// Kontakt mit mindestens einer wählbaren Telefonnummer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneContact {
+    pub id: i64,
+    pub name: String,
+    pub phones: Vec<ical::Entry>,
+}
+
+fn load(conn: &Connection, enabled_only: bool) -> Result<Vec<PhoneContact>> {
+    // Wie die Kontaktliste; vorgemerkt gelöschte zählen nicht.
+    let mut st = conn.prepare(
+        "SELECT i.id, i.raw
+         FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'addressbook' AND a.active = 1 AND (c.enabled = 1 OR ?1 = 0)
+           AND (i.pending IS NULL OR i.pending <> 'delete')
+           AND instr(upper(i.raw), 'TEL') > 0
+         ORDER BY i.title COLLATE NOCASE, i.id",
+    )?;
+    let rows: Vec<(i64, String)> = st
+        .query_map([enabled_only], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, raw)| {
+            let c = ical::contact(&raw).ok()?;
+            let phones: Vec<_> = c
+                .phones
+                .into_iter()
+                .filter(|p| dialable(&p.value).is_ok())
+                .collect();
+            (!phones.is_empty()).then_some(PhoneContact {
+                id,
+                name: c.full_name,
+                phones,
+            })
+        })
+        .collect())
+}
+
+/// Kontakte mit Telefonnummer aus den eingeblendeten Adressbüchern.
+pub fn contacts(conn: &Connection) -> Result<Vec<PhoneContact>> {
+    load(conn, true)
+}
+
+/// Namen zu Rufnummern (alle Adressbücher), in der Reihenfolge der Anfrage.
+pub fn names(conn: &Connection, numbers: &[String]) -> Result<Vec<Option<String>>> {
+    if numbers.iter().all(String::is_empty) {
+        return Ok(vec![None; numbers.len()]);
+    }
+    let all = load(conn, false)?;
+    Ok(numbers
+        .iter()
+        .map(|n| {
+            all.iter()
+                .find(|c| {
+                    !c.name.trim().is_empty() && c.phones.iter().any(|p| same_number(&p.value, n))
+                })
+                .map(|c| c.name.clone())
+        })
+        .collect())
+}
+
+// -------------------------------------------------------------- Anrufliste
+
+/// Eintrag der Anrufliste.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub incoming: bool,
+    /// Leer: unterdrückt.
+    pub number: String,
+    /// Name aus dem Netz, falls mitgeliefert.
+    #[serde(default)]
+    pub remote_name: Option<String>,
+    pub at: i64,
+    pub seconds: u32,
+    /// Ergebnis, z. B. `answered` oder `missed`.
+    pub outcome: String,
+}
+
+/// Anrufliste, neueste zuerst.
+pub fn history(conn: &Connection) -> Result<Vec<HistoryEntry>> {
+    Ok(get_setting(conn, HISTORY_KEY)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default())
+}
+
+/// Nimmt Einträge auf; die ältesten fallen über [`HISTORY_MAX`] weg.
+pub fn add_history(conn: &Connection, new: Vec<HistoryEntry>) -> Result<()> {
+    let mut v = history(conn)?;
+    v.extend(new);
+    v.sort_by_key(|e| std::cmp::Reverse(e.at));
+    v.truncate(HISTORY_MAX);
+    let s = serde_json::to_string(&v).map_err(|_| Error::Protocol)?;
+    set_setting(conn, HISTORY_KEY, &s)
+}
+
+pub fn clear_history(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM settings WHERE key = ?1", [HISTORY_KEY])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acc() -> SipAccount {
+        SipAccount {
+            server: " SIP.example.org ".into(),
+            port: 5060,
+            domain: Some("sip.example.org".into()),
+            username: "+4930123".into(),
+            auth_username: Some(" ".into()),
+            display_name: None,
+        }
+    }
+
+    #[test]
+    fn zugang_pruefen() {
+        let a = acc().validate().unwrap();
+        assert_eq!(a.server, "sip.example.org");
+        assert_eq!((a.domain, a.auth_username), (None, None));
+        type Change = fn(&mut SipAccount);
+        let bad: [Change; 8] = [
+            |a| a.server = String::new(),
+            |a| a.server = "sip.example.org;x".into(),
+            |a| a.port = 0,
+            |a| a.username = String::new(),
+            |a| a.username = "alice@example.org".into(),
+            |a| a.username = "a\r\nVia: x".into(),
+            |a| a.auth_username = Some("a\"b".into()),
+            |a| a.display_name = Some("a\nb".into()),
+        ];
+        for (i, f) in bad.iter().enumerate() {
+            let mut a = acc();
+            f(&mut a);
+            assert!(a.validate().is_err(), "Fall {i}");
+        }
+        assert!(check_password("").is_err() && check_password("a\nb").is_err());
+    }
+
+    #[test]
+    fn waehlbar() {
+        for (i, o) in [
+            ("+49 (0)30 / 123-456", "+4930123456"),
+            ("(030) 123 456", "030123456"),
+            ("tel:+4930123456", "+4930123456"),
+            ("*62#", "*62#"),
+            ("110", "110"),
+        ] {
+            assert_eq!(dialable(i).unwrap(), o, "{i}");
+        }
+        for i in [
+            "",
+            "+",
+            " - ",
+            "12+3",
+            "0800-ABC",
+            "1@evil.test",
+            "1;x=y",
+            "1\n2",
+            &"1".repeat(41),
+        ] {
+            assert!(dialable(i).is_err(), "{i:?}");
+        }
+    }
+
+    #[test]
+    fn nummern_vergleichen() {
+        for n in [
+            "030 123456",
+            "0049 30 123456",
+            "+49 (0) 30 123456".replace("(0) ", "(0)").as_str(),
+            "4930123456",
+        ] {
+            assert!(same_number(n, "+4930123456"), "{n}");
+        }
+        assert!(!same_number("+4130123456", "+4930123456"));
+        assert!(
+            !same_number("123456", "+4930123456"),
+            "nur Endziffern gleich"
+        );
+        assert!(same_number("200", "200"));
+        assert!(!same_number("", ""));
+        assert!(!same_number("4912", "+4912"), "kurze interne Nummer");
+    }
+
+    #[test]
+    fn anrufliste() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        let e = |at: i64| HistoryEntry {
+            incoming: true,
+            number: "1".into(),
+            remote_name: None,
+            at,
+            seconds: 0,
+            outcome: "missed".into(),
+        };
+        add_history(&c, (0..150).map(e).collect()).unwrap();
+        add_history(&c, (100..250).map(e).collect()).unwrap();
+        let h = history(&c).unwrap();
+        assert_eq!((h.len(), h[0].at), (HISTORY_MAX, 249));
+        clear_history(&c).unwrap();
+        assert!(history(&c).unwrap().is_empty());
+        set_account(&c, Some(&acc().validate().unwrap())).unwrap();
+        assert_eq!(account(&c).unwrap().unwrap().username, "+4930123");
+        set_account(&c, None).unwrap();
+        assert!(account(&c).unwrap().is_none());
+    }
+}

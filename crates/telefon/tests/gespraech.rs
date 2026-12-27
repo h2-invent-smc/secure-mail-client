@@ -199,12 +199,9 @@ impl Server {
 
     /// Bearbeitet Anmeldungen, bis `f` fertig ist.
     async fn during<T>(&mut self, f: impl Future<Output = T>) -> T {
-        tokio::pin!(f);
-        loop {
-            tokio::select! {
-                r = &mut f => return r,
-                m = self.next() => panic!("unerwartet: {}", m.start),
-            }
+        tokio::select! {
+            r = f => r,
+            m = self.next() => panic!("unerwartet: {}", m.start),
         }
     }
 
