@@ -37,7 +37,7 @@ Standard ist reiner Text. Die HTML-Fassung wählst du je Nachricht. Der Kern ber
 
 ![Kontextmenü einer Nachricht mit Untermenü „In Ordner verschieben“](docs/bilder/kontextmenue.png)
 
-Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren, in einen Ordner verschieben, löschen, auch für eine Mehrfachauswahl. Nachrichten lassen sich außerdem auf einen Ordner der Seitenleiste ziehen. Regeln sortieren neue Nachrichten automatisch.
+Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren, in einen Ordner verschieben, löschen, auch für eine Mehrfachauswahl. Nachrichten lassen sich außerdem auf einen Ordner der Seitenleiste ziehen. Beides geht auch in Ordner eines anderen Kontos. Regeln sortieren neue Nachrichten automatisch.
 
 ### Kalender und Kontakte
 

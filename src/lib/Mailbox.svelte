@@ -31,6 +31,8 @@
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
   import Loading from "./Loading.svelte";
+  import MoveConfirm from "./MoveConfirm.svelte";
+  import { showToast } from "./toast.svelte";
   import { conversation, loadConversation } from "./conversation.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
   import { emptyDraft, forwardDraft, fromStoredDraft, insertSignature, replyDraft, type ComposeDraft } from "./format";
@@ -118,6 +120,8 @@
   }
   const accountName = (id: string) => accounts.find((a) => a.id === id)?.name ?? "Konto";
   let openId = $state<number | null>(null);
+  // Mehrfachauswahl in der Ordneransicht (MessageList): Entf, Sammelaktionen.
+  let marked = $state<number[]>([]);
   let reading = $state<api.ReadResult | null>(null);
   // Letzter Abgleich je Konto (Anzeige in der Seitenleiste).
   let lastSync = $state<Record<string, number | null>>({});
@@ -463,22 +467,23 @@
   const at = $derived(openAt ?? selected);
   const openRow = $derived(rows.find((m) => m.id === openId) ?? null);
   const archiveId = $derived(at ? (folders[at.accountId]?.find((f) => f.specialUse === "archive")?.id ?? null) : null);
-  // Mehrfachauswahl im gemeinsamen Posteingang: Ziele nur, wenn alle
-  // markierten Nachrichten im selben Konto liegen.
-  const markedAccount = $derived.by(() => {
-    if (!unified || marked.length < 2) return null;
-    const accs = new Set(marked.map((id) => messages.find((m) => m.id === id)?.accountId));
-    return accs.size === 1 ? ([...accs][0] ?? null) : null;
-  });
-  const moveTargets = $derived.by(() =>
-    unified && marked.length > 1
-      ? markedAccount
-        ? (folders[markedAccount] ?? []).filter((f) => f.selectable && f.specialUse !== "inbox")
-        : []
-      : at
-        ? (folders[at.accountId] ?? []).filter((f) => f.selectable && f.id !== at.folderId)
-        : [],
-  );
+  type Loc = { accountId: string; folderId: number };
+  type MoveGroup = Loc & { ids: number[] };
+
+  /** Zielordner je Konto: erst die Konten, in denen die Nachrichten liegen,
+   *  dann die übrigen. Ohne den Ordner, in dem schon alle liegen. */
+  function targetGroups(sources: Loc[]): { accountId: string; name: string; folders: api.Folder[] }[] {
+    if (sources.length === 0) return [];
+    const own = (a: api.Account) => sources.some((s) => s.accountId === a.id);
+    return [...accounts.filter(own), ...accounts.filter((a) => !own(a))]
+      .map((a) => ({
+        accountId: a.id,
+        name: a.name,
+        folders: (folders[a.id] ?? []).filter((f) => f.selectable && !sources.every((s) => s.folderId === f.id)),
+      }))
+      .filter((g) => g.folders.length > 0);
+  }
+  const moveTargets = $derived(targetGroups(marked.length > 1 ? groupIds(marked) : at ? [at] : []));
   let moveOpen = $state(false);
 
   // Labels (IMAP-Schlüsselwörter) der geöffneten Nachricht.
@@ -533,63 +538,109 @@
   async function moveOpenTo(target: number) {
     const a = at;
     if (!a || openId === null) return;
+    const id = openId;
+    moveOpen = false;
+    if (accountOfFolder(target) !== a.accountId) {
+      await moveGroups([{ ...a, ids: [id] }], target);
+      return;
+    }
     acting = true;
     await guard(async () => {
-      await api.moveMessages(a.accountId, a.folderId, [openId!], target);
+      await api.moveMessages(a.accountId, a.folderId, [id], target);
       await afterMove(a.accountId);
     });
     acting = false;
   }
 
+  /** Konto eines Ordners (Ordner-IDs sind über alle Konten eindeutig). */
+  const accountOfFolder = (id: number) => accounts.find((a) => folders[a.id]?.some((f) => f.id === id))?.id ?? null;
+
+  // Verschieben in ein anderes Konto überträgt jede Nachricht einzeln. In
+  // kleinen Paketen: Der Fortschritt ist sichtbar und die Konten sind
+  // zwischendurch für den Abgleich frei.
+  const TRANSFER_CHUNK = 20;
+  let transfer = $state<{ done: number; total: number; to: string } | null>(null);
+  let confirmTransfer = $state<{ groups: MoveGroup[]; target: number; count: number; name: string } | null>(null);
+
   // Gemeinsamer Verschiebeweg für Auswahlleiste, Ziehen und Kontextmenü
   // (nur im gewählten Ordner bzw. im gemeinsamen Posteingang, nicht in
-  // Suchtreffern). `accountId` ist das Konto des Ziels.
-  async function moveList(accountId: string, target: number, messageIds: number[]) {
+  // Suchtreffern).
+  async function moveList(target: number, messageIds: number[]) {
     if (query.trim() || messageIds.length === 0) return;
-    let groups: { accountId: string; folderId: number; ids: number[] }[];
-    if (unified) {
-      groups = groupIds(messageIds);
-    } else {
-      const sel = selected;
-      if (!sel || sel.accountId !== accountId) return;
-      if (messageIds.some((id) => !messages.some((m) => m.id === id))) return;
-      groups = [{ ...sel, ids: messageIds }];
-    }
-    if (groups.length === 0) return;
-    if (groups.some((g) => g.accountId !== accountId)) {
-      error = OTHER_ACCOUNT;
+    if (messageIds.some((id) => !messages.some((m) => m.id === id))) return;
+    await moveGroups(groupIds(messageIds), target);
+  }
+
+  async function moveGroups(all: MoveGroup[], target: number, confirmed = false) {
+    const to = accountOfFolder(target);
+    const groups = all.filter((g) => g.folderId !== target);
+    if (!to || groups.length === 0) return;
+    const across = groups.filter((g) => g.accountId !== to).flatMap((g) => g.ids);
+    if (across.length > 0 && transfer) {
+      showToast("Es werden gerade noch Nachrichten verschoben.");
       return;
     }
-    if (groups.every((g) => g.folderId === target)) return;
+    const count = [...messages, ...hits].filter((m, i, l) => m.encrypted && across.includes(m.id) && l.findIndex((x) => x.id === m.id) === i).length;
+    if (count > 0 && !confirmed) {
+      confirmTransfer = { groups, target, count, name: accountName(to) };
+      return;
+    }
+    const view = viewKey();
+    const ids = groups.flatMap((g) => g.ids);
+    const next = listRef?.nextAfter(ids) ?? null;
+    const f = folders[to]?.find((x) => x.id === target);
+    const place = `${accountName(to)} · ${f ? folderLabel(f) : "Ordner"}`;
+    const done: number[] = [];
+    let failed = "";
     acting = true;
     error = "";
+    if (across.length > 0) transfer = { done: 0, total: across.length, to: place };
+    try {
+      for (const g of groups) {
+        if (g.accountId === to) {
+          await api.moveMessages(g.accountId, g.folderId, g.ids, target);
+          done.push(...g.ids);
+          continue;
+        }
+        for (let i = 0; i < g.ids.length && !failed; i += TRANSFER_CHUNK) {
+          const r = await api.transferMessages(g.accountId, g.folderId, g.ids.slice(i, i + TRANSFER_CHUNK), to, target);
+          done.push(...r.moved);
+          if (transfer) transfer = { ...transfer, done: transfer.done + r.moved.length };
+          failed = r.error ?? "";
+        }
+        if (failed) break;
+      }
+    } catch (e) {
+      failed = api.errorText(e);
+    }
+    transfer = null;
+    if (failed) {
+      error = done.length > 0 ? `${done.length} von ${ids.length} Nachrichten verschoben. ${failed}` : failed;
+      // Die Meldung steht im Lesebereich; ist er zu, als Hinweis.
+      if (prefs.readerCollapsed) showToast(error, 10000);
+    } else if (across.length > 0) {
+      showToast(`${ids.length === 1 ? "Nachricht" : `${ids.length} Nachrichten`} nach „${place}“ verschoben`);
+    }
     await guard(async () => {
-      for (const g of groups) if (g.folderId !== target) await api.moveMessages(g.accountId, g.folderId, g.ids, target);
-      await focusAfter(messageIds);
-      moveOpen = false;
-      await loadMessages();
-      await loadFolders(accountId);
+      if (done.length > 0) {
+        // Inzwischen anderer Ordner gewählt: dessen Auswahl nicht stören.
+        if (viewKey() === view) await focusAfter(done, failed ? null : next);
+        moveOpen = false;
+        await loadMessages();
+      }
+      for (const a of new Set([to, ...groups.map((g) => g.accountId)])) if (done.length > 0) await loadFolders(a);
     });
     acting = false;
   }
 
-  const OTHER_ACCOUNT = "Verschieben geht nur innerhalb desselben Kontos.";
-
-  /** Zielordner für diese Nachrichten (Kontextmenü, #192). */
-  function targetsFor(ids: number[]): { targets: { id: number; label: string }[]; hint: string } {
-    const groups = groupIds(ids);
-    const accs = [...new Set(groups.map((g) => g.accountId))];
-    if (accs.length > 1) return { targets: [], hint: OTHER_ACCOUNT };
-    const sources = [...new Set(groups.map((g) => g.folderId))];
-    const targets = (folders[accs[0] ?? ""] ?? [])
-      .filter((f) => f.selectable && !(sources.length === 1 && sources[0] === f.id))
-      .filter((f) => !unified || f.specialUse !== "inbox")
-      .map((f) => ({ id: f.id, label: folderLabel(f) }));
+  /** Zielordner für diese Nachrichten (Kontextmenü, #192), nach Konten. */
+  function targetsFor(ids: number[]): { targets: { id: number; label: string; group?: string }[]; hint: string } {
+    const groups = targetGroups(groupIds(ids));
+    const targets = groups.flatMap((g) =>
+      g.folders.map((f) => ({ id: f.id, label: folderLabel(f), ...(accounts.length > 1 ? { group: g.name } : {}) })),
+    );
     return { targets, hint: "" };
   }
-
-  /** Konto, in dem diese Nachrichten liegen. */
-  const accountOf = (ids: number[]) => (unified ? (groupIds(ids)[0]?.accountId ?? "") : (selected?.accountId ?? ""));
 
   async function archiveOpen() {
     const a = at;
@@ -885,8 +936,6 @@
     }
   }
 
-  // Mehrfachauswahl in der Ordneransicht (MessageList): Entf, Sammelaktionen.
-  let marked = $state<number[]>([]);
   let confirmMany = $state(false);
 
   /** Feature 46: Nach dem Entfernen die nächste Nachricht (in
@@ -975,7 +1024,7 @@
   }
 
   async function moveIds(target: number) {
-    await moveList(accountOf(marked), target, marked);
+    await moveList(target, marked);
   }
 
   async function open(m: ListRow | api.SearchHit) {
@@ -1241,9 +1290,9 @@
     selectedId={openId}
     bind:marked
     ondelete={(ids) => void removeIds(ids)}
-    ondropto={(accountId, target, ids) => void moveList(accountId, target, ids)}
+    ondropto={(_, target, ids) => void moveList(target, ids)}
     moveTargetsFor={special ? undefined : targetsFor}
-    onmove={special ? undefined : (ids, target) => void moveList(accountOf(ids), target, ids)}
+    onmove={special ? undefined : (ids, target) => void moveList(target, ids)}
     onseen={(ids, on) => void setSeen(ids, on)}
     onflag={(ids, on) => void setFlagged(ids, on)}
     onedit={inDrafts ? (id) => void editDraft(id) : undefined}
@@ -1329,10 +1378,13 @@
           {#if moveOpen}
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
             <ul class="movelist menu" role="listbox" aria-label="Zielordner" tabindex="-1" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); moveOpen = false; } }}>
-              {#each moveTargets as f (f.id)}
-                <li role="option" aria-selected="false">
-                  <button type="button" onclick={() => (marked.length > 1 ? moveIds(f.id) : moveOpenTo(f.id))} data-testid="ziel-ordner">{folderLabel(f)}</button>
-                </li>
+              {#each moveTargets as g (g.accountId)}
+                {#if accounts.length > 1}<li class="movegroup" role="presentation">{g.name}</li>{/if}
+                {#each g.folders as f (f.id)}
+                  <li role="option" aria-selected="false" aria-label={accounts.length > 1 ? `${folderLabel(f)}, Konto ${g.name}` : undefined}>
+                    <button type="button" onclick={() => (marked.length > 1 ? moveIds(f.id) : moveOpenTo(f.id))} data-testid="ziel-ordner">{folderLabel(f)}</button>
+                  </li>
+                {/each}
               {/each}
             </ul>
           {/if}
@@ -1434,7 +1486,15 @@
                 <label for="mehrere-ziel">{marked.length} verschieben nach</label>
                 <select id="mehrere-ziel" onchange={(e) => { const v = Number(e.currentTarget.value); if (v) void moveIds(v); }} disabled={acting} data-testid="mehrere-verschieben">
                   <option value="">Ordner wählen …</option>
-                  {#each moveTargets as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
+                  {#each moveTargets as g (g.accountId)}
+                    {#if accounts.length > 1}
+                      <optgroup label={g.name}>
+                        {#each g.folders as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
+                      </optgroup>
+                    {:else}
+                      {#each g.folders as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
+                    {/if}
+                  {/each}
                 </select>
               {/if}
               <button type="button" class="secondary" onclick={() => { marked = []; confirmMany = false; }}>Auswahl aufheben</button>
@@ -1524,6 +1584,32 @@
     </section>
   {/if}
 </div>
+
+{#if transfer}
+  <div class="transfer" role="status" data-testid="verschieben-fortschritt">
+    <Icon name="folder" size="s" />
+    <span class="transfertext">Wird nach „{transfer.to}“ verschoben …</span>
+    {#if transfer.total > 1}<span class="transfercount">{transfer.done} von {transfer.total}</span>{/if}
+  </div>
+{/if}
+
+{#if confirmTransfer}
+  {@const c = confirmTransfer}
+  <MoveConfirm
+    count={c.count}
+    target={c.name}
+    onconfirm={() => {
+      // Vor dem Schließen lesen: `c` folgt `confirmTransfer`.
+      const { groups, target } = c;
+      confirmTransfer = null;
+      void moveGroups(groups, target, true);
+    }}
+    oncancel={() => {
+      confirmTransfer = null;
+      listRef?.focusList();
+    }}
+  />
+{/if}
 
 {#if saveContact}
   <SaveContact name={saveContact.name} email={saveContact.email} onclose={() => (saveContact = null)} />
@@ -1654,6 +1740,40 @@
     min-width: 200px;
     max-height: 320px;
     overflow: auto;
+  }
+  .movegroup {
+    padding: var(--sp-2) 10px var(--sp-1);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  .transfer {
+    position: fixed;
+    left: 50%;
+    bottom: var(--sp-4);
+    z-index: 25;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    max-width: min(480px, 90vw);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-m);
+    background: var(--bg-content);
+    box-shadow: var(--shadow-dialog);
+    font-size: var(--fs-s);
+  }
+  .transfertext {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .transfercount {
+    flex: none;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
   }
   .labelmenu {
     min-width: 220px;

@@ -254,11 +254,13 @@
     }
   }
 
-  const canDrop = (accountId: string, f: api.Folder) =>
+  // Auch Ordner anderer Konten sind Ziele.
+  const canDrop = (f: api.Folder) =>
     droptargets &&
     f.selectable &&
-    ((current?.kind === "folder" && current.accountId === accountId && current.folderId !== f.id) ||
-      (current?.kind === "unified" && f.specialUse !== "inbox"));
+    ((current?.kind === "folder" && current.folderId !== f.id) ||
+      // Gemeinsamer Posteingang: nicht dorthin, wo alle gezogenen schon liegen.
+      (current?.kind === "unified" && !(msgDrag.sources.length === 1 && msgDrag.sources[0] === f.id)));
 
   // Neuer Ordner: Formular je Konto unter dem Kontonamen.
   let newFolderFor = $state<string | null>(null);
@@ -474,8 +476,8 @@
                   class:active={isCurrent(place)}
                   class:droptarget={msgDrag.active && msgDrag.over?.folderId === r.folderId && msgDrag.over?.accountId === r.accountId}
                   style:--depth={0}
-                  data-drop-folder={canDrop(r.accountId, r.f) ? r.folderId : undefined}
-                  data-drop-account={canDrop(r.accountId, r.f) ? r.accountId : undefined}
+                  data-drop-folder={canDrop(r.f) ? r.folderId : undefined}
+                  data-drop-account={canDrop(r.f) ? r.accountId : undefined}
                 >
                   <span class="twisty-space"></span>
                   <button
@@ -634,8 +636,8 @@
                     class:active={isCurrent(place)}
                     class:droptarget={msgDrag.active && msgDrag.over?.folderId === n.f.id && msgDrag.over?.accountId === a.id}
                     style:--depth={n.depth}
-                    data-drop-folder={canDrop(a.id, n.f) ? n.f.id : undefined}
-                    data-drop-account={canDrop(a.id, n.f) ? a.id : undefined}
+                    data-drop-folder={canDrop(n.f) ? n.f.id : undefined}
+                    data-drop-account={canDrop(n.f) ? a.id : undefined}
                   >
                     {#if n.hasChildren}
                       <button

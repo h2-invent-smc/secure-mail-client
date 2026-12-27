@@ -144,6 +144,7 @@ const COMMANDS: &[&str] = &[
     "update_open_package",
     "tray_available",
     "move_messages",
+    "transfer_messages",
     "create_folder",
     "rename_folder",
     "folder_delete_check",

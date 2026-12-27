@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-transfer-messages"
+description = "Enables the transfer_messages command without any pre-configured scope."
+commands.allow = ["transfer_messages"]
+
+[[permission]]
+identifier = "deny-transfer-messages"
+description = "Denies the transfer_messages command without any pre-configured scope."
+commands.deny = ["transfer_messages"]

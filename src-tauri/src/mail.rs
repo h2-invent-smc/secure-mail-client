@@ -890,6 +890,88 @@ pub async fn move_messages(
     .await
 }
 
+/// Nachrichten in einen Ordner eines anderen Kontos verschieben. Belegt
+/// beide Konten, jedes mit eigener Verbindung und eigenen Zugangsdaten. Was
+/// verschoben wurde, steht im Ergebnis, auch wenn danach etwas scheitert.
+#[tauri::command]
+pub async fn transfer_messages(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+    folder_id: i64,
+    message_ids: Vec<i64>,
+    target_account_id: String,
+    target_folder_id: i64,
+) -> CmdResult<mailkern::transfer::Report> {
+    let plan = db(&state)?
+        .run(|c| {
+            mailkern::transfer::plan(
+                c,
+                &account_id,
+                folder_id,
+                &message_ids,
+                &target_account_id,
+                target_folder_id,
+            )
+        })
+        .map_err(kern)?;
+    // Feste Reihenfolge: Zwei gegenläufige Aufträge warten nicht aufeinander.
+    let mut accounts = [account_id.as_str(), target_account_id.as_str()];
+    accounts.sort_unstable();
+    for (i, id) in accounts.iter().enumerate() {
+        if !state.running.acquire(id, ACTION_WAIT).await {
+            accounts[..i].iter().for_each(|id| state.running.stop(id));
+            return Err(
+                "Für eines der Konten läuft gerade ein Abgleich. Bitte gleich erneut versuchen."
+                    .into(),
+            );
+        }
+    }
+    let result = async {
+        // Nach dem Warten neu prüfen: Inzwischen gesperrt → kein Auftrag.
+        let db = db(&state)?;
+        let mut from = connect_account(&state, &db, &account_id).await?;
+        let mut to = connect_account(&state, &db, &target_account_id).await?;
+        crate::cancellable(&state, async {
+            let r = mailkern::transfer::execute(&db, &mut from, &mut to, &plan).await;
+            let _ = from.logout().await;
+            // Nach einem Fehler ist der Zustand der Zielverbindung unklar:
+            // schließen, ohne noch etwas zu senden.
+            if r.as_ref().is_ok_and(|r| r.error.is_none()) {
+                let _ = to.logout().await;
+            }
+            r
+        })
+        .await
+    }
+    .await;
+    accounts.iter().for_each(|id| state.running.stop(id));
+    sync_folders_soon(&app, &account_id, vec![folder_id]);
+    sync_folders_soon(&app, &target_account_id, vec![target_folder_id]);
+    result
+}
+
+/// Angemeldete Verbindung für ein Konto; Fehler nennen das Konto.
+async fn connect_account(
+    state: &AppState,
+    db: &VaultDb,
+    account_id: &str,
+) -> CmdResult<imap::ImapSession> {
+    let acc = db.run(|c| account::get(c, account_id)).map_err(kern)?;
+    let named = |e: String| format!("{}: {e}", acc.name);
+    let password = state
+        .creds
+        .load(&CredentialKey::new(&acc, Service::Imap))
+        .and_then(|p| p.ok_or(mailkern::Error::MissingCredentials))
+        .map_err(|e| named(kern(e)))?;
+    crate::cancellable(
+        state,
+        imap::connect(&acc.imap, &acc.username, &password, &state.trust),
+    )
+    .await
+    .map_err(named)
+}
+
 /// Ordner anlegen (auf oberster Ebene oder unter `parent_folder_id`):
 /// IMAP CREATE + SUBSCRIBE, danach lokal eingetragen. Gibt die Ordner-ID zurück.
 #[tauri::command]

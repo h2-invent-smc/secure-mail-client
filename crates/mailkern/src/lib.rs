@@ -35,6 +35,7 @@ pub mod smtp;
 pub mod store;
 pub mod sync;
 pub mod tls;
+pub mod transfer;
 pub mod update;
 pub mod viewer;
 pub mod watch;

@@ -150,6 +150,7 @@
     "allow-update-open-package",
     "allow-tray-available",
     "allow-move-messages",
+    "allow-transfer-messages",
     "allow-create-folder",
     "allow-rename-folder",
     "allow-folder-delete-check",
