@@ -17,6 +17,9 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 
 - Nummer wählen oder einen Namen aus den Kontakten suchen. Auch in der Kontaktansicht lässt sich eine Nummer anrufen.
 - Bei einem eingehenden Anruf klingelt die App und zeigt eine Mitteilung des Systems. Den Namen findet sie über die Nummer in den Kontakten; `030 …`, `0049 30 …` und `+49 30 …` gelten als gleich. Nummern mit führender `0` zählen als deutsche Nummern.
+- Nummer speichern: In der Anrufliste steht neben jeder Nummer ohne Kontakt ein Knopf „Kontakt speichern“, bei gewählten wie bei eingegangenen Anrufen. Zur Wahl stehen ein neuer Kontakt oder ein vorhandener, dem die Nummer hinzugefügt wird. Adressbuch und Art der Nummer sind wählbar. Danach zeigt die Anrufliste den Namen.
+  - Der vom Anbieter mitgeschickte Name ist als Vorschlag eingetragen. Der Anrufer kann ihn frei wählen, also vor dem Speichern prüfen.
+  - Liegt das Adressbuch auf einem Server, wird der Kontakt dort gespeichert.
 - Im Gespräch: stummschalten, Tasten senden, auflegen.
 - Es gibt ein Gespräch zur Zeit. Weitere Anrufer hören besetzt und stehen als verpasst in der Anrufliste.
 - Headset benutzen: Die App unterdrückt kein Echo.

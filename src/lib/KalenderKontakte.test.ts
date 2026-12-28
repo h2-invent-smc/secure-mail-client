@@ -32,6 +32,11 @@ vi.mock("./api", async (orig) => {
       { id: 3, accountId: "d", kind: "calendar", name: "Arbeit", color: null, enabled: true, count: 4, local: false },
     ]),
     davContactsWithEmail: vi.fn(async () => []),
+    davContacts: vi.fn(async () => [
+      { id: 5, collectionId: 2, name: "Bob B.", subtitle: "", conflict: false, pending: false },
+      { id: 6, collectionId: 2, name: "Eva Süd", subtitle: "", conflict: false, pending: false },
+      { id: 7, collectionId: 99, name: "Ausgeblendet", subtitle: "", conflict: false, pending: false },
+    ]),
     davSaveContact: vi.fn(async () => ({ id: 9, outcome: "saved" })),
     davItem: vi.fn(async () => ({
       kind: "contact",
@@ -153,6 +158,67 @@ describe("Kontakt aus E-Mail", () => {
     expect(addressOf("carol@example.org")).toBe("carol@example.org");
     expect(addressOf("Unbekannt")).toBe("");
     expect(addressOf("<a b@example.org>")).toBe("");
+  });
+});
+
+describe("Rufnummer speichern", () => {
+  const go = (number = "+4930123456", name = "") => {
+    const onclose = vi.fn();
+    const onsaved = vi.fn();
+    render(SaveContact, { name, number, onclose, onsaved });
+    return { onclose, onsaved };
+  };
+
+  it("neuer Kontakt: Nummer vorausgefüllt, Name nötig, Art und Adressbuch wählbar", async () => {
+    const { onclose, onsaved } = go();
+    expect(((await screen.findByTestId("kontakt-telefon")) as HTMLInputElement).value).toBe("+4930123456");
+    expect((screen.getByTestId("kontakt-anlegen") as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.input(screen.getByTestId("kontakt-nachname"), { target: { value: "Beispiel" } });
+    await fireEvent.change(screen.getByTestId("kontakt-telefon-art"), { target: { value: "work" } });
+    await fireEvent.click(screen.getByTestId("kontakt-anlegen"));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(onsaved).toHaveBeenCalledOnce();
+    expect(api.davSaveContact).toHaveBeenCalledWith(2, null, expect.objectContaining({
+      family: "Beispiel",
+      emails: [],
+      phones: [{ kind: "work", value: "+4930123456" }],
+    }));
+    expect(api.davContactsWithEmail).not.toHaveBeenCalled();
+  });
+
+  it("Mobilnummern werden als Mobil vorgeschlagen", async () => {
+    go("+491715550144");
+    expect(((await screen.findByTestId("kontakt-telefon-art")) as HTMLSelectElement).value).toBe("cell");
+  });
+
+  it("zu vorhandenem Kontakt: suchen, übrige Angaben bleiben", async () => {
+    const { onclose } = go();
+    await fireEvent.click(await screen.findByTestId("ziel-vorhanden"));
+    expect(screen.getAllByTestId("nummer-hinzufuegen")).toHaveLength(2);
+    expect(document.body.textContent).not.toContain("Ausgeblendet");
+    await fireEvent.input(screen.getByTestId("kontakt-suche"), { target: { value: "bob" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Nummer bei Bob B. speichern" }));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    expect(api.davSaveContact).toHaveBeenCalledWith(2, 5, expect.objectContaining({
+      given: "Bob",
+      emails: [{ kind: "work", value: "bob@example.org" }],
+      phones: [{ kind: "other", value: "+4930123456" }],
+    }));
+  });
+
+  it("schon vorhandene Nummer wird nicht doppelt eingetragen, Fehler lassen den Dialog offen", async () => {
+    vi.mocked(api.davItem).mockResolvedValueOnce({
+      kind: "contact", id: 5, collectionId: 2, mine: null, pending: null, pendingError: null,
+      server: { fullName: "Bob B.", given: "Bob", family: "", org: "", emails: [], phones: [{ kind: "work", value: "030 / 12 34 56" }], note: "", keys: [] },
+    });
+    vi.mocked(api.davSaveContact).mockRejectedValueOnce("Der Server hat die Änderung abgelehnt.");
+    const { onclose, onsaved } = go();
+    await fireEvent.click(await screen.findByTestId("ziel-vorhanden"));
+    await fireEvent.click(screen.getByRole("button", { name: "Nummer bei Bob B. speichern" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("abgelehnt");
+    expect(vi.mocked(api.davSaveContact).mock.calls[0]![2].phones).toEqual([{ kind: "work", value: "030 / 12 34 56" }]);
+    expect(onclose).not.toHaveBeenCalled();
+    expect(onsaved).not.toHaveBeenCalled();
   });
 });
 

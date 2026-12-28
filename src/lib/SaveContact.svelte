@@ -1,21 +1,27 @@
 <script lang="ts">
-  // „Kontakt speichern“ aus dem Kopf einer Nachricht: vorausgefülltes
-  // Formular, Prüfung auf vorhandene Kontakte mit derselben Adresse
-  // (Dublette) und Angebot, den vorhandenen zu aktualisieren.
-  // Name und Adresse stammen aus der Nachricht (fremde Eingabe); geprüft
-  // und gespeichert wird im Kern.
+  // „Kontakt speichern“ aus dem Kopf einer Nachricht oder der Anrufliste:
+  // vorausgefülltes Formular. Mit E-Mail-Adresse Prüfung auf vorhandene
+  // Kontakte (Dublette) und Angebot, den vorhandenen zu aktualisieren; mit
+  // Rufnummer wahlweise zu einem vorhandenen Kontakt hinzufügen.
+  // Name, Adresse und Nummer sind fremde Eingaben; geprüft und gespeichert
+  // wird im Kern.
   import { onMount } from "svelte";
   import * as api from "./api";
   import { showToast } from "./toast.svelte";
 
   let {
     name,
-    email,
+    email = "",
+    number = "",
+    onsaved = () => {},
     onclose,
   }: {
-    /** Anzeigename aus der Nachricht (kann leer sein). */
+    /** Anzeigename aus der Nachricht oder vom Anbieter (kann leer sein). */
     name: string;
-    email: string;
+    email?: string;
+    /** Rufnummer aus der Anrufliste. */
+    number?: string;
+    onsaved?: () => void;
     onclose: () => void;
   } = $props();
 
@@ -31,6 +37,12 @@
   let family = $state("");
   let org = $state("");
   let phone = $state("");
+  let phoneKind = $state<api.EntryKind>("cell");
+  /** Rufnummer: neuer Kontakt oder zu einem vorhandenen. */
+  let target = $state<"new" | "existing">("new");
+  let contacts = $state<api.ContactRow[]>([]);
+  let query = $state("");
+  const MAX_FOUND = 6;
   let address = $state("");
   let books = $state<api.DavCollection[]>([]);
   let bookId = $state<number | null>(null);
@@ -39,14 +51,26 @@
   let busy = $state(false);
   let error = $state("");
 
+  const bookName = (id: number) => books.find((b) => b.id === id)?.name ?? "";
+  const found = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return q ? contacts.filter((c) => `${c.name} ${c.subtitle}`.toLowerCase().includes(q)) : contacts;
+  });
+  /** Gleiche Nummer trotz Trennzeichen und Schreibweise der Vorwahl. */
+  const plain = (n: string) => n.replace(/\(0\)/g, "").replace(/[^\d+*#]/g, "").replace(/^(\+49|0049)/, "0").replace(/^00/, "+");
+
   onMount(async () => {
     [given, family] = split(name && name !== email ? name : "");
     address = email;
+    phone = number;
+    // Deutsche Mobilnummern beginnen mit 015, 016 oder 017.
+    if (number && !/^01[567]/.test(plain(number))) phoneKind = "other";
     try {
       const all = await api.davListCollections();
-      books = all.filter((c) => c.kind === "addressbook" && c.enabled);
+      books = all.filter((c) => c.kind === "addressbook" && c.enabled && !c.readonly);
       bookId = books[0]?.id ?? null;
-      matches = await api.davContactsWithEmail(email);
+      if (email) matches = await api.davContactsWithEmail(email);
+      if (number) contacts = (await api.davContacts()).filter((c) => books.some((b) => b.id === c.collectionId));
     } catch (e) {
       error = api.errorText(e);
     } finally {
@@ -60,7 +84,7 @@
       family: family.trim(),
       org: org.trim(),
       emails: address.trim() ? [{ kind: "other", value: address.trim() }] : [],
-      phones: phone.trim() ? [{ kind: "cell", value: phone.trim() }] : [],
+      phones: phone.trim() ? [{ kind: phoneKind, value: phone.trim() }] : [],
       note: "",
     };
   }
@@ -68,6 +92,7 @@
   function done(text: string, outcome: api.Outcome) {
     const extra = api.outcomeText(outcome);
     showToast(extra ? `${text} ${extra}` : text);
+    onsaved();
     onclose();
   }
 
@@ -77,7 +102,7 @@
     error = "";
     try {
       const r = await api.davSaveContact(bookId, null, input());
-      done(`Kontakt „${[given, family].join(" ").trim() || address}“ gespeichert.`, r.outcome);
+      done(`Kontakt „${[given, family].join(" ").trim() || org.trim() || address}“ gespeichert.`, r.outcome);
     } catch (e) {
       error = api.errorText(e);
     } finally {
@@ -86,7 +111,7 @@
   }
 
   /** Vorhandenen Kontakt ergänzen: leere Felder füllen, neue Nummer anhängen. */
-  async function update(m: api.ContactMatch) {
+  async function update(m: Pick<api.ContactMatch, "id" | "collectionId" | "name">) {
     busy = true;
     error = "";
     try {
@@ -100,7 +125,7 @@
         family: s.family || family.trim(),
         org: s.org || org.trim(),
         emails: s.emails,
-        phones: p && !s.phones.some((x) => x.value === p) ? [...s.phones, { kind: "cell", value: p }] : s.phones,
+        phones: p && !s.phones.some((x) => plain(x.value) === plain(p)) ? [...s.phones, { kind: phoneKind, value: p }] : s.phones,
         note: s.note,
       };
       const r = await api.davSaveContact(m.collectionId, m.id, merged);
@@ -119,6 +144,21 @@
     }
   }
 </script>
+
+{#snippet phoneFields()}
+  <div class="pair2">
+    <label>Telefon <input bind:value={phone} maxlength="100" required data-testid="kontakt-telefon" /></label>
+    <label>
+      Art der Nummer
+      <select bind:value={phoneKind} data-testid="kontakt-telefon-art">
+        <option value="cell">Mobil</option>
+        <option value="work">Arbeit</option>
+        <option value="home">Privat</option>
+        <option value="other">Andere</option>
+      </select>
+    </label>
+  </div>
+{/snippet}
 
 <div class="modal-backdrop" role="presentation">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="kontakt-titel" tabindex="-1" onkeydown={key} data-testid="kontakt-speichern">
@@ -144,31 +184,54 @@
           {/each}
         </div>
       {/if}
-      <form onsubmit={(e) => { e.preventDefault(); create(); }}>
-        <div class="pair2">
-          <!-- svelte-ignore a11y_autofocus -->
-          <label>Vorname <input bind:value={given} maxlength="200" autofocus data-testid="kontakt-vorname" /></label>
-          <label>Nachname <input bind:value={family} maxlength="200" data-testid="kontakt-nachname" /></label>
+      {#if number && contacts.length > 0}
+        <div class="target" role="radiogroup" aria-label="Nummer speichern">
+          <label><input type="radio" value="new" bind:group={target} data-testid="ziel-neu" /> Neuer Kontakt</label>
+          <label><input type="radio" value="existing" bind:group={target} data-testid="ziel-vorhanden" /> Zu vorhandenem Kontakt hinzufügen</label>
         </div>
-        <label>E-Mail <input type="email" bind:value={address} maxlength="254" data-testid="kontakt-email" /></label>
-        <label>Organisation <input bind:value={org} maxlength="200" /></label>
-        <label>Telefon <input bind:value={phone} maxlength="100" /></label>
-        <label>
-          Adressbuch
-          <select bind:value={bookId} data-testid="kontakt-adressbuch">
-            {#each books as b (b.id)}
-              <option value={b.id}>{b.name}</option>
-            {/each}
-          </select>
-        </label>
+      {/if}
+      {#if target === "existing"}
+        {@render phoneFields()}
+        <label>Kontakt suchen <input type="search" bind:value={query} data-testid="kontakt-suche" /></label>
+        {#if found.length === 0}<p class="hint">Keine Treffer.</p>{/if}
+        <ul class="found" aria-label="Vorhandene Kontakte">
+          {#each found.slice(0, MAX_FOUND) as c (c.id)}
+            <li>
+              <span class="who"><strong>{c.name || "(ohne Namen)"}</strong> <span class="hint">{bookName(c.collectionId)}</span></span>
+              <button type="button" class="small secondary" disabled={busy || !phone.trim()} aria-label={`Nummer bei ${c.name || "Kontakt ohne Namen"} speichern`} onclick={() => update(c)} data-testid="nummer-hinzufuegen">Hinzufügen</button>
+            </li>
+          {/each}
+        </ul>
+        {#if found.length > MAX_FOUND}<p class="hint">{found.length - MAX_FOUND} weitere. Bitte suchen.</p>{/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
-        <div class="actions">
-          <button type="submit" class:secondary={matches.length > 0} disabled={busy || bookId === null || (!given.trim() && !family.trim() && !org.trim())} data-testid="kontakt-anlegen">
-            {matches.length > 0 ? "Trotzdem neu anlegen" : "Speichern"}
-          </button>
-          <button type="button" class="secondary" onclick={onclose}>Abbrechen</button>
-        </div>
-      </form>
+        <div class="actions"><button type="button" class="secondary" onclick={onclose}>Abbrechen</button></div>
+      {:else}
+        <form onsubmit={(e) => { e.preventDefault(); create(); }}>
+          <div class="pair2">
+            <!-- svelte-ignore a11y_autofocus -->
+            <label>Vorname <input bind:value={given} maxlength="200" autofocus data-testid="kontakt-vorname" /></label>
+            <label>Nachname <input bind:value={family} maxlength="200" data-testid="kontakt-nachname" /></label>
+          </div>
+          <label>E-Mail <input type="email" bind:value={address} maxlength="254" data-testid="kontakt-email" /></label>
+          <label>Organisation <input bind:value={org} maxlength="200" /></label>
+          {#if number}{@render phoneFields()}{:else}<label>Telefon <input bind:value={phone} maxlength="100" /></label>{/if}
+          <label>
+            Adressbuch
+            <select bind:value={bookId} data-testid="kontakt-adressbuch">
+              {#each books as b (b.id)}
+                <option value={b.id}>{b.name}</option>
+              {/each}
+            </select>
+          </label>
+          {#if error}<p class="error" role="alert">{error}</p>{/if}
+          <div class="actions">
+            <button type="submit" class:secondary={matches.length > 0} disabled={busy || bookId === null || (!given.trim() && !family.trim() && !org.trim())} data-testid="kontakt-anlegen">
+              {matches.length > 0 ? "Trotzdem neu anlegen" : "Speichern"}
+            </button>
+            <button type="button" class="secondary" onclick={onclose}>Abbrechen</button>
+          </div>
+        </form>
+      {/if}
     {/if}
   </div>
 </div>
@@ -178,6 +241,36 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--sp-2);
+  }
+  .target {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-4);
+  }
+  .target label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text);
+  }
+  .found {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .found li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-height: 40px;
+    border-bottom: 1px solid var(--line);
+  }
+  .who {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .warning {
     display: grid;
