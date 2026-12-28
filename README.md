@@ -57,6 +57,14 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Einladungen** (`.ics`) zusagen, vorbehaltlich zusagen oder absagen; die Antwort geht nur an den Organisator.
 - **Kontakte** mit OpenPGP-Schlüssel (vCard `KEY`), übernehmbar in den Schlüsselbund.
 
+### Telefon
+
+![Reiter Telefon mit Anrufliste, Wähltasten und eingehendem Anruf](docs/bilder/telefon.png)
+
+- **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
+- **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
+- **Direkt über UDP**, nicht durch den Relay, und unverschlüsselt. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang vorgeben ([docs/telefon.md](docs/telefon.md)).
+
 ### Tresor, Sperre und Schlüssel
 
 <table>
@@ -79,12 +87,12 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Nichts im Klartext auf der Platte.** Mails, Termine, Kontakte, Suchindex und PGP-Schlüssel liegen in einer SQLCipher-Datenbank (AES-256).
 - **Tresor mit Master-Passwort.** Ein zufälliger Datenschlüssel wird mit einem per Argon2id abgeleiteten Schlüssel verschlüsselt (64 MiB, 3 Durchläufe, 4 Bahnen, 128-Bit-Salt).
 - **Automatische Sperre** nach 15 Minuten Inaktivität (einstellbar) und beim Sperren des Systems. Der Schlüssel wird dabei aus dem Speicher gelöscht.
-- **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab.
+- **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab. Einzige Ausnahme ist das Telefon (SIP über UDP).
 - **OpenPGP** (PGP/MIME) für Nachrichten; widerrufene oder abgelaufene Schlüssel werden nicht verwendet.
 - **Mail-Anzeige** standardmäßig als reiner Text; HTML nur auf Wunsch, bereinigt und abgeschottet (siehe oben).
 - **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar, außer du schaltest ihre Durchsuchbarkeit bewusst ein. Die Suche auf dem Server nennt vorher das Zielkonto.
 - **Mitteilungen** bei neuen Mails (sofort per IMAP IDLE) und Terminerinnerungen; gesperrt nur mit Konto- bzw. Kalendername.
-- **Relay (optional):** Alle Verbindungen können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
+- **Relay (optional):** Alle Verbindungen außer dem Telefon können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
 - **Sicherung** in einer separat verschlüsselten Datei mit eigenem Wiederherstellungsgeheimnis.
 - **Oberfläche** nach den Vorgaben in `AGENTS.md` Abschnitt 12.
 
@@ -99,6 +107,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 | Schlüsselableitung | Argon2id |
 | OpenPGP | Sequoia |
 | HTML-Bereinigung | ammonia |
+| Telefon | rsipstack (SIP), cpal (Ton) |
 
 ## Aufbau
 
@@ -107,6 +116,7 @@ crates/tresor/   Rust-Bibliothek: Schlüsselableitung, Datenbank, Sperrlogik
 crates/mailkern/ Mail-, Kalender- und Kontaktkern: IMAP/SMTP, DAV, OpenPGP, Suche, Regeln, Relay
 crates/testserver/  Nachgestellte Mail- und DAV-Server für Tests (eigene Test-CA je Lauf)
 crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
+crates/telefon/  SIP-Telefon: Anmeldung, Anrufe, RTP, Ton
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)
@@ -114,7 +124,7 @@ src/             Oberfläche (Svelte, TypeScript)
 
 ## Bauen und testen
 
-Voraussetzungen: Rust (stable), Node.js 22, unter Linux zusätzlich die [Tauri-Systempakete](https://v2.tauri.app/start/prerequisites/) und `libudev-dev` (FIDO2-Token über USB).
+Voraussetzungen: Rust (stable), Node.js 22, unter Linux zusätzlich die [Tauri-Systempakete](https://v2.tauri.app/start/prerequisites/) sowie `libudev-dev` (FIDO2-Token über USB) und `libasound2-dev` (Ton).
 
 ```sh
 npm ci
@@ -138,7 +148,7 @@ Die Builds sind unsigniert (Signatur erst ab Pilot). Download unter „Releases�
   - **AppImage (ohne root):** `chmod +x Secure-Mailclient-*.AppImage`, dann starten. Fehlt FUSE (Meldung „dlopen(): error loading libfuse.so.2“), so starten: `./Secure-Mailclient-*.AppImage --appimage-extract-and-run`
   - **tar.gz (ohne root, mit Startmenü-Eintrag):** entpacken, dann `./install.sh` im entpackten Ordner. Installiert nach `~/.local/bin`, `~/.local/share/applications` und `~/.local/share/icons`. Erneutes Ausführen aktualisiert. Entfernen: `./install.sh --uninstall` (Einstellungen und Tresor bleiben).
 
-  AppImage und tar.gz brauchen WebKitGTK 4.1 auf dem System (Debian/Ubuntu: `libwebkit2gtk-4.1-0`).
+  AppImage und tar.gz brauchen WebKitGTK 4.1 und ALSA auf dem System (Debian/Ubuntu: `libwebkit2gtk-4.1-0`, `libasound2t64`, vor Ubuntu 24.04 `libasound2`).
 
 ### Automatische Aktualisierung
 

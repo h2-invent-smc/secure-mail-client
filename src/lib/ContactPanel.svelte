@@ -5,6 +5,7 @@
   import * as api from "./api";
   import { fingerprint as fmtFp, initials } from "./format";
   import Icon from "./Icon.svelte";
+  import { phone } from "./telephony.svelte";
   import { collectionColor } from "./davcolors";
 
   let {
@@ -428,7 +429,14 @@
           <dl>
             {#each v.phones as p (p.value)}
               <dt>{kindLabel(p.kind)}</dt>
-              <dd><span class="val">{p.value}</span></dd>
+              <dd>
+                <span class="val">{p.value}</span>
+                {#if phone.view.configured}
+                  <button type="button" class="iconbtn" aria-label={`${p.value} anrufen`} title="Anrufen" disabled={!!phone.view.call} onclick={() => void phone.dial(p.value)} data-testid="kontakt-anrufen">
+                    <Icon name="phone" />
+                  </button>
+                {/if}
+              </dd>
             {/each}
           </dl>
         {/if}

@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::account::{NewAccount, Security, Server};
 use crate::error::{Error, Result};
+use crate::sip::SipAccount;
 
 /// Schema-Version.
 pub const VERSION: u32 = 1;
@@ -31,6 +32,9 @@ pub const ALIAS_VERSION: u32 = 3;
 /// Version 3 plus optionales Feld `meetling`; in älteren Versionen ein
 /// Fehler.
 pub const MEETLING_VERSION: u32 = 5;
+/// Schema-Version mit SIP-Zugang (`smc-config.v6`): wie Version 5 plus
+/// optionales Objekt `sip`. In älteren Versionen ist `sip` ein Fehler.
+pub const SIP_VERSION: u32 = 6;
 const MAX_ENTRIES: usize = 20;
 const MAX_PASSWORD: usize = 1024;
 const MANAGED_KEY: &str = "relay_managed";
@@ -86,6 +90,22 @@ struct RawDav {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawSip {
+    server: String,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    domain: Option<String>,
+    username: String,
+    #[serde(default)]
+    auth_username: Option<String>,
+    password: Secret,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawMeetling {
     url: String,
 }
@@ -99,6 +119,7 @@ struct Raw {
     #[serde(default, deserialize_with = "null_as_empty")]
     dav: Vec<RawDav>,
     #[serde(default)]
+    sip: Option<RawSip>,
     meetling: Option<RawMeetling>,
 }
 
@@ -130,10 +151,17 @@ pub struct ManagedDav {
     pub password: Zeroizing<String>,
 }
 
+/// Geprüfter SIP-Zugang aus der Konfiguration.
+pub struct ManagedSip {
+    pub account: SipAccount,
+    pub password: Zeroizing<String>,
+}
+
 /// Geprüfte Konfiguration.
 pub struct ClientConfig {
     pub accounts: Vec<ManagedAccount>,
     pub dav: Vec<ManagedDav>,
+    pub sip: Option<ManagedSip>,
     /// Vorgegebene Meetling-Installation (Version 5).
     pub meetling: Option<url::Url>,
 }
@@ -143,6 +171,7 @@ impl std::fmt::Debug for ClientConfig {
         f.debug_struct("ClientConfig")
             .field("accounts", &self.accounts.len())
             .field("dav", &self.dav.len())
+            .field("sip", &self.sip.is_some())
             .field("meetling", &self.meetling.is_some())
             .finish()
     }
@@ -183,7 +212,7 @@ fn check_aliases(
         return Ok(Vec::new());
     };
     let bad = || Error::InvalidInput("Relay-Konfiguration: ungültige Aliase");
-    if !matches!(version, ALIAS_VERSION | MEETLING_VERSION)
+    if !matches!(version, ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION)
         || raw.len() > crate::aliases::MAX_ALIASES
     {
         return Err(bad());
@@ -211,6 +240,14 @@ fn server(s: RawServer) -> Result<Server> {
     })
 }
 
+/// Versionen, deren Inhalt eine Config ist.
+fn is_config(version: u32) -> bool {
+    matches!(
+        version,
+        VERSION | ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION
+    )
+}
+
 const BAD_MEETLING: Error = Error::InvalidInput("Relay-Konfiguration: ungültige Meetling-Adresse");
 
 /// Liest und prüft die Antwort des Relays.
@@ -220,20 +257,20 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
     }
     let raw: Raw = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
-    if !matches!(raw.version, VERSION | ALIAS_VERSION | MEETLING_VERSION) {
+    if !is_config(raw.version) {
         return Err(Error::InvalidInput(
             "Relay-Konfiguration hat eine unbekannte Version",
         ));
     }
     let meetling = match raw.meetling {
         // Anders als bei der Eingabe von Hand muss das Schema dastehen.
-        Some(m) if raw.version == MEETLING_VERSION && m.url.starts_with("https://") => {
+        Some(m) if raw.version >= MEETLING_VERSION && m.url.starts_with("https://") => {
             Some(crate::meetling::parse_base(&m.url).map_err(|_| BAD_MEETLING)?)
         }
         Some(_) => return Err(BAD_MEETLING),
         None => None,
     };
-    if raw.accounts.is_empty() && raw.dav.is_empty() && meetling.is_none() {
+    if raw.accounts.is_empty() && raw.dav.is_empty() && meetling.is_none() && raw.sip.is_none() {
         return Err(Error::InvalidInput("Relay-Konfiguration ist leer"));
     }
     if raw.accounts.len() > MAX_ENTRIES || raw.dav.len() > MAX_ENTRIES {
@@ -276,10 +313,35 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
             password: d.password.0,
         });
     }
+    let sip = match raw.sip {
+        Some(_) if raw.version < SIP_VERSION => {
+            return Err(Error::InvalidInput(
+                "Relay-Konfiguration: sip gibt es erst ab Version 6",
+            ));
+        }
+        Some(s) => {
+            check_password(&s.password.0)?;
+            let account = SipAccount {
+                server: s.server,
+                port: s.port.unwrap_or(crate::sip::DEFAULT_PORT),
+                domain: s.domain,
+                username: s.username,
+                auth_username: s.auth_username,
+                display_name: s.display_name,
+            }
+            .validate()?;
+            Some(ManagedSip {
+                account,
+                password: s.password.0,
+            })
+        }
+        None => None,
+    };
     Ok(ClientConfig {
         accounts,
         dav,
         meetling,
+        sip,
     })
 }
 
@@ -319,7 +381,7 @@ struct RawVersion {
 /// Antwort von `GET /v1/config`: Config oder Wipe-Anweisung.
 #[derive(Debug)]
 pub enum Fetched {
-    Config(ClientConfig),
+    Config(Box<ClientConfig>),
     /// Klartext-Anweisung (`smc-config.v2`, nur [`parse_any`]); aktuelle
     /// Clients führen sie nicht mehr aus (#184).
     Wipe(WipeScope),
@@ -384,7 +446,7 @@ pub fn parse_any(data: &[u8]) -> Result<Fetched> {
     let v: RawVersion = serde_json::from_slice(data)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match v.version {
-        VERSION | ALIAS_VERSION | MEETLING_VERSION => parse(data).map(Fetched::Config),
+        v if is_config(v) => parse(data).map(|c| Fetched::Config(Box::new(c))),
         WIPE_VERSION => {
             let w: RawWipe = serde_json::from_slice(data).map_err(|_| {
                 Error::InvalidInput("Wipe-Anweisung des Relays ist ungültig (smc-config.v2)")
@@ -510,7 +572,7 @@ pub fn parse_fetched_at(data: &[u8], token: &str, now: i64) -> Result<Fetched> {
     let inner: RawVersion = serde_json::from_slice(&plain)
         .map_err(|_| Error::InvalidInput("Relay-Konfiguration ist ungültig (smc-config.v1)"))?;
     match inner.version {
-        VERSION | ALIAS_VERSION | MEETLING_VERSION => parse(&plain).map(Fetched::Config),
+        v if is_config(v) => parse(&plain).map(|c| Fetched::Config(Box::new(c))),
         WIPE_VERSION => parse_sealed_wipe(&plain, now).map(Fetched::SealedWipe),
         _ => Err(Error::InvalidInput(
             "Verschlüsselte Relay-Konfiguration enthält keine Config",
@@ -535,13 +597,15 @@ pub fn is_sealed(data: &[u8]) -> bool {
 pub struct WipeTargets {
     pub accounts: Vec<String>,
     pub dav: Vec<String>,
+    /// SIP-Zugang des Telefons.
+    pub sip: bool,
     /// Bei `managed`: vorgegebene Meetling-Adresse samt Anmeldung.
     pub meetling: bool,
 }
 
 impl WipeTargets {
     pub fn is_empty(&self) -> bool {
-        self.accounts.is_empty() && self.dav.is_empty() && !self.meetling
+        self.accounts.is_empty() && self.dav.is_empty() && !self.meetling && !self.sip
     }
 }
 
@@ -557,10 +621,12 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
         .into_iter()
         .map(|a| a.id)
         .collect();
+    let sip = crate::sip::account(conn)?.is_some();
     Ok(match scope {
         WipeScope::All => WipeTargets {
             accounts: all_acc,
             dav: all_dav,
+            sip,
             // `all` entfernt die Anmeldung immer (siehe Ausführung).
             meetling: false,
         },
@@ -579,6 +645,7 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
                     .filter(|id| all_dav.contains(id))
                     .cloned()
                     .collect(),
+                sip: sip && m.sip,
                 meetling: m.meetling.is_some(),
             }
         }
@@ -597,10 +664,11 @@ pub fn prune_managed(conn: &Connection) -> Result<usize> {
         .into_iter()
         .map(|a| a.id)
         .collect();
-    let before = m.accounts.len() + m.dav.len();
+    let before = m.count();
     m.accounts.retain(|_, v| acc.contains(v));
     m.dav.retain(|_, v| dav.contains(v));
-    let removed = before - m.accounts.len() - m.dav.len();
+    m.sip &= crate::sip::account(conn)?.is_some();
+    let removed = before - m.count();
     if removed > 0 {
         save_managed(conn, &m)?;
     }
@@ -727,12 +795,19 @@ pub struct Managed {
     pub accounts: BTreeMap<String, String>,
     #[serde(default)]
     pub dav: BTreeMap<String, String>,
+    /// Der SIP-Zugang stammt vom Relay (höchstens einer).
+    #[serde(default)]
+    pub sip: bool,
     /// Vorgegebene Meetling-Installation: eine andere ist nicht erlaubt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meetling: Option<String>,
 }
 
 impl Managed {
+    /// Anzahl der verwalteten Einträge.
+    pub fn count(&self) -> usize {
+        self.accounts.len() + self.dav.len() + usize::from(self.sip)
+    }
     pub fn has_account(&self, id: &str) -> bool {
         self.accounts.values().any(|v| v == id)
     }
@@ -822,6 +897,15 @@ pub fn ensure_not_managed_dav(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn ensure_not_managed_sip(conn: &Connection) -> Result<()> {
+    if managed(conn)?.sip {
+        return Err(Error::InvalidInput(
+            "Vom Relay eingerichtet: Der SIP-Zugang kann nicht geändert oder gelöscht werden",
+        ));
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------- Vorschau
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -847,12 +931,21 @@ pub struct PreviewDav {
     pub exists: bool,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSip {
+    pub server: String,
+    pub username: String,
+    pub exists: bool,
+}
+
 /// Was angewendet würde, ohne Passwörter.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub accounts: Vec<PreviewAccount>,
     pub dav: Vec<PreviewDav>,
+    pub sip: Option<PreviewSip>,
     /// Vorgegebene Meetling-Adresse.
     pub meetling: Option<String>,
     /// Bisher vom Relay eingerichtet, aber nicht mehr enthalten (werden
@@ -871,6 +964,7 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
             .keys()
             .filter(|k| !cfg.dav.iter().any(|d| &d.id == *k))
             .count()
+        + usize::from(m.sip && cfg.sip.is_none())
         + usize::from(m.meetling.is_some() && cfg.meetling.is_none());
     Preview {
         accounts: cfg
@@ -896,6 +990,11 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
                 exists: m.dav.contains_key(&d.id),
             })
             .collect(),
+        sip: cfg.sip.as_ref().map(|s| PreviewSip {
+            server: format!("{}:{}", s.account.server, s.account.port),
+            username: s.account.username.clone(),
+            exists: m.sip,
+        }),
         meetling: cfg.meetling.as_ref().map(url::Url::to_string),
         released,
     }
@@ -950,6 +1049,52 @@ mod tests {
         assert!(parse(br#"{"version":1}"#).is_err());
         assert!(parse(br#"{"version":5}"#).is_err());
         assert!(parse(b"kein json").is_err());
+    }
+
+    #[test]
+    fn sip_ab_version_6() {
+        let sip = r#"{"version":6,"sip":{"server":"sip.example.org","username":"200","password":"pw-3"}}"#;
+        let c = parse(sip.as_bytes()).unwrap();
+        let s = c.sip.as_ref().unwrap();
+        assert_eq!((s.account.port, s.password.as_str()), (5060, "pw-3"));
+        let mut m = Managed::default();
+        let p = preview(&c, &m);
+        assert_eq!(p.sip.as_ref().unwrap().server, "sip.example.org:5060");
+        assert!(!serde_json::to_string(&p).unwrap().contains("pw-3"));
+        assert!(!format!("{c:?}").contains("pw-3"));
+        // Nicht mehr geliefert: wird freigegeben.
+        m.sip = true;
+        assert_eq!(
+            preview(&parse(json("").as_bytes()).unwrap(), &m).released,
+            1
+        );
+        for (alt, neu) in [
+            ("\"version\":6", "\"version\":3"),
+            ("\"version\":6", "\"version\":7"),
+            ("\"200\"", "\"200@evil.test\""),
+            ("\"pw-3\"", "\"\""),
+            ("\"username\"", "\"port\":0,\"username\""),
+            ("\"username\"", "\"proxy\":\"x\",\"username\""),
+            ("sip.example.org", "sip example"),
+        ] {
+            assert!(
+                parse(sip.replacen(alt, neu, 1).as_bytes()).is_err(),
+                "{neu}"
+            );
+        }
+        // Version 6 mit Konten samt Aliasen bleibt möglich.
+        let v6 = json("").replacen("\"version\":1", "\"version\":6", 1);
+        assert!(parse(v6.as_bytes()).unwrap().sip.is_none());
+        // Version 6 schließt die Meetling-Vorgabe aus Version 5 ein.
+        let both = sip.replacen(
+            "\"sip\"",
+            r#""meetling":{"url":"https://meet.example.org/"},"sip""#,
+            1,
+        );
+        let c = parse(both.as_bytes()).unwrap();
+        assert!(c.sip.is_some() && c.meetling.is_some());
+        // Ältere Zuordnungen ohne `sip` bleiben lesbar.
+        assert!(!serde_json::from_str::<Managed>("{}").unwrap().sip);
     }
 
     #[test]

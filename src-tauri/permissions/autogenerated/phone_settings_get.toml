@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-settings-get"
+description = "Enables the phone_settings_get command without any pre-configured scope."
+commands.allow = ["phone_settings_get"]
+
+[[permission]]
+identifier = "deny-phone-settings-get"
+description = "Denies the phone_settings_get command without any pre-configured scope."
+commands.deny = ["phone_settings_get"]

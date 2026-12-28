@@ -16,7 +16,8 @@ schützt, was nicht und warum.
   Verbindungs-Mutex des Tresors (`Vault::while_session`). Eine Sperre kann nicht zwischen Prüfung
   und Anzeige fallen.
 - Der Zugangsdaten-Zwischenspeicher ist an Entsperr-Epochen gebunden. Gesperrt liest er nicht aus
-  dem Schlüsselbund. Einzige Ausnahme ist die gesperrte Mail-Benachrichtigung (AGENTS.md §8).
+  dem Schlüsselbund. Ausnahmen sind die gesperrte Mail-Benachrichtigung (AGENTS.md §8) und das
+  Telefon (siehe unten).
 
 ## Datenschlüssel und Kopfdatei (#176)
 
@@ -100,6 +101,17 @@ Zwischenstände). Sicheres Überschreiben ist nicht garantiert. Auf SSDs (Wear-L
 Dateisystemen, die beim Schreiben kopieren (APFS, Btrfs, ZFS), können verschlüsselte Reste bleiben.
 Diese lassen sich mit dem bisherigen Master-Passwort unter Umständen noch öffnen. Empfehlung:
 Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschützter Gerätezugang.
+
+## Telefon
+
+- SIP und Ton laufen unverschlüsselt über UDP direkt zum Anbieter, auch bei eingeschaltetem Relay
+  (Entscheidung des Inhabers). Das ist die einzige Verbindung neben dem Relay und ohne TLS.
+- Gesperrt klingeln Anrufe und lassen sich annehmen. Zu sehen ist die Nummer, nie ein Name. Dafür
+  liest der Kern gesperrt das SIP-Passwort aus dem Schlüsselbund; Server und Benutzername liegen
+  außerhalb des Tresors in `telefon.json`. Abschaltbar.
+- Eine Meldung, die entsperrt mit Namen erschien, kann nach dem Sperren noch in der
+  Mitteilungszentrale des Systems stehen.
+- Einzelheiten: [telefon.md](telefon.md).
 
 ## Relay (#184, Relay #28/#29)
 

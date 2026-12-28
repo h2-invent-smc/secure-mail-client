@@ -224,6 +224,18 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         .await;
         if ok { dav += 1 } else { failed += 1 }
     }
+    if targets.sip {
+        let ok = delete_with_retry(state, crate::phone::delete_account, |s| {
+            vault_db(s).is_some_and(|d| {
+                d.run(|c| mailkern::sip::account(c))
+                    .is_ok_and(|a| a.is_none())
+            })
+        })
+        .await;
+        if !ok {
+            failed += 1
+        }
+    }
     // Vorgegebene Meetling-Installation: Anmeldung entfernen; erst danach
     // die Vorgabe selbst (sie bleibt bei einem Fehler bestehen).
     let mut meetling_ok = true;
@@ -263,8 +275,10 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         .is_ok_and(|r| r.is_ok());
         complete = complete && token_removed && vault_deleted;
         crate::notify::forget(app);
+        crate::phone::forget(app).await;
     } else {
         crate::notify::refresh(app);
+        crate::phone::refresh(app).await;
     }
     let logged = log(
         app,
