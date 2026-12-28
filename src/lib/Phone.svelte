@@ -10,6 +10,7 @@
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import PhoneStatus from "./PhoneStatus.svelte";
   import RelayStatus from "./RelayStatus.svelte";
+  import SaveContact from "./SaveContact.svelte";
   import Splitter from "./Splitter.svelte";
 
   let {
@@ -26,6 +27,8 @@
   let entry = $state("");
   let error = $state("");
   let askClear = $state(false);
+  /** Nummer aus der Anrufliste, die gerade gespeichert wird. */
+  let saving = $state<{ name: string; number: string } | null>(null);
   let field = $state<HTMLInputElement | null>(null);
   /** Zugang eingetragen? Ohne Schlüsselbund fehlt nach einem Neustart nur
    *  das Passwort. */
@@ -189,6 +192,11 @@
               <span class="sub">{describe(h)}{#if h.name && h.number}&nbsp;· {h.number}{:else if h.remoteName}&nbsp;· laut Netz „{h.remoteName}“{/if}</span>
             </div>
             <span class="sub">{listDate(h.at)}</span>
+            {#if h.number && !h.name}
+              <button type="button" class="iconbtn" title="Kontakt speichern" aria-label={`${h.number} als Kontakt speichern`} onclick={() => (saving = { name: h.remoteName ?? "", number: h.number })} data-testid="nummer-speichern">
+                <Icon name="userPlus" />
+              </button>
+            {/if}
             {#if h.number}{@render callButton(h.number, who)}{/if}
           </li>
         {/each}
@@ -234,6 +242,10 @@
     {#if view.configured}<div class="foot center"><PhoneStatus footer /></div>{/if}
   </section>
 </div>
+
+{#if saving}
+  <SaveContact name={saving.name} number={saving.number} onsaved={() => void load()} onclose={() => (saving = null)} />
+{/if}
 
 <style>
   .phone {

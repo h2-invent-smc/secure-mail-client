@@ -147,6 +147,27 @@ describe("Reiter Telefon", () => {
     expect(api.phoneDial).toHaveBeenLastCalledWith("030 777");
   });
 
+  it("unbekannte Nummern, gewählte wie eingegangene, lassen sich speichern", async () => {
+    const anruf = { name: null, remoteName: null, at: 1798300000, seconds: 0 };
+    vi.mocked(api.phoneHistory).mockResolvedValue([
+      { ...anruf, incoming: true, number: "030111111", remoteName: "Netzname", outcome: "missed" },
+      { ...anruf, incoming: false, number: "030222222", outcome: "busy" },
+      { ...anruf, incoming: true, number: "030123456", name: "Erika Beispiel", outcome: "missed" },
+      { ...anruf, incoming: true, number: "", outcome: "missed" },
+    ]);
+    vi.spyOn(api, "davListCollections").mockResolvedValue([]);
+    vi.spyOn(api, "davContacts").mockResolvedValue([]);
+    go();
+    await screen.findAllByTestId("telefon-anruf");
+    expect(screen.getAllByTestId("nummer-speichern").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "030111111 als Kontakt speichern",
+      "030222222 als Kontakt speichern",
+    ]);
+    await fireEvent.click(screen.getAllByTestId("nummer-speichern")[1]!);
+    expect(await screen.findByTestId("kontakt-speichern")).toBeTruthy();
+    expect(api.phoneDial).not.toHaveBeenCalled();
+  });
+
   it("wählt eine Nummer oder den eindeutigen Kontakt", async () => {
     go();
     await screen.findAllByTestId("telefon-anruf");

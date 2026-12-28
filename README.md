@@ -61,12 +61,15 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ![Reiter Telefon mit Anrufliste, eingehendem Anruf und Wähltasten, in der Fußzeile grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
 
+![Nummer aus der Anrufliste als Kontakt speichern: neuer Kontakt oder zu vorhandenem hinzufügen, mit Art der Nummer und Adressbuch](docs/bilder/nummer-speichern.png)
+
 ![E-Mail mit zwei Telefonnummern in der Signatur, darüber je ein Knopf zum Anrufen](docs/bilder/nummer-in-mail.png)
 
 ![Einstellungen, Reiter Telefon: SIP-Zugang mit grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
 - **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
+- **Nummern speichern:** Unbekannte Nummern aus der Anrufliste, gewählte wie eingegangene, lassen sich als neuer Kontakt oder bei einem vorhandenen Kontakt speichern.
 - **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
 - **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
 - **Status auf einen Blick:** Am Reiter Telefon, in dessen Fußzeile, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, rot getrennt mit Grund.
