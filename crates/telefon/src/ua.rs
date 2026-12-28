@@ -504,7 +504,7 @@ impl Link {
         local_ip: IpAddr,
         lost: CancellationToken,
     ) -> Result<Link, String> {
-        let unreachable = || "Der SIP-Server ist nicht erreichbar.".to_owned();
+        let unreachable = || UNREACHABLE.to_owned();
         let failed = |_| "Die Verbindung zum SIP-Server lässt sich nicht öffnen.".to_owned();
         let tcp = async || {
             let s = tokio::time::timeout(CONNECT_LIMIT, TcpStream::connect(server))
@@ -577,6 +577,7 @@ impl Link {
     }
 }
 
+const UNREACHABLE: &str = "Der SIP-Server ist nicht erreichbar.";
 const TLS_FAILED: &str = "Der SIP-Server baut keine verschlüsselte Verbindung (TLS) auf. Bitte Port und Verbindungsart prüfen.";
 
 fn tls_error(e: &std::io::Error) -> &'static str {
@@ -616,7 +617,7 @@ impl<'a> Session<'a> {
         let cancel = CancellationToken::new();
         // IPv4 zuerst: Viele Anbieter vermitteln Ton nur darüber.
         let mut open = None;
-        let mut reason = "Der SIP-Server ist nicht erreichbar.".to_owned();
+        let mut reason = UNREACHABLE.to_owned();
         let order = addrs.iter().filter(|a| a.is_ipv4());
         let order = order.chain(addrs.iter().filter(|a| !a.is_ipv4()));
         for a in order.take(4) {
@@ -626,7 +627,10 @@ impl<'a> Session<'a> {
                     open = Some((*a, ip, l));
                     break;
                 }
-                Err(e) => reason = e,
+                // Ein falsches Zertifikat sagt mehr als eine weitere Adresse,
+                // die nicht antwortet.
+                Err(e) if e != UNREACHABLE => reason = e,
+                Err(_) => {}
             }
         }
         let (server, local_ip, link) = open.ok_or(reason)?;

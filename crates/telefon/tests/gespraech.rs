@@ -336,10 +336,12 @@ impl Audio for FakeAudio {
 }
 
 #[derive(Default)]
-struct Log(Mutex<Vec<CallRecord>>);
+struct Log(Mutex<Vec<CallRecord>>, Mutex<Vec<Registration>>);
 
 impl Observer for Log {
-    fn changed(&self, _: &Snapshot) {}
+    fn changed(&self, s: &Snapshot) {
+        self.1.lock().unwrap().push(s.registration.clone());
+    }
     fn ended(&self, r: &CallRecord) {
         self.0.lock().unwrap().push(r.clone());
     }
@@ -1117,9 +1119,23 @@ async fn kein_ausweichen_ohne_tls() {
 async fn abriss_der_verbindung() {
     let (mut r, front) = tls_rig(false).await;
     // Ohne Gespräch: als Fehler sichtbar, dann von selbst wieder da.
+    // Der Zustand kann kürzer bestehen als eine Abfrage dauert: aus den
+    // Meldungen lesen statt abfragen.
+    let log = Arc::clone(&r.log);
+    let failed = async || {
+        let seen = async {
+            loop {
+                let v = std::mem::take(&mut *log.1.lock().unwrap());
+                if v.iter().any(|r| matches!(r, Registration::Failed { .. })) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, seen).await.expect("kein Abriss");
+    };
     front.cut();
-    let failed = |s: &Snapshot| matches!(s.registration, Registration::Failed { .. });
-    r.server.during(wait(&r.phone, failed)).await;
+    r.server.during(failed()).await;
     let online = |s: &Snapshot| s.registration == Registration::Online;
     let p = Arc::clone(&r.phone);
     r.server.during(wait(&p, online)).await;
@@ -1128,7 +1144,7 @@ async fn abriss_der_verbindung() {
     let m = media().await;
     let (_, port) = r.talk("in", &m).await;
     front.cut();
-    r.server.during(wait(&p, failed)).await;
+    r.server.during(failed()).await;
     r.server.during(wait(&p, online)).await;
     let c = r.phase(Phase::Active).await;
     audio_flows(&r, &m, port).await;
