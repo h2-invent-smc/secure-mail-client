@@ -6,7 +6,7 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 
 1. Einstellungen → Telefon: Server, Benutzername oder Rufnummer und Passwort eintragen. Weicht der Benutzername der Anmeldung oder die SIP-Domain ab, stehen die Felder unter „Weitere Angaben“.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
-3. In der Fußzeile des Telefons und in Einstellungen → Telefon steht der Zustand:
+3. In der Fußzeile des Telefons, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
    - grüner Punkt „SIP verbunden“: Der Anbieter hat die Anmeldung bestätigt.
    - grauer Punkt „SIP wird verbunden …“: Die Anmeldung läuft.
    - roter Punkt „SIP getrennt“: mit Grund. Nach einer Störung versucht es die App weiter; „Erneut versuchen“ startet sofort.
@@ -24,9 +24,10 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 ## Gesperrt
 
 - Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
+- Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. „Erneut versuchen“ gibt es nur entsperrt.
 - Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
 - Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
-- Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab.
+- Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab, und der Punkt ist gesperrt rot. Nach einem Neustart der App steht dort bis zum Entsperren nichts.
 
 ## Verbindung und Schutz
 

@@ -687,6 +687,8 @@ export interface PhoneCall {
 export interface PhoneView {
   /** Das Telefon läuft (Zugang und Passwort vorhanden). */
   configured: boolean;
+  /** Ein Zugang ist eingerichtet (auch gesperrt bekannt, ohne Angaben dazu). */
+  account: boolean;
   registration: PhoneRegistration;
   call: PhoneCall | null;
 }

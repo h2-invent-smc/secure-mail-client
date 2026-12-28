@@ -7,6 +7,7 @@
   import Contacts from "./lib/Contacts.svelte";
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
+  import PhoneStatus from "./lib/PhoneStatus.svelte";
   import { phone } from "./lib/telephony.svelte";
   import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
@@ -360,6 +361,9 @@
 
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if info}<p class="info" role="status">{info}</p>{/if}
+      {#if view === "locked" && phone.view.account}
+        <div class="sip"><PhoneStatus locked /></div>
+      {/if}
     </main>
   </div>
 {/if}
@@ -415,6 +419,13 @@
   }
   .link:hover {
     text-decoration: underline;
+  }
+  .sip {
+    display: grid;
+    justify-items: center;
+    margin-top: var(--sp-2);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
   }
   .token {
     margin-top: var(--sp-3);

@@ -1,14 +1,15 @@
 <script lang="ts">
   // Zustand der SIP-Anmeldung wie „Relay verbunden“: in der
-  // Fußzeile des Telefons (einzeilig) und in den Einstellungen, bei einer
-  // Störung mit Grund.
+  // Fußzeile des Telefons (einzeilig), in den Einstellungen und auf dem
+  // Sperrbildschirm, bei einer Störung mit Grund. Gesperrt nur Anzeige: Ein
+  // neuer Versuch von Fremden könnte den Zugang beim Anbieter sperren.
   import * as api from "./api";
   import StatusDot from "./StatusDot.svelte";
   import { phone, registrationStatus } from "./telephony.svelte";
 
-  let { footer = false }: { footer?: boolean } = $props();
+  let { footer = false, locked = false }: { footer?: boolean; locked?: boolean } = $props();
 
-  const status = $derived(registrationStatus(phone.view));
+  const status = $derived(registrationStatus(phone.view, locked));
   let error = $state("");
 
   async function retry() {
@@ -21,12 +22,12 @@
   }
 </script>
 
-<div class="sip" class:footer>
-  <div class="sip" class:footer role="status" data-testid="sip-status">
+<div class="sip" class:footer class:locked>
+  <div class="sip" class:footer class:locked role="status" data-testid="sip-status">
     <span class="line"><StatusDot tone={status.tone} text={status.text} /></span>
     {#if status.reason}<span class="reason" title={status.reason}>{status.reason}</span>{/if}
   </div>
-  {#if phone.view.registration.state === "failed"}
+  {#if !locked && phone.view.registration.state === "failed"}
     <button type="button" class="small secondary" onclick={retry} data-testid="sip-erneut">Erneut versuchen</button>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -56,6 +57,10 @@
   }
   .footer button {
     flex: none;
+  }
+  .locked {
+    justify-items: center;
+    text-align: center;
   }
   .line {
     display: inline-flex;

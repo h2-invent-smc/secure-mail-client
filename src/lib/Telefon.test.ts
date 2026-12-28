@@ -53,12 +53,13 @@ vi.mock("./api", async (orig) => {
 import * as api from "./api";
 import App from "../App.svelte";
 import CallOverlay from "./CallOverlay.svelte";
+import ModeSwitch from "./ModeSwitch.svelte";
 import Phone from "./Phone.svelte";
 import { duration, phone } from "./telephony.svelte";
 import PhoneSettings from "./PhoneSettings.svelte";
 import PhoneStatus from "./PhoneStatus.svelte";
 
-const BEREIT: api.PhoneView = { configured: true, registration: { state: "online" }, call: null };
+const BEREIT: api.PhoneView = { configured: true, account: true, registration: { state: "online" }, call: null };
 const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false };
 const EINST: api.PhoneSettings = { account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
 
@@ -167,7 +168,7 @@ describe("Reiter Telefon", () => {
     expect(screen.getByTestId("sip-status").textContent).toContain("Anmeldung abgelehnt.");
     r.unmount();
 
-    phone.view = { configured: false, registration: { state: "off" }, call: null };
+    phone.view = { configured: false, account: false, registration: { state: "off" }, call: null };
     vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
     const onsettings = vi.fn();
     render(Phone, { onmode: () => {}, onsettings });
@@ -218,6 +219,36 @@ describe("SIP-Status", () => {
     r.unmount();
     render(PhoneSettings);
     expect((await screen.findByTestId("sip-status")).textContent).toContain("SIP verbunden");
+  });
+
+  it("gesperrt: Zustand beim Master-Passwort, ohne Knopf", async () => {
+    render(App);
+    await screen.findByText("Gesperrt");
+    expect((await screen.findByTestId("sip-status")).textContent!.trim()).toBe("SIP verbunden");
+    await waitFor(() => expect(onState).toBeTruthy());
+    onState!({ ...BEREIT, registration: { state: "failed", rejected: false, reason: "Der SIP-Server antwortet nicht." } });
+    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("Der SIP-Server antwortet nicht."));
+    expect(screen.queryByTestId("sip-erneut")).toBeNull();
+    // Beim Sperren abgemeldet: nie grün, auch ohne neue Meldung zur Anmeldung.
+    onState!({ ...BEREIT, configured: false });
+    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("Im gesperrten Zustand"));
+    expect(dot().classList.contains("bad")).toBe(true);
+    onState!({ ...BEREIT, configured: false, account: false });
+    await waitFor(() => expect(screen.queryByTestId("sip-status")).toBeNull());
+  });
+
+  it("Navigation: Punkt am Reiter Telefon in jedem Bereich, nur mit Zugang", async () => {
+    render(ModeSwitch, { mode: "mail", onmode: () => {} });
+    const tab = screen.getByRole("tab", { name: "Telefon" });
+    const point = () => screen.getByTestId("sip-punkt").querySelector(".dot")!;
+    expect(point().classList.contains("ok")).toBe(true);
+    expect(tab.title).toContain("SIP verbunden");
+    phone.view = { ...BEREIT, registration: { state: "failed", rejected: false, reason: "x" } };
+    await waitFor(() => expect(point().classList.contains("bad")).toBe(true));
+    expect(tab.title).toContain("SIP getrennt");
+    phone.view = { ...BEREIT, configured: false, account: false };
+    await waitFor(() => expect(screen.queryByTestId("sip-punkt")).toBeNull());
+    expect(tab.title).not.toContain("SIP");
   });
 
   it("ohne eingerichteten Zugang kein Status in den Einstellungen", async () => {
