@@ -32,6 +32,7 @@
   import Icon from "./Icon.svelte";
   import Loading from "./Loading.svelte";
   import MoveConfirm from "./MoveConfirm.svelte";
+  import { phone } from "./telephony.svelte";
   import { showToast } from "./toast.svelte";
   import { conversation, loadConversation } from "./conversation.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
@@ -1564,6 +1565,7 @@
             onAutocryptImport={at && openId !== null
               ? async () => void (await api.autocryptImport(at!.accountId, openId!))
               : undefined}
+            onCall={phone.view.account ? (number) => void phone.dial(number) : undefined}
             onWriteTo={(address) => {
               const acc = at?.accountId ?? accounts[0]?.id;
               if (acc) void signed(acc, { ...emptyDraft(), to: address }).then((draft) => showPane({ kind: "compose", accountId: acc, draft }));

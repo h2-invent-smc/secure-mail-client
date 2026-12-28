@@ -3,6 +3,7 @@
   // gesperrten Zustand. Vom Relay vorgegeben: Zugang nur lesbar.
   import { onMount } from "svelte";
   import * as api from "./api";
+  import DefaultMailSettings from "./DefaultMailSettings.svelte";
   import PhoneStatus from "./PhoneStatus.svelte";
 
   let settings = $state<api.PhoneSettings | null>(null);
@@ -204,6 +205,7 @@
       </p>
     </section>
   {/if}
+  <section class="card" aria-labelledby="standard-tel-titel"><DefaultMailSettings kind="tel" /></section>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if info}<p class="hint" role="status">{info}</p>{/if}
 </div>

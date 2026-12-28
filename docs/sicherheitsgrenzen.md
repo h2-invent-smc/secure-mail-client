@@ -111,6 +111,9 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   außerhalb des Tresors in `telefon.json`. Abschaltbar.
 - Eine Meldung, die entsperrt mit Namen erschien, kann nach dem Sperren noch in der
   Mitteilungszentrale des Systems stehen.
+- Rufnummern aus E-Mails und `tel:`-Links sind fremde Eingaben: Der Kern prüft sie, verwirft
+  Steuercodes (`*`, `#`), und die App zeigt immer die Nummer, die gewählt wird. Links aus anderen
+  Programmen füllen nur das Wählfeld. Kostenpflichtige Nummern erkennt die App nicht.
 - Einzelheiten: [telefon.md](telefon.md).
 
 ## Relay (#184, Relay #28/#29)

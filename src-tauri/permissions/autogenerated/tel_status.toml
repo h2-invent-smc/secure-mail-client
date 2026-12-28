@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tel-status"
+description = "Enables the tel_status command without any pre-configured scope."
+commands.allow = ["tel_status"]
+
+[[permission]]
+identifier = "deny-tel-status"
+description = "Denies the tel_status command without any pre-configured scope."
+commands.deny = ["tel_status"]

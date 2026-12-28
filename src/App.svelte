@@ -27,8 +27,12 @@
   let mode = $state<Mode>("mail");
   let composeTo = $state<{ address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null>(null);
 
+  // Nummer aus einem tel-Link für das Wählfeld (jedes neue Objekt gilt einmal).
+  let dialTo = $state<{ number: string } | null>(null);
+
   function setMode(m: Mode) {
     composeTo = null;
+    dialTo = null;
     mode = m;
   }
 
@@ -154,13 +158,27 @@
     composeTo = { address: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, body: d.body };
     if (d.ignored.length > 0) showToast(`Aus dem mailto-Link nicht übernommen: ${d.ignored.join(", ")}`, 8000);
   }
+  // tel-Link aus einem anderen Programm: nur ins Wählfeld übernehmen. Gewählt
+  // wird erst auf Klick, denn jede Webseite kann solche Links öffnen.
+  async function takeTel() {
+    if (view !== "unlocked") return;
+    const number = await api.telTake().catch(() => null);
+    if (!number) return;
+    settingsOpen = false;
+    setMode("phone");
+    dialTo = { number };
+  }
   $effect(() => {
-    if (view === "unlocked") void takeMailto();
+    if (view === "unlocked") {
+      void takeMailto();
+      void takeTel();
+    }
   });
 
   onMount(() => {
     const stopPhone = phone.follow();
     const stopMailto = api.onMailto(() => void takeMailto()).catch(() => null);
+    const stopTel = api.onTel(() => void takeTel()).catch(() => null);
     // Erscheinungsbild: gespeicherte Wahl laden, „System“ folgt live.
     const stopTheme = followTheme(() => prefs.theme);
     void prefs.load();
@@ -174,6 +192,7 @@
       settingsOpen = false;
       mode = "mail";
       composeTo = null;
+      dialTo = null;
       error = "";
       info = api.lockReasonText[reason];
     });
@@ -224,6 +243,7 @@
       void stopRejected.then((f) => f?.());
       void stopWipe.then((f) => f?.());
       void stopMailto.then((f) => f?.());
+      void stopTel.then((f) => f?.());
       stopTheme();
       stopPhone();
       void unlisten.then((f) => f());
@@ -242,6 +262,7 @@
         <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
       {:else if mode === "phone"}
         <Phone
+          {dialTo}
           onsettings={(tab) => {
             settingsTab = tab;
             settingsOpen = true;

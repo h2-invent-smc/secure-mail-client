@@ -16,7 +16,8 @@
     onmode,
     onsettings = () => {},
     onlock = () => {},
-  }: { onmode: (m: Mode) => void; onsettings?: (tab?: "telefon") => void; onlock?: () => void } = $props();
+    dialTo = null,
+  }: { onmode: (m: Mode) => void; onsettings?: (tab?: "telefon") => void; onlock?: () => void; /** Nummer aus einem tel-Link: füllt nur das Feld. */ dialTo?: { number: string } | null } = $props();
 
   let show = $state<"calls" | "contacts">("calls");
   let history = $state<api.PhoneHistoryRow[]>([]);
@@ -29,6 +30,12 @@
   /** Zugang eingetragen? Ohne Schlüsselbund fehlt nach einem Neustart nur
    *  das Passwort. */
   let hasAccount = $state<boolean | null>(null);
+
+  $effect(() => {
+    if (!dialTo) return;
+    entry = dialTo.number;
+    field?.focus();
+  });
 
   const view = $derived(phone.view);
   const online = $derived(view.registration.state === "online");

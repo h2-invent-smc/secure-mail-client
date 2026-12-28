@@ -169,6 +169,27 @@ fn manipulierter_geheimtext_gibt_nichts_frei() {
     assert!(!o.view.text.contains(KANARIE));
 }
 
+/// Rufnummern kommen nur aus dem entschlüsselten Inhalt; nach einem Fehler
+/// gibt es keine, auch nicht aus dem Klartext daneben.
+#[test]
+fn rufnummern_nur_aus_gezeigtem_inhalt() {
+    let l = leute();
+    let ct = message::encrypt(
+        &innen(None, "Tel. 030 123456"),
+        &[oeffentlich(&l.alice)],
+        None,
+    )
+    .unwrap();
+    let raw = verschluesselt("Tel. 030 777777 <bob@example.org>", &ct);
+    let o = pgpmime::open(&raw, std::slice::from_ref(&l.alice), &bekannte(&l)).unwrap();
+    let phones = o.phones();
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0].number, "030123456");
+    let o = pgpmime::open(&raw, std::slice::from_ref(&l.bob), &bekannte(&l)).unwrap();
+    assert!(o.crypto.decrypt_error.is_some());
+    assert!(o.phones().is_empty());
+}
+
 #[test]
 fn abgeschnittener_geheimtext_gibt_nichts_frei() {
     let l = leute();

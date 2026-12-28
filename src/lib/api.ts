@@ -315,6 +315,8 @@ export interface HtmlLink {
   text: string;
   /** mailto: Adresse für das Schreibfenster. */
   mail: string | null;
+  /** tel: geprüfte Rufnummer. */
+  phone?: string | null;
 }
 
 export interface HtmlView {
@@ -361,6 +363,16 @@ export interface ReadResult {
   view: MessageView | null;
   crypto?: Crypto | null;
   autocrypt?: AutocryptOffer | null;
+  /** Rufnummern der gezeigten Nachricht. */
+  phones?: PhoneLink[];
+}
+/** Rufnummer aus einer Nachricht; gewählt wird immer `number`. */
+export interface PhoneLink {
+  number: string;
+  /** Dieselbe Nummer zur Anzeige, ggf. mit Trennzeichen. */
+  shown: string;
+  /** Linktext, wenn er keine Nummer ist. */
+  text: string | null;
 }
 
 export interface SyncReport {
@@ -779,6 +791,11 @@ export interface DefaultMailInfo {
 }
 export const mailtoStatus = () => invoke<DefaultMailInfo>("mailto_status");
 export const mailtoRegisterDefault = () => invoke<void>("mailto_register_default");
+/** Wartende Rufnummer aus einem tel-Link abholen (nur entsperrt, sonst null). */
+export const telTake = () => invoke<string | null>("tel_take");
+export const onTel = (cb: () => void): Promise<UnlistenFn> => listen("tel", () => cb());
+export const telStatus = () => invoke<DefaultMailInfo>("tel_status");
+export const telRegisterDefault = () => invoke<void>("tel_register_default");
 /** Verweildauer bis „gelesen“ in Sekunden (1, 2, 3 oder 5; Standard 3). */
 export const READ_AFTER_CHOICES = [1, 2, 3, 5] as const;
 export const readAfterGet = () => invoke<number>("read_after_get");

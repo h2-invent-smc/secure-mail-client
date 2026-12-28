@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tel-take"
+description = "Enables the tel_take command without any pre-configured scope."
+commands.allow = ["tel_take"]
+
+[[permission]]
+identifier = "deny-tel-take"
+description = "Denies the tel_take command without any pre-configured scope."
+commands.deny = ["tel_take"]

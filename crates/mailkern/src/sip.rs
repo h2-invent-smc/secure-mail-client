@@ -149,7 +149,7 @@ pub fn dialable(input: &str) -> Result<String> {
 
 /// Einheitliche Schreibweise zum Vergleichen: `+49…` statt `0…` und
 /// `0049…`. Kurze interne Nummern bleiben, wie sie sind.
-fn canonical(number: &str) -> Option<String> {
+pub(crate) fn canonical(number: &str) -> Option<String> {
     let n = dialable(number).ok()?;
     Some(if n.starts_with('+') {
         n
