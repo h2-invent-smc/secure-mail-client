@@ -61,18 +61,22 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ![Reiter Telefon mit Anrufliste, eingehendem Anruf und Wähltasten, in der Fußzeile grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
 
+![E-Mail mit zwei Telefonnummern in der Signatur, darüber je ein Knopf zum Anrufen](docs/bilder/nummer-in-mail.png)
+
 ![Einstellungen, Reiter Telefon: SIP-Zugang mit grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
 - **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
-- **Status auf einen Blick:** In der Fußzeile des Telefons und in den Einstellungen zeigt ein Punkt den Zustand: grün verbunden, rot getrennt mit Grund.
+- **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
+- **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
+- **Status auf einen Blick:** Am Reiter Telefon, in dessen Fußzeile, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, rot getrennt mit Grund.
 - **Direkt über UDP**, nicht durch den Relay, und unverschlüsselt. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang vorgeben ([docs/telefon.md](docs/telefon.md)).
 
 ### Tresor, Sperre und Schlüssel
 
 <table>
 <tr>
-<td width="50%"><img src="docs/bilder/entsperren.png" alt="Sperrbildschirm mit Master-Passwort und Hardware-Token"></td>
+<td width="50%"><img src="docs/bilder/entsperren.png" alt="Sperrbildschirm mit Master-Passwort, Hardware-Token und grünem Punkt „SIP verbunden“"></td>
 <td width="50%"><img src="docs/bilder/schluessel.png" alt="Einstellungen, Reiter Schlüssel: eigene Schlüssel je Konto und Schlüssel von Kontakten"></td>
 </tr>
 <tr>

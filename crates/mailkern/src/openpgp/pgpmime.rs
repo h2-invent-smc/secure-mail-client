@@ -49,6 +49,16 @@ pub struct Opened {
     pub content: Zeroizing<Vec<u8>>,
 }
 
+impl Opened {
+    /// Rufnummern aus dem angezeigten Inhalt.
+    pub fn phones(&self) -> Vec<crate::tel::PhoneLink> {
+        if self.crypto.decrypt_error.is_some() {
+            return Vec::new();
+        }
+        crate::tel::find(&self.content, self.view.has_html, &self.view.text)
+    }
+}
+
 enum Kind {
     Plain,
     Encrypted(Zeroizing<Vec<u8>>),

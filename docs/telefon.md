@@ -6,7 +6,7 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 
 1. Einstellungen → Telefon: Server, Benutzername oder Rufnummer und Passwort eintragen. Weicht der Benutzername der Anmeldung oder die SIP-Domain ab, stehen die Felder unter „Weitere Angaben“.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
-3. In der Fußzeile des Telefons und in Einstellungen → Telefon steht der Zustand:
+3. In der Fußzeile des Telefons, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
    - grüner Punkt „SIP verbunden“: Der Anbieter hat die Anmeldung bestätigt.
    - grauer Punkt „SIP wird verbunden …“: Die Anmeldung läuft.
    - roter Punkt „SIP getrennt“: mit Grund. Nach einer Störung versucht es die App weiter; „Erneut versuchen“ startet sofort.
@@ -21,12 +21,30 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 - Es gibt ein Gespräch zur Zeit. Weitere Anrufer hören besetzt und stehen als verpasst in der Anrufliste.
 - Headset benutzen: Die App unterdrückt kein Echo.
 
+## Nummern aus E-Mails und anderen Programmen
+
+**In einer E-Mail** stehen gefundene Nummern als Knöpfe über der Nachricht; ein Klick ruft sofort an. Dafür muss ein SIP-Zugang eingerichtet sein. Erkannt werden:
+
+- `tel:`-Links der HTML-Fassung, auch wenn die Nachricht als Text angezeigt wird,
+- im angezeigten Text Nummern nach `tel:`, „Tel.“, „Telefon“, „Telefonnummer“, „Phone“, „Mobil“ oder „Handy“ in derselben Zeile, ab fünf Ziffern. Faxnummern und Zahlen ohne ein solches Wort nicht.
+
+Es sind höchstens zehn je Nachricht. Bei verschlüsselten Nachrichten zählt nur der entschlüsselte Inhalt.
+
+**Aus anderen Programmen und dem Browser:** Einstellungen → Telefon → „Als Telefonprogramm festlegen“ (Windows, Linux). Unter Windows wählt man die App danach in den Standard-Apps bei „TEL“. Unter macOS steht die Auswahl in „Telefon“ oder „FaceTime“ → Einstellungen → Allgemein; in manchen Versionen von macOS 26 fehlt sie. Ein Klick auf eine Nummer öffnet das Telefon mit der Nummer im Wählfeld. Ist die App gesperrt, wartet die Nummer bis zum Entsperren.
+
+Schutz:
+
+- Von außen wird nie automatisch gewählt, denn jede Webseite kann solche Links öffnen. Es braucht den Klick auf „Anrufen“.
+- Angezeigt wird immer die Nummer, die gewählt wird, auch wenn der Linktext eine andere nennt. Ob sie kostenpflichtig ist, prüft die App nicht.
+- Links mit `*` oder `#` werden verworfen. Solche Codes schalten bei manchen Anbietern z. B. eine Rufumleitung. Von Hand lassen sie sich weiter wählen.
+
 ## Gesperrt
 
 - Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
+- Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. „Erneut versuchen“ gibt es nur entsperrt.
 - Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
 - Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
-- Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab.
+- Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab, und der Punkt ist gesperrt rot. Nach einem Neustart der App steht dort bis zum Entsperren nichts.
 
 ## Verbindung und Schutz
 

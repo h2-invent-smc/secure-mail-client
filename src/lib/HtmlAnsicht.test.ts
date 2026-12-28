@@ -148,3 +148,40 @@ describe("HTML-Ansicht", () => {
     expect(screen.queryByTestId("ansicht-html")).toBeNull();
   });
 });
+
+describe("Telefonnummern in der Nachricht", () => {
+  const mit = (): ReadResult => ({
+    ...result(),
+    phones: [
+      { number: "+4930123456", shown: "030 123456", text: null },
+      { number: "0900123456", shown: "0900123456", text: "Zentrale" },
+    ],
+  });
+
+  it("ein Klick ruft die gezeigte Nummer an", async () => {
+    const onCall = vi.fn();
+    render(MessageView, { result: mit(), onCall });
+    const knoepfe = screen.getAllByTestId("nummer-anrufen");
+    expect(knoepfe.map((b) => b.textContent?.trim())).toEqual(["Anrufen: 030 123456", "Anrufen: 0900123456"]);
+    expect(screen.getByTestId("telefonnummern").textContent).toContain("Zentrale");
+    expect(onCall).not.toHaveBeenCalled();
+    await fireEvent.click(knoepfe[0]!);
+    expect(onCall).toHaveBeenCalledExactlyOnceWith("+4930123456");
+  });
+
+  it("ohne Telefon-Zugang keine Knöpfe", () => {
+    render(MessageView, { result: mit() });
+    expect(screen.queryByTestId("telefonnummern")).toBeNull();
+  });
+
+  it("tel-Link in der HTML-Ansicht: anrufen statt im Browser öffnen", async () => {
+    const onCall = vi.fn();
+    const onOpenLink = vi.fn();
+    const onHtml = vi.fn(async () => ansicht({ links: [{ number: 1, href: "tel:030777777", text: "Ruf an", mail: null, phone: "030777777" }] }));
+    render(MessageView, { result: result(), onHtml, onOpenLink, onCall });
+    await fireEvent.click(screen.getByTestId("ansicht-html"));
+    await fireEvent.click(await screen.findByRole("button", { name: "030777777 anrufen" }));
+    expect(onCall).toHaveBeenCalledExactlyOnceWith("030777777");
+    expect(onOpenLink).not.toHaveBeenCalled();
+  });
+});

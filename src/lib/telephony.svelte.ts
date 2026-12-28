@@ -12,7 +12,7 @@ const ENDED: Partial<Record<api.CallOutcome, string>> = {
 };
 
 class PhoneStore {
-  view = $state<api.PhoneView>({ configured: false, registration: { state: "off" }, call: null });
+  view = $state<api.PhoneView>({ configured: false, account: false, registration: { state: "off" }, call: null });
 
   /** Lädt den Stand und folgt Änderungen; Rückgabe beendet das. */
   follow(): () => void {
@@ -61,8 +61,9 @@ export function duration(seconds: number): string {
 }
 
 /** Anzeige der Anmeldung beim SIP-Anbieter: grün nur, wenn sie bestätigt ist. */
-export function registrationStatus(v: api.PhoneView): { tone: "ok" | "bad" | "neutral"; text: string; reason: string | null } {
+export function registrationStatus(v: api.PhoneView, locked = false): { tone: "ok" | "bad" | "neutral"; text: string; reason: string | null } {
   const r = v.registration;
+  if (!v.configured && locked) return { tone: "bad", text: "SIP getrennt", reason: "Im gesperrten Zustand ist das Telefon nicht angemeldet." };
   if (!v.configured) return { tone: "bad", text: "SIP getrennt", reason: "Das SIP-Passwort fehlt. Bitte gib es erneut ein." };
   switch (r.state) {
     case "online":

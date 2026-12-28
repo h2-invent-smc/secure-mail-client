@@ -1,7 +1,10 @@
 <script lang="ts">
   // Umschalter Mail / Kalender / Kontakte / Telefon oben in der Seitenleiste.
   // Tastatur: Pfeiltasten im Umschalter, global Strg/⌘ + 1 bis 4.
+  // Am Reiter Telefon zeigt ein Punkt den Zustand der SIP-Anmeldung.
   import Icon from "./Icon.svelte";
+  import StatusDot from "./StatusDot.svelte";
+  import { phone, registrationStatus } from "./telephony.svelte";
 
   export type Mode = "mail" | "calendar" | "contacts" | "phone";
 
@@ -13,6 +16,8 @@
     { id: "contacts", label: "Kontakte", icon: "contacts" },
     { id: "phone", label: "Telefon", icon: "phone" },
   ];
+
+  const sip = $derived(phone.view.account ? registrationStatus(phone.view) : null);
 
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
@@ -33,10 +38,13 @@
       aria-selected={mode === it.id}
       tabindex={mode === it.id ? 0 : -1}
       data-mode={it.id}
-      title={`${it.label} (Strg/⌘ + ${i + 1})`}
+      title={`${it.label} (Strg/⌘ + ${i + 1})${it.id === "phone" && sip ? ` · ${sip.text}` : ""}`}
       onclick={() => onmode(it.id)}
     >
-      <Icon name={it.icon} size="s" />
+      <span class="icon">
+        <Icon name={it.icon} size="s" />
+        {#if it.id === "phone" && sip}<span class="state" data-testid="sip-punkt"><StatusDot tone={sip.tone} /></span>{/if}
+      </span>
       <span>{it.label}</span>
     </button>
   {/each}
@@ -65,6 +73,17 @@
     font-size: var(--fs-xs);
     color: var(--text);
     cursor: pointer;
+  }
+  .icon {
+    display: inline-flex;
+    position: relative;
+  }
+  .state {
+    position: absolute;
+    left: 100%;
+    top: -2px;
+    display: flex;
+    margin-left: 2px;
   }
   button[aria-selected="true"] {
     background: var(--bg-content);

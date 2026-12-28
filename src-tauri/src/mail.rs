@@ -691,6 +691,8 @@ pub struct ReadResult {
     /// Per Autocrypt angebotener Schlüssel des Absenders (nur Anzeige;
     /// übernommen wird erst nach Bestätigung).
     autocrypt: Option<mailkern::openpgp::autocrypt::Offer>,
+    /// Rufnummern der gezeigten Nachricht zum Anrufen.
+    phones: Vec<mailkern::tel::PhoneLink>,
 }
 
 /// Öffnet eine Nachricht des Kontos: entschlüsselt mit den privaten
@@ -746,6 +748,7 @@ pub async fn read_message(
             view: None,
             crypto: None,
             autocrypt: None,
+            phones: Vec::new(),
         },
         Some(Ok(o)) => {
             let autocrypt = db
@@ -754,11 +757,20 @@ pub async fn read_message(
                     None => Ok(None),
                 })
                 .unwrap_or(None);
+            // Nur aus dem, was angezeigt wird: nie aus verborgenem Text neben
+            // einem geschützten Teil oder nach einem Fehler.
+            let (o, phones) = tauri::async_runtime::spawn_blocking(move || {
+                let phones = o.phones();
+                (o, phones)
+            })
+            .await
+            .map_err(|_| "Interner Fehler.".to_owned())?;
             ReadResult {
                 state: "ok",
                 view: Some(o.view),
                 crypto: Some(o.crypto),
                 autocrypt,
+                phones,
             }
         }
         Some(Err(_)) => ReadResult {
@@ -766,6 +778,7 @@ pub async fn read_message(
             view: None,
             crypto: None,
             autocrypt: None,
+            phones: Vec::new(),
         },
     };
     // #178: Ein späterer Fehler (z. B. Autocrypt wegen Sperre) darf nie zu

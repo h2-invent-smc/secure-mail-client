@@ -23,6 +23,7 @@
     onHtml,
     onOpenLink,
     onWriteTo,
+    onCall,
     onAutocryptImport,
     htmlDefault = false,
     labels = [],
@@ -45,6 +46,8 @@
     onOpenLink?: (token: string, number: number) => Promise<void>;
     /** mailto-Link: Schreibfenster an diese Adresse. */
     onWriteTo?: (address: string) => void;
+    /** Rufnummer aus der Nachricht anrufen. */
+    onCall?: (number: string) => void;
     /** Autocrypt-Schlüssel der Nachricht übernehmen (nach Bestätigung). */
     onAutocryptImport?: () => Promise<void>;
     /** HTML-Fassung beim Öffnen automatisch zeigen (Feature 31; ohne
@@ -362,6 +365,19 @@
       <Reaktionen items={reactions.items} allowed={reactions.allowed && !c?.decryptError} {onReact} />
     {/if}
 
+    <!-- Außerhalb des Inhalts: Gezeigt wird immer die Nummer, die gewählt wird. -->
+    {#if onCall && result.phones?.length}
+      <ul class="phones" aria-label="Telefonnummern in dieser Nachricht" data-testid="telefonnummern">
+        {#each result.phones as p (p.number)}
+          <li>
+            <button type="button" class="small secondary" title={`${p.number} anrufen`} onclick={() => onCall(p.number)} data-testid="nummer-anrufen">
+              <Icon name="phone" size="s" /><span class="sr-only">Anrufen:</span>{" "}{p.shown}
+            </button>
+            {#if p.text}<span class="ptext">{p.text}</span>{/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
     {#if htmlError}<p class="notice warn" role="alert">{htmlError}</p>{/if}
     {#if v.attachments.length > 0}
       <section class="attachments" aria-label="Anhänge" data-testid="anhangsleiste">
@@ -456,6 +472,10 @@
               {#if l.mail}
                 {#if onWriteTo}
                   <button type="button" class="small secondary" onclick={() => onWriteTo(l.mail!)}>E-Mail an {l.mail} …</button>
+                {/if}
+              {:else if l.phone}
+                {#if onCall}
+                  <button type="button" class="small secondary" onclick={() => onCall(l.phone!)}>{l.phone} anrufen</button>
                 {/if}
               {:else if onOpenLink}
                 <LinkConfirm
@@ -572,6 +592,29 @@
     overflow: hidden;
   }
   .attachments,
+  .phones {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+    margin: 0 0 var(--sp-3);
+    padding: 0;
+  }
+  .phones li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .phones button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .ptext {
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
   .links {
     max-height: 30vh;
     overflow-y: auto;

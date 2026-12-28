@@ -119,6 +119,8 @@ pub struct Link {
     pub text: String,
     /// `mailto:`-Link: Adresse für das Schreibfenster.
     pub mail: Option<String>,
+    /// `tel:`-Link: geprüfte Rufnummer.
+    pub phone: Option<String>,
 }
 
 /// Bild im Dokument.
@@ -185,6 +187,10 @@ impl Image {
 }
 
 impl Prepared {
+    pub(crate) fn links(&self) -> &[Link] {
+        &self.links
+    }
+
     /// Adressen der fremden Bilder (ohne Doppelte, höchstens [`MAX_IMAGES`]).
     pub fn remote_urls(&self) -> Vec<String> {
         let mut seen = HashSet::new();
@@ -225,8 +231,8 @@ fn safe_style(v: &str) -> bool {
         .any(|bad| l.contains(bad))
 }
 
-/// Geprüftes Linkziel und ggf. Mailadresse.
-type Target = (String, Option<String>);
+/// Geprüftes Linkziel, ggf. Mailadresse oder Rufnummer.
+type Target = (String, Option<String>, Option<String>);
 
 fn link_target(href: &str) -> Option<Target> {
     if href.len() > MAX_URL {
@@ -234,18 +240,22 @@ fn link_target(href: &str) -> Option<Target> {
     }
     let u = url::Url::parse(href.trim()).ok()?;
     match u.scheme() {
-        "http" | "https" if u.host_str().is_some() => Some((u.to_string(), None)),
+        "http" | "https" if u.host_str().is_some() => Some((u.to_string(), None, None)),
         "mailto" => {
             let addr = u.path().split(',').next().unwrap_or("").to_owned();
             let addr = percent_decode(&addr);
             (addr.contains('@') && addr.len() <= 254 && !addr.chars().any(char::is_control))
-                .then(|| (u.to_string(), Some(addr)))
+                .then(|| (u.to_string(), Some(addr), None))
+        }
+        "tel" => {
+            let n = crate::tel::parse(u.as_str())?;
+            Some((format!("tel:{n}"), None, Some(n)))
         }
         _ => None,
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -329,7 +339,7 @@ fn prepare_source(src: crate::mime::HtmlSource) -> Result<Prepared> {
             .clean_content_tags(["script", "style", "template", "noscript", "title", "head"].into())
             .generic_attributes(GENERIC_ATTRS.iter().copied().collect())
             .tag_attributes(tag_attrs)
-            .url_schemes(["http", "https", "mailto", "cid"].into())
+            .url_schemes(["http", "https", "mailto", "tel", "cid"].into())
             .url_relative(ammonia::UrlRelative::Deny)
             .link_rel(None)
             .strip_comments(true)
@@ -409,7 +419,7 @@ fn prepare_source(src: crate::mime::HtmlSource) -> Result<Prepared> {
             Anchor::Close => {
                 match stack.pop() {
                     Some((Some(n), from)) => {
-                        let (href, mail) = hrefs[n - 1].clone();
+                        let (href, mail, phone) = hrefs[n - 1].clone();
                         let mut text: String = crate::html::to_text(&body[from..at])
                             .split_whitespace()
                             .collect::<Vec<_>>()
@@ -422,6 +432,7 @@ fn prepare_source(src: crate::mime::HtmlSource) -> Result<Prepared> {
                             href,
                             text,
                             mail,
+                            phone,
                         });
                         out.push_str(&format!("<sup class=\"smc-ref\">[{n}]</sup></span>"));
                     }

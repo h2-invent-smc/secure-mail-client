@@ -35,6 +35,7 @@ pub mod sip;
 pub mod smtp;
 pub mod store;
 pub mod sync;
+pub mod tel;
 pub mod tls;
 pub mod transfer;
 pub mod update;

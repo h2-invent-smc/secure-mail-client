@@ -95,6 +95,8 @@ struct Inner {
     local: Local,
     /// Laufendes Telefon mit dem Zugang, für den es gestartet wurde.
     running: Option<(Arc<Phone>, SipAccount, Zeroizing<String>)>,
+    /// Es ist ein Zugang eingerichtet, auch wenn das Telefon nicht läuft.
+    known: bool,
     audio: Option<Arc<SystemAudio>>,
     events: Option<mpsc::UnboundedSender<Event>>,
     snapshot: Snapshot,
@@ -155,6 +157,8 @@ impl Observer for Forward {
 #[serde(rename_all = "camelCase")]
 pub struct PhoneView {
     configured: bool,
+    /// Ein Zugang ist eingerichtet. Nur diese Tatsache, keine Angaben dazu.
+    account: bool,
     registration: Registration,
     call: Option<CallView>,
 }
@@ -186,6 +190,7 @@ struct EndedView {
 fn view(i: &Inner, session: Option<u64>) -> PhoneView {
     PhoneView {
         configured: i.running.is_some(),
+        account: i.known || i.running.is_some(),
         registration: i.snapshot.registration.clone(),
         call: i.snapshot.call.as_ref().map(|c| CallView {
             id: c.id,
@@ -453,6 +458,7 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<St
         let dir = crate::appdirs::config(app).ok();
         {
             let mut i = state.phone.lock();
+            i.known = account.is_some();
             let keep = i.local.locked && state.creds.persistent();
             let copy = account.clone().filter(|_| keep);
             if i.local.account != copy {
@@ -465,6 +471,12 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<St
         let a = account?;
         let p = state.creds.load(&CredentialKey::sip(&a)).ok()??;
         return Some((a, p));
+    }
+    // Bei ausgeschaltetem Telefon steht nach einem Neustart nichts in der
+    // Datei; dann bleibt es bis zum Entsperren unbekannt.
+    {
+        let mut i = state.phone.lock();
+        i.known |= i.local.account.is_some();
     }
     if !state.creds.persistent() {
         return None;
@@ -486,6 +498,7 @@ pub async fn refresh(app: &AppHandle) {
     let state = Arc::clone(&app.state::<Arc<AppState>>());
     let _one = state.phone.switching.lock().await;
     let (a, st) = (app.clone(), Arc::clone(&state));
+    let known = state.phone.lock().known;
     // Schlüsselbund und Tresor blockieren.
     let Ok(want) = tauri::async_runtime::spawn_blocking(move || wanted(&a, &st)).await else {
         return;
@@ -508,7 +521,12 @@ pub async fn refresh(app: &AppHandle) {
                 .call
                 .as_ref()
                 .is_some_and(|c| c.phase != Phase::Incoming);
+        let changed = i.known != known;
         if same || talking {
+            drop(i);
+            if changed {
+                emit(app);
+            }
             return;
         }
         i.running.take()
@@ -589,6 +607,7 @@ pub async fn forget(app: &AppHandle) {
         let mut i = state.phone.lock();
         i.backlog.clear();
         i.name = None;
+        i.known = false;
         let file = std::mem::take(&mut i.local).account;
         (i.running.take(), file)
     };
@@ -867,6 +886,29 @@ mod tests {
         let mut i = ringing();
         i.snapshot.call.as_mut().unwrap().id = 8;
         assert_eq!(view(&i, Some(3)).call.unwrap().name, None);
+    }
+
+    /// Gesperrt ist zu sehen, dass es einen Zugang gibt und ob er verbunden
+    /// ist, aber nicht welcher.
+    #[test]
+    fn gesperrt_nur_zustand() {
+        let account: SipAccount = serde_json::from_str(
+            r#"{"server":"sip.example.org","port":5060,"username":"alice200"}"#,
+        )
+        .unwrap();
+        let mut i = Inner {
+            known: true,
+            ..Default::default()
+        };
+        i.local.account = Some(account);
+        let v = view(&i, None);
+        assert!(v.account && !v.configured);
+        let s = serde_json::to_string(&v).unwrap();
+        assert!(
+            !s.contains("sip.example.org") && !s.contains("alice200"),
+            "{s}"
+        );
+        assert!(!view(&Inner::default(), None).account);
     }
 
     #[test]
