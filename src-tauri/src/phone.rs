@@ -1,0 +1,899 @@
+//! Telefon (SIP): Anmeldung, Anrufe und Meldungen; der Kern steht in
+//! `crates/telefon`.
+//!
+//! - SIP und Ton laufen über UDP direkt zum Anbieter, auch bei
+//!   eingeschaltetem Relay (Entscheidung des Inhabers).
+//! - Zugang und Anrufliste liegen im Tresor, das Passwort im
+//!   Schlüsselbund.
+//! - Gesperrt (Entscheidung des Inhabers): Anrufe werden weiter gemeldet und
+//!   lassen sich annehmen, gezeigt wird nur die Nummer, nie ein Name.
+//!   Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Dafür liegen in
+//!   `telefon.json` im Konfigurationsordner (nur vom Kern geschrieben)
+//!   Server, Benutzername und Tongeräte, kein Passwort. Ohne dauerhaften
+//!   Schlüsselbund oder mit abgeschalteter Option meldet sich das Telefon
+//!   beim Sperren ab; ein laufendes Gespräch wird nicht abgebrochen.
+//! - Ein geänderter Server in `telefon.json` bekommt kein Passwort: Der
+//!   Eintrag im Schlüsselbund ist an Server und Benutzer gebunden.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use mailkern::autoconfig;
+use mailkern::credentials::CredentialKey;
+use mailkern::sip::{self, HistoryEntry, PhoneContact, SipAccount};
+use mailkern::store::{Db, VaultDb};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
+use telefon::audio::{Audio, DeviceList, Devices, SystemAudio, Tone};
+use telefon::{CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot};
+use tokio::sync::mpsc;
+use zeroize::Zeroizing;
+
+use crate::{AppState, CmdResult};
+
+/// Neuer Stand von Anmeldung oder Gespräch ([`PhoneView`]).
+const EVENT_STATE: &str = "telefon-status";
+/// Die Anrufliste hat sich geändert (ohne Inhalt).
+const EVENT_HISTORY: &str = "telefon-anrufliste";
+/// Ein Anruf ist beendet ([`EndedView`], ohne Nummer und Name).
+const EVENT_ENDED: &str = "telefon-beendet";
+const FILE: &str = "telefon.json";
+/// Gesperrt beendete Anrufe, die beim Entsperren in den Tresor gehen.
+const BACKLOG_MAX: usize = 50;
+const TEST_SOUND: Duration = Duration::from_millis(2500);
+
+// --------------------------------------------------------- telefon.json
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Local {
+    /// Auch gesperrt erreichbar.
+    locked: bool,
+    devices: Devices,
+    /// Nur gesetzt, wenn `locked` gilt.
+    account: Option<SipAccount>,
+}
+
+impl Default for Local {
+    fn default() -> Self {
+        Local {
+            locked: true,
+            devices: Devices::default(),
+            account: None,
+        }
+    }
+}
+
+impl Local {
+    fn load(dir: &Path) -> Local {
+        let mut l: Local = crate::notify::read_json(&dir.join(FILE));
+        // Datei außerhalb des Tresors: wie Nutzereingaben prüfen.
+        l.account = l.account.and_then(|a| a.validate().ok());
+        let ok = |d: &Option<String>| d.as_ref().is_none_or(|s| s.len() <= 1024);
+        if ![&l.devices.microphone, &l.devices.speaker, &l.devices.ringer]
+            .into_iter()
+            .all(ok)
+        {
+            l.devices = Devices::default();
+        }
+        l
+    }
+}
+
+// -------------------------------------------------------------- Zustand
+
+#[derive(Default)]
+pub(crate) struct PhoneState {
+    inner: Mutex<Inner>,
+    /// Starten und Beenden nacheinander.
+    switching: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct Inner {
+    local: Local,
+    /// Laufendes Telefon mit dem Zugang, für den es gestartet wurde.
+    running: Option<(Arc<Phone>, SipAccount, Zeroizing<String>)>,
+    audio: Option<Arc<SystemAudio>>,
+    events: Option<mpsc::UnboundedSender<Event>>,
+    snapshot: Snapshot,
+    /// Name aus den Kontakten: Anruf, Tresorsitzung, Name.
+    name: Option<(u64, u64, Option<String>)>,
+    /// Bereits gemeldeter eingehender Anruf.
+    announced: Option<u64>,
+    backlog: Vec<HistoryEntry>,
+}
+
+impl PhoneState {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn phone(&self) -> CmdResult<Arc<Phone>> {
+        self.lock()
+            .running
+            .as_ref()
+            .map(|(p, ..)| Arc::clone(p))
+            .ok_or_else(|| "Das Telefon ist nicht eingerichtet.".to_owned())
+    }
+
+    /// Tongeräte; der Thread startet erst bei Bedarf.
+    fn audio(&self) -> CmdResult<Arc<SystemAudio>> {
+        let mut i = self.lock();
+        if let Some(a) = &i.audio {
+            return Ok(Arc::clone(a));
+        }
+        let a = SystemAudio::start(i.local.devices.clone())
+            .map(Arc::new)
+            .map_err(|_| "Das Tonsystem lässt sich nicht starten.".to_owned())?;
+        i.audio = Some(Arc::clone(&a));
+        Ok(a)
+    }
+}
+
+enum Event {
+    Changed(Snapshot),
+    Ended(CallRecord),
+    /// Entsperrt oder gesperrt: Anzeige neu berechnen.
+    Session,
+}
+
+struct Forward(mpsc::UnboundedSender<Event>);
+
+impl Observer for Forward {
+    fn changed(&self, s: &Snapshot) {
+        let _ = self.0.send(Event::Changed(s.clone()));
+    }
+    fn ended(&self, r: &CallRecord) {
+        let _ = self.0.send(Event::Ended(r.clone()));
+    }
+}
+
+/// Stand für die Oberfläche. Gesperrt sind beide Namen immer leer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneView {
+    configured: bool,
+    registration: Registration,
+    call: Option<CallView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallView {
+    id: u64,
+    incoming: bool,
+    /// Leer: unterdrückt.
+    number: String,
+    /// Name aus den Kontakten.
+    name: Option<String>,
+    /// Vom Netz gelieferter Name (nicht vertrauenswürdig).
+    remote_name: Option<String>,
+    phase: Phase,
+    since: Option<i64>,
+    muted: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndedView {
+    incoming: bool,
+    outcome: Outcome,
+}
+
+/// `session`: entsperrte Sitzung; ohne sie erscheint kein Name.
+fn view(i: &Inner, session: Option<u64>) -> PhoneView {
+    PhoneView {
+        configured: i.running.is_some(),
+        registration: i.snapshot.registration.clone(),
+        call: i.snapshot.call.as_ref().map(|c| CallView {
+            id: c.id,
+            incoming: c.incoming,
+            number: c.number.clone(),
+            name: match (&i.name, session) {
+                (Some((id, s, n)), Some(now)) if *id == c.id && *s == now => n.clone(),
+                _ => None,
+            },
+            remote_name: c.remote_name.clone().filter(|_| session.is_some()),
+            phase: c.phase,
+            since: c.since,
+            muted: c.muted,
+        }),
+    }
+}
+
+fn db(state: &AppState) -> Option<VaultDb> {
+    state.vault().and_then(VaultDb::new)
+}
+
+fn unlocked_db(state: &AppState) -> CmdResult<VaultDb> {
+    db(state).ok_or_else(|| tresor::Error::Locked.to_string())
+}
+
+fn kern(e: mailkern::Error) -> String {
+    e.to_string()
+}
+
+/// Führt `f` mit der entsperrten Sitzung aus, die währenddessen nicht enden
+/// kann (#182), sonst mit `None`.
+fn in_session<R>(state: &AppState, f: impl Fn(Option<u64>) -> R) -> R {
+    if let Some(v) = state.vault()
+        && let Some(s) = v.current_session()
+        && let Ok(r) = v.while_session(s, || f(Some(s)))
+    {
+        return r;
+    }
+    f(None)
+}
+
+fn emit(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    in_session(&state, |s| {
+        let v = view(&state.phone.lock(), s);
+        let _ = app.emit(EVENT_STATE, v);
+    });
+}
+
+// ------------------------------------------------------------- Meldungen
+
+fn outcome_key(o: Outcome) -> &'static str {
+    match o {
+        Outcome::Answered => "answered",
+        Outcome::Missed => "missed",
+        Outcome::Declined => "declined",
+        Outcome::Cancelled => "cancelled",
+        Outcome::Busy => "busy",
+        Outcome::NoAnswer => "noAnswer",
+        Outcome::NotFound => "notFound",
+        Outcome::Failed => "failed",
+    }
+}
+
+/// Text einer Anrufmeldung: entsperrt Name und Nummer, gesperrt (`None`) nur
+/// die Nummer.
+fn who(number: &str, name: Option<&str>) -> String {
+    match (name, number.is_empty()) {
+        (Some(n), _) => format!("{} ({number})", crate::notify::short(n, 80)),
+        (None, false) => number.to_owned(),
+        (None, true) => "Unbekannte Nummer".into(),
+    }
+}
+
+fn find_name(state: &AppState, number: &str) -> Option<(u64, Option<String>)> {
+    let d = db(state)?;
+    let n = d
+        .run(|c| sip::names(c, &[number.to_owned()]))
+        .ok()?
+        .pop()
+        .flatten();
+    Some((d.session(), n))
+}
+
+/// Holt das Fenster nach vorn, ohne ihm die Tastatur zu geben: Wer gerade
+/// tippt, soll einen Anruf nicht versehentlich annehmen.
+fn raise(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_always_on_top(false);
+        let _ = w.request_user_attention(Some(UserAttentionType::Critical));
+    }
+}
+
+fn announce(app: &AppHandle, title: &str, number: &str, name: Option<(u64, Option<String>)>) {
+    if let Some((session, Some(n))) = name
+        && crate::notify::show_in_session(app, session, title, &who(number, Some(&n)))
+    {
+        return;
+    }
+    crate::notify::show(app, title, &who(number, None));
+}
+
+/// Verarbeitet ein Ereignis (blockierend: Tresorzugriff).
+fn handle(app: &AppHandle, e: Event) {
+    let state = app.state::<Arc<AppState>>();
+    match e {
+        Event::Changed(s) => {
+            let call = s.call.as_ref().map(|c| (c.id, c.number.clone()));
+            let ringing = s
+                .call
+                .as_ref()
+                .is_some_and(|c| c.incoming && c.phase == Phase::Incoming);
+            state.phone.lock().snapshot = s;
+            let Some((id, number)) = call else {
+                state.phone.lock().name = None;
+                emit(app);
+                return;
+            };
+            let name = resolve(&state, id, &number);
+            emit(app);
+            let new = {
+                let mut i = state.phone.lock();
+                let new = ringing && i.announced != Some(id);
+                if new {
+                    i.announced = Some(id);
+                }
+                new
+            };
+            if new {
+                raise(app);
+                announce(app, "Eingehender Anruf", &number, name);
+            }
+        }
+        Event::Ended(r) => {
+            let entry = HistoryEntry {
+                incoming: r.incoming,
+                number: r.number.clone(),
+                remote_name: r.remote_name,
+                at: r.at,
+                seconds: r.seconds,
+                outcome: outcome_key(r.outcome).into(),
+            };
+            {
+                let mut i = state.phone.lock();
+                i.backlog.push(entry);
+                if i.backlog.len() > BACKLOG_MAX {
+                    i.backlog.remove(0);
+                }
+            }
+            flush(app, &state);
+            let _ = app.emit(
+                EVENT_ENDED,
+                EndedView {
+                    incoming: r.incoming,
+                    outcome: r.outcome,
+                },
+            );
+            if r.incoming && r.outcome == Outcome::Missed {
+                let name = find_name(&state, &r.number);
+                announce(app, "Verpasster Anruf", &r.number, name);
+            }
+        }
+        Event::Session => {
+            let call = {
+                let i = state.phone.lock();
+                i.snapshot.call.as_ref().map(|c| (c.id, c.number.clone()))
+            };
+            if let Some((id, number)) = call {
+                resolve(&state, id, &number);
+            }
+            flush(app, &state);
+            emit(app);
+        }
+    }
+}
+
+/// Name zum laufenden Anruf, je Anruf und Sitzung einmal gesucht.
+fn resolve(state: &AppState, id: u64, number: &str) -> Option<(u64, Option<String>)> {
+    let session = db(state)?.session();
+    if let Some((i, s, n)) = &state.phone.lock().name
+        && (*i, *s) == (id, session)
+    {
+        return Some((session, n.clone()));
+    }
+    let (session, name) = find_name(state, number)?;
+    state.phone.lock().name = Some((id, session, name.clone()));
+    Some((session, name))
+}
+
+/// Schreibt beendete Anrufe in den Tresor; gesperrt bleiben sie im Speicher.
+fn flush(app: &AppHandle, state: &AppState) {
+    let Some(d) = db(state) else { return };
+    let new = std::mem::take(&mut state.phone.lock().backlog);
+    if new.is_empty() {
+        return;
+    }
+    if d.run(|c| sip::add_history(c, new.clone())).is_ok() {
+        let _ = app.emit(EVENT_HISTORY, ());
+    } else {
+        state.phone.lock().backlog.extend(new);
+    }
+}
+
+// ------------------------------------------------------ Starten, Beenden
+
+/// Beim Start der App: gesperrt, also mit den Angaben aus `telefon.json`.
+pub fn init(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    {
+        let mut i = state.phone.lock();
+        if let Ok(dir) = crate::appdirs::config(app) {
+            i.local = Local::load(&dir);
+        }
+        i.events = Some(tx);
+    }
+    let a = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(e) = rx.recv().await {
+            let ended = matches!(e, Event::Ended(_));
+            let b = a.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || handle(&b, e)).await;
+            // Nach dem Gespräch gilt eine zurückgestellte Abmeldung.
+            if ended {
+                refresh_later(&a);
+            }
+        }
+    });
+    let a = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut lock = a.state::<Arc<AppState>>().lock_gen.subscribe();
+        refresh(&a).await;
+        while lock.changed().await.is_ok() {
+            session_changed(&a);
+            refresh_later(&a);
+        }
+    });
+}
+
+fn refresh_later(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { refresh(&app).await });
+}
+
+fn session_changed(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    let i = state.phone.lock();
+    if let Some(tx) = &i.events {
+        let _ = tx.send(Event::Session);
+    }
+}
+
+/// Nach dem Entsperren: Namen nachtragen, Anrufe sichern.
+pub fn unlocked(app: &AppHandle) {
+    session_changed(app);
+}
+
+/// Zugang, mit dem das Telefon jetzt laufen soll. `None`: aus.
+fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<String>)> {
+    if let Some(d) = db(state) {
+        let account = d.run(|c| sip::account(c)).ok()?;
+        let dir = crate::appdirs::config(app).ok();
+        {
+            let mut i = state.phone.lock();
+            let keep = i.local.locked && state.creds.persistent();
+            let copy = account.clone().filter(|_| keep);
+            if i.local.account != copy {
+                i.local.account = copy;
+                if let Some(dir) = dir {
+                    let _ = crate::notify::write_json(&dir, FILE, &i.local);
+                }
+            }
+        }
+        let a = account?;
+        let p = state.creds.load(&CredentialKey::sip(&a)).ok()??;
+        return Some((a, p));
+    }
+    if !state.creds.persistent() {
+        return None;
+    }
+    let a = {
+        let i = state.phone.lock();
+        i.local.account.clone().filter(|_| i.local.locked)?
+    };
+    let p = state
+        .creds_cache
+        .load_unattended(&CredentialKey::sip(&a))
+        .ok()??;
+    Some((a, p))
+}
+
+/// Startet, beendet oder wechselt das Telefon passend zu Einstellungen und
+/// Sperre.
+pub async fn refresh(app: &AppHandle) {
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
+    let _one = state.phone.switching.lock().await;
+    let (a, st) = (app.clone(), Arc::clone(&state));
+    // Schlüsselbund und Tresor blockieren.
+    let Ok(want) = tauri::async_runtime::spawn_blocking(move || wanted(&a, &st)).await else {
+        return;
+    };
+    // Vor dem eigenen Mutex: `in_session` nimmt erst den des Tresors.
+    let locked = state.vault().is_some() && db(&state).is_none();
+    let old = {
+        let mut i = state.phone.lock();
+        let same = match (&i.running, &want) {
+            (Some((_, a, p)), Some((b, q))) => a == b && p == q,
+            (None, None) => true,
+            _ => false,
+        };
+        // Ein Gespräch endet nicht durch die Sperre; danach folgt ein
+        // weiterer Aufruf.
+        let talking = locked
+            && want.is_none()
+            && i.running.is_some()
+            && i.snapshot
+                .call
+                .as_ref()
+                .is_some_and(|c| c.phase != Phase::Incoming);
+        if same || talking {
+            return;
+        }
+        i.running.take()
+    };
+    if let Some((p, ..)) = old {
+        p.stop().await;
+    }
+    if let Some((account, password)) = want {
+        start(&state, account, password);
+    }
+    emit(app);
+}
+
+fn start(state: &AppState, account: SipAccount, password: Zeroizing<String>) {
+    let Ok(audio) = state.phone.audio() else {
+        return;
+    };
+    let mut i = state.phone.lock();
+    let Some(tx) = i.events.clone() else { return };
+    let a = telefon::Account {
+        server: account.server.clone(),
+        port: account.port,
+        domain: account.domain.clone(),
+        username: account.username.clone(),
+        auth_username: account.auth_username.clone(),
+        password: password.clone(),
+        display_name: account.display_name.clone(),
+    };
+    let audio: Arc<dyn Audio> = audio;
+    let phone = Phone::start(a, audio, Arc::new(Forward(tx)));
+    i.running = Some((Arc::new(phone), account, password));
+}
+
+/// Beim Beenden der App: auflegen und abmelden.
+pub fn shutdown(state: &AppState) {
+    let old = state.phone.lock().running.take();
+    if let Some((p, ..)) = old {
+        tauri::async_runtime::block_on(async move { p.stop().await });
+    }
+}
+
+/// Speichert einen Zugang (Einstellungen oder Relay) samt Passwort.
+pub(crate) fn save_account(
+    state: &AppState,
+    account: &SipAccount,
+    password: &str,
+) -> CmdResult<()> {
+    let d = unlocked_db(state)?;
+    sip::check_password(password).map_err(kern)?;
+    let old = d.run(|c| sip::account(c)).map_err(kern)?;
+    let key = CredentialKey::sip(account);
+    state.creds.store(&key, password).map_err(kern)?;
+    d.run(|c| sip::set_account(c, Some(account)))
+        .map_err(kern)?;
+    if let Some(k) = old.map(|o| CredentialKey::sip(&o)).filter(|k| *k != key) {
+        let _ = state.creds.remove(&k);
+    }
+    Ok(())
+}
+
+/// Entfernt Zugang und Passwort (Einstellungen oder Wipe); die Anrufliste
+/// bleibt.
+pub(crate) fn delete_account(state: &AppState) -> CmdResult<()> {
+    let d = unlocked_db(state)?;
+    if let Some(a) = d.run(|c| sip::account(c)).map_err(kern)? {
+        state.creds.remove(&CredentialKey::sip(&a)).map_err(kern)?;
+        d.run(|c| sip::set_account(c, None)).map_err(kern)?;
+    }
+    Ok(())
+}
+
+/// Nach dem Zurücksetzen des Tresors: Telefon beenden, Passwort und Datei
+/// löschen.
+pub async fn forget(app: &AppHandle) {
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
+    let _one = state.phone.switching.lock().await;
+    let (old, file) = {
+        let mut i = state.phone.lock();
+        i.backlog.clear();
+        i.name = None;
+        let file = std::mem::take(&mut i.local).account;
+        (i.running.take(), file)
+    };
+    let mut known: Vec<SipAccount> = file.into_iter().collect();
+    if let Some((p, a, _)) = old {
+        p.stop().await;
+        known.push(a);
+    }
+    for a in &known {
+        let _ = state.creds.remove(&CredentialKey::sip(a));
+    }
+    if let Ok(dir) = crate::appdirs::config(app) {
+        for f in [FILE.to_owned(), format!("{FILE}.tmp")] {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+    }
+    emit(app);
+}
+
+// ------------------------------------------- Befehle, auch gesperrt
+
+#[tauri::command]
+pub fn phone_status(state: State<'_, Arc<AppState>>) -> PhoneView {
+    in_session(&state, |s| view(&state.phone.lock(), s))
+}
+
+#[tauri::command]
+pub async fn phone_answer(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
+    let p = state.phone.phone()?;
+    p.answer(id).await
+}
+
+/// Auflegen, abbrechen oder ablehnen.
+#[tauri::command]
+pub fn phone_hangup(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
+    state.phone.phone()?.hangup(id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn phone_mute(state: State<'_, Arc<AppState>>, id: u64, on: bool) -> CmdResult<()> {
+    state.phone.phone()?.mute(id, on);
+    Ok(())
+}
+
+/// Ton einer Taste im laufenden Gespräch.
+#[tauri::command]
+pub async fn phone_key(state: State<'_, Arc<AppState>>, id: u64, key: char) -> CmdResult<()> {
+    let p = state.phone.phone()?;
+    p.key(id, key).await
+}
+
+// ----------------------------------------------- Befehle, nur entsperrt
+
+#[tauri::command]
+pub async fn phone_dial(state: State<'_, Arc<AppState>>, number: String) -> CmdResult<()> {
+    unlocked_db(&state)?;
+    let n = sip::dialable(&number).map_err(kern)?;
+    let p = state.phone.phone()?;
+    p.dial(&n).await
+}
+
+#[tauri::command]
+pub fn phone_retry(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    unlocked_db(&state)?;
+    state.phone.phone()?.retry();
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneSettings {
+    account: Option<SipAccount>,
+    /// Vom Relay vorgegeben: nicht änderbar.
+    managed: bool,
+    /// Auch gesperrt erreichbar.
+    locked: bool,
+    /// Ohne dauerhaften Schlüsselbund geht das nicht.
+    locked_available: bool,
+    devices: Devices,
+}
+
+#[tauri::command]
+pub fn phone_settings_get(state: State<'_, Arc<AppState>>) -> CmdResult<PhoneSettings> {
+    let (account, managed) = unlocked_db(&state)?
+        .run(|c| Ok((sip::account(c)?, autoconfig::managed(c)?.sip)))
+        .map_err(kern)?;
+    let i = state.phone.lock();
+    Ok(PhoneSettings {
+        managed: managed && account.is_some(),
+        account,
+        locked: i.local.locked,
+        locked_available: state.creds.persistent(),
+        devices: i.local.devices.clone(),
+    })
+}
+
+/// Speichert den Zugang. Ohne Passwort bleibt das bisherige, sofern Server
+/// und Benutzer gleich sind.
+#[tauri::command]
+pub async fn phone_account_save(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    account: SipAccount,
+    password: Option<String>,
+) -> CmdResult<PhoneSettings> {
+    let password = password.filter(|p| !p.is_empty()).map(Zeroizing::new);
+    let st = Arc::clone(&state);
+    crate::blocking(move || {
+        unlocked_db(&st)?
+            .run(|c| autoconfig::ensure_not_managed_sip(c))
+            .map_err(kern)?;
+        let account = account.validate().map_err(kern)?;
+        let password = match password {
+            Some(p) => p,
+            None => st
+                .creds
+                .load(&CredentialKey::sip(&account))
+                .map_err(kern)?
+                .ok_or_else(|| "Bitte das SIP-Passwort eingeben.".to_owned())?,
+        };
+        save_account(&st, &account, &password)
+    })
+    .await?;
+    refresh(&app).await;
+    phone_settings_get(state)
+}
+
+#[tauri::command]
+pub async fn phone_account_remove(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<PhoneSettings> {
+    let st = Arc::clone(&state);
+    crate::blocking(move || {
+        unlocked_db(&st)?
+            .run(|c| autoconfig::ensure_not_managed_sip(c))
+            .map_err(kern)?;
+        delete_account(&st)
+    })
+    .await?;
+    refresh(&app).await;
+    phone_settings_get(state)
+}
+
+/// Tongeräte und Verhalten im gesperrten Zustand (auch bei Vorgabe durch den
+/// Relay frei wählbar).
+#[tauri::command]
+pub async fn phone_local_set(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    locked: bool,
+    devices: Devices,
+) -> CmdResult<PhoneSettings> {
+    unlocked_db(&state)?;
+    let dir = crate::appdirs::config(&app).map_err(|_| "Interner Fehler.".to_owned())?;
+    {
+        let mut i = state.phone.lock();
+        i.local.locked = locked;
+        i.local.devices = devices.clone();
+        if !locked {
+            i.local.account = None;
+        }
+        crate::notify::write_json(&dir, FILE, &i.local)
+            .map_err(|_| "Die Einstellung konnte nicht gespeichert werden.".to_owned())?;
+        if let Some(a) = &i.audio {
+            a.set_devices(devices);
+        }
+    }
+    refresh(&app).await;
+    phone_settings_get(state)
+}
+
+#[tauri::command]
+pub async fn phone_devices(state: State<'_, Arc<AppState>>) -> CmdResult<DeviceList> {
+    unlocked_db(&state)?;
+    let audio = state.phone.audio()?;
+    crate::blocking(move || Ok(audio.list())).await
+}
+
+/// Spielt kurz den Klingelton über das gewählte Gerät.
+#[tauri::command]
+pub async fn phone_test_sound(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    unlocked_db(&state)?;
+    let busy = || state.phone.lock().snapshot.call.is_some();
+    if busy() {
+        return Err("Während eines Anrufs nicht möglich.".into());
+    }
+    let audio = state.phone.audio()?;
+    audio.tone(Some(Tone::Ring));
+    tokio::time::sleep(TEST_SOUND).await;
+    // Kam inzwischen ein Anruf, gehört der Ton ihm.
+    if !busy() {
+        audio.tone(None);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn phone_contacts(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<PhoneContact>> {
+    let d = unlocked_db(&state)?;
+    crate::blocking(move || d.run(|c| sip::contacts(c)).map_err(kern)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRow {
+    #[serde(flatten)]
+    entry: HistoryEntry,
+    /// Name aus den Kontakten (aktueller Stand).
+    name: Option<String>,
+}
+
+#[tauri::command]
+pub async fn phone_history(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<HistoryRow>> {
+    let d = unlocked_db(&state)?;
+    crate::blocking(move || {
+        d.run(|c| {
+            let h = sip::history(c)?;
+            let numbers: Vec<String> = h.iter().map(|e| e.number.clone()).collect();
+            let names = sip::names(c, &numbers)?;
+            Ok(h.into_iter()
+                .zip(names)
+                .map(|(entry, name)| HistoryRow { entry, name })
+                .collect())
+        })
+        .map_err(kern)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn phone_history_clear(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    unlocked_db(&state)?
+        .run(|c| sip::clear_history(c))
+        .map_err(kern)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use telefon::CallInfo;
+
+    fn ringing() -> Inner {
+        Inner {
+            snapshot: Snapshot {
+                registration: Registration::Online,
+                call: Some(CallInfo {
+                    id: 7,
+                    incoming: true,
+                    number: "+4930123456".into(),
+                    remote_name: Some("Erika Netz".into()),
+                    phase: Phase::Incoming,
+                    since: None,
+                    muted: false,
+                }),
+            },
+            name: Some((7, 3, Some("Erika Muster".into()))),
+            ..Default::default()
+        }
+    }
+
+    /// Gesperrt erscheint die Nummer, aber weder der Name aus den Kontakten
+    /// noch der aus dem Netz.
+    #[test]
+    fn gesperrt_ohne_namen() {
+        let i = ringing();
+        let open = view(&i, Some(3)).call.unwrap();
+        assert_eq!(open.name.as_deref(), Some("Erika Muster"));
+        for v in [view(&i, None), view(&i, Some(4))] {
+            assert_eq!(v.call.as_ref().unwrap().name, None);
+        }
+        let s = serde_json::to_string(&view(&i, None)).unwrap();
+        assert!(s.contains("+4930123456") && !s.contains("Erika"), "{s}");
+        // Der Name gilt nur für den Anruf, zu dem er gesucht wurde.
+        let mut i = ringing();
+        i.snapshot.call.as_mut().unwrap().id = 8;
+        assert_eq!(view(&i, Some(3)).call.unwrap().name, None);
+    }
+
+    #[test]
+    fn meldungstexte() {
+        assert_eq!(who("030", Some("Erika")), "Erika (030)");
+        assert_eq!(who("030", None), "030");
+        assert_eq!(who("", None), "Unbekannte Nummer");
+    }
+
+    #[test]
+    fn datei_wird_geprueft() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(FILE);
+        assert_eq!(Local::load(dir.path()), Local::default());
+        let write = |s: &str| std::fs::write(&p, s).unwrap();
+        write(
+            r#"{"locked":true,"account":{"server":"sip.example.org","port":5060,"username":"200"}}"#,
+        );
+        assert_eq!(
+            Local::load(dir.path()).account.unwrap().server,
+            "sip.example.org"
+        );
+        write(
+            r#"{"locked":true,"account":{"server":"sip.example.org\r\nx","port":5060,"username":"200"}}"#,
+        );
+        assert!(Local::load(dir.path()).account.is_none());
+        write("kaputt");
+        assert_eq!(Local::load(dir.path()), Local::default());
+    }
+}

@@ -246,7 +246,7 @@
   <section class="autocfg" aria-labelledby="autocfg-titel" data-testid="relay-config">
     <h3 id="autocfg-titel">Konfiguration vom Relay</h3>
     <p class="hint">
-      Lädt Mailkonten, Kalender- und Kontaktserver und die Meetling-Adresse vom Relay und richtet sie ein. Passwörter kommen in den
+      Lädt Mailkonten, Kalender- und Kontaktserver, die Meetling-Adresse und den Telefonzugang (SIP) vom Relay und richtet sie ein. Passwörter kommen in den
       Schlüsselbund. So eingerichtete Einträge sind schreibgeschützt; eigene Konten bleiben unverändert.
     </p>
     {#if !hasToken}
@@ -267,6 +267,9 @@
           {#each preview.dav as d (d.id)}
             <li>Kalender und Kontakte <b>{d.name}</b> ({d.url}){d.exists ? " – wird aktualisiert" : ""}</li>
           {/each}
+          {#if preview.sip}
+            <li>Telefon (SIP) <b>{preview.sip.username}</b> ({preview.sip.server}){preview.sip.exists ? " – wird aktualisiert" : ""}</li>
+          {/if}
           {#if preview.meetling}
             <li data-testid="relay-config-meetling">Meetling-Adresse <b>{preview.meetling}</b>, danach nicht änderbar. Eine Anmeldung bei einer anderen Adresse wird entfernt.</li>
           {/if}
@@ -274,7 +277,7 @@
         {#if preview.released > 0}
           <p class="hint">{preview.released} bisher vom Relay eingerichtete Einträge sind nicht mehr enthalten. Sie bleiben erhalten und sind danach wieder bearbeitbar.</p>
         {/if}
-        <p class="hint">Vor dem Speichern meldet sich die App bei jedem Server an. Danach startet sie neu.</p>
+        <p class="hint">Vor dem Speichern meldet sich die App bei jedem Mail- und Kalenderserver an. Danach startet sie neu.</p>
         <div class="actions">
           <button type="button" disabled={cfgBusy} onclick={applyConfig} data-testid="relay-config-anwenden">
             {cfgBusy ? "Wird angewendet …" : "Anwenden und neu starten"}

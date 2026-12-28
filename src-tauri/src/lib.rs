@@ -21,6 +21,7 @@ mod mailto;
 mod meetling;
 mod notify;
 mod outbox;
+mod phone;
 mod reactions;
 mod relay;
 mod tray;
@@ -72,6 +73,8 @@ pub(crate) struct AppState {
     pub(crate) compose_drop: std::sync::Mutex<Option<String>>,
     /// Benachrichtigungen (neue Mails, Erinnerungen).
     pub(crate) notify: notify::Notifier,
+    /// Telefon (SIP).
+    pub(crate) phone: phone::PhoneState,
     /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
     pub(crate) html_views: html::Views,
     /// Ordner für im Standardprogramm geöffnete Anhänge (#153); wird beim
@@ -307,6 +310,7 @@ pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>, session: u64) 
     // (Konzept Kap. 2).
     outbox::recover(state);
     drafts::purge_orphans(state);
+    phone::unlocked(&app);
     let st = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
         // Remote-Wipe zuerst: nichts abgleichen, was gelöscht werden soll.
@@ -315,6 +319,7 @@ pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>, session: u64) 
             return;
         }
         notify::refresh(&app);
+        phone::refresh(&app).await;
         mail::sync_all(&app, &st).await;
         dav::sync_all(&app, &st).await;
         notify::refresh(&app);
@@ -613,6 +618,7 @@ pub fn run() {
                 autoconfig: Default::default(),
                 compose_drop: Default::default(),
                 notify: Default::default(),
+                phone: Default::default(),
                 html_views: Default::default(),
                 open_dir,
             });
@@ -631,6 +637,7 @@ pub fn run() {
             // mailto-Links (beim Start übergeben oder später).
             mailto::init(app.handle());
             notify::init(app.handle());
+            phone::init(app.handle());
             tray::init(app.handle());
             // Autostart: ausgeblendet starten (nur mit Tray, sonst sichtbar).
             if tray::active()
@@ -748,6 +755,22 @@ pub fn run() {
             meetling::meetling_logout,
             meetling::meetling_servers,
             meetling::meetling_create,
+            phone::phone_status,
+            phone::phone_answer,
+            phone::phone_hangup,
+            phone::phone_mute,
+            phone::phone_key,
+            phone::phone_dial,
+            phone::phone_retry,
+            phone::phone_settings_get,
+            phone::phone_account_save,
+            phone::phone_account_remove,
+            phone::phone_local_set,
+            phone::phone_devices,
+            phone::phone_test_sound,
+            phone::phone_contacts,
+            phone::phone_history,
+            phone::phone_history_clear,
             ui::flag_color_get,
             ui::flag_color_set,
             ui::work_hours_get,
@@ -863,11 +886,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Fehler beim Starten der Anwendung")
         .run(|app, event| {
-            // Beim Beenden: Klartextkopien geöffneter Anhänge entfernen (#153).
+            // Beim Beenden: Klartextkopien geöffneter Anhänge entfernen
+            // (#153), Telefon abmelden.
             if let tauri::RunEvent::Exit = event
                 && let Some(state) = app.try_state::<Arc<AppState>>()
             {
                 let _ = mailkern::viewer::clear(&state.open_dir);
+                phone::shutdown(&state);
             }
         });
 }

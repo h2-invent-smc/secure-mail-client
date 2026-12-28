@@ -1,0 +1,69 @@
+# Telefon (SIP)
+
+Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der eigenen Anlage.
+
+## Einrichten
+
+1. Einstellungen → Telefon: Server, Benutzername oder Rufnummer und Passwort eintragen. Weicht der Benutzername der Anmeldung oder die SIP-Domain ab, stehen die Felder unter „Weitere Angaben“.
+2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
+3. Im Reiter Telefon steht „Angemeldet“, sobald der Anbieter die Anmeldung bestätigt hat.
+
+## Telefonieren
+
+- Nummer wählen oder einen Namen aus den Kontakten suchen. Auch in der Kontaktansicht lässt sich eine Nummer anrufen.
+- Bei einem eingehenden Anruf klingelt die App und zeigt eine Mitteilung des Systems. Den Namen findet sie über die Nummer in den Kontakten; `030 …`, `0049 30 …` und `+49 30 …` gelten als gleich. Nummern mit führender `0` zählen als deutsche Nummern.
+- Im Gespräch: stummschalten, Tasten senden, auflegen.
+- Es gibt ein Gespräch zur Zeit. Weitere Anrufer hören besetzt und stehen als verpasst in der Anrufliste.
+- Headset benutzen: Die App unterdrückt kein Echo.
+
+## Gesperrt
+
+- Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
+- Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
+- Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
+- Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab.
+
+## Verbindung und Schutz
+
+- **Direkt über UDP:** Anmeldung und Gespräche laufen nie durch den Relay, auch wenn er eingeschaltet ist. Anbieter und Netz sehen die IP-Adresse des Geräts.
+- **Nicht verschlüsselt:** SIP über UDP und RTP lassen sich auf dem Weg zum Anbieter mitlesen: wer mit wem telefoniert und das Gespräch selbst. Das Passwort wird nicht übertragen, nur eine MD5-Antwort (Digest). Wer sie mitliest, kann schwache Passwörter erraten; deshalb ein langes, eigenes Passwort verwenden.
+- **Nur der eingetragene Server:** SIP-Pakete von anderen Adressen werden verworfen, Anfragen gehen nur an ihn, Umleitungen und Weiterleitungen werden nicht befolgt. Ton wird nur von der vereinbarten Adresse angenommen.
+- **Mikrofon** nur im Gespräch: Beim Klingeln ist es aus, stummgeschaltet wird Stille gesendet.
+- **Falsches Passwort:** Nach einer Ablehnung versucht es die App nicht von selbst erneut, damit der Anbieter den Zugang nicht sperrt.
+- **Speicherorte:** Zugang und Anrufliste (höchstens 200 Einträge) im Tresor, Passwort im Schlüsselbund. Beides ist nicht in der Sicherungsdatei.
+- **Codecs:** G.711 (A-law, µ-law), Tasten nach RFC 4733.
+
+Firewall: ausgehend UDP zum SIP-Port des Anbieters (meist 5060) und zu den von ihm genannten RTP-Ports. Feste eingehende Ports braucht die App nicht. Hinter NAT muss der Anbieter den Ton an die Absenderadresse zurückschicken, wie es bei den meisten üblich ist; STUN gibt es nicht.
+
+## Vorgabe durch den Relay
+
+Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern (`smc-config.v6`, [PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-relay/blob/main/PROTOCOL.md)):
+
+```json
+{
+  "version": 6,
+  "accounts": [],
+  "dav": [],
+  "sip": {
+    "server": "sip.example.org",
+    "port": 5060,
+    "domain": "example.org",
+    "username": "200",
+    "auth_username": "erika200",
+    "password": "…",
+    "display_name": "Erika Beispiel"
+  }
+}
+```
+
+- Pflicht sind `server`, `username` und `password`. Version 6 enthält alles aus Version 5, also auch `meetling`.
+- Nach dem Anwenden ist der Zugang schreibgeschützt; das setzt der Kern durch. Ein selbst eingetragener Zugang wird ersetzt. Tongeräte und das Verhalten bei Sperre bleiben wählbar.
+- Fehlt `sip` beim nächsten Anwenden, bleibt der Zugang erhalten und ist wieder bearbeitbar.
+- Remote-Wipe „bereitgestellte Konten“ entfernt auch diesen Zugang.
+- Ältere Clients lehnen Version 6 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
+
+## Grenzen
+
+Kein SIP über TLS, kein SRTP, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
+
+Für signierte macOS-Builds mit Hardened Runtime wird zusätzlich das Recht `com.apple.security.device.audio-input` nötig.

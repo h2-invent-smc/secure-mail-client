@@ -67,6 +67,19 @@ impl CredentialKey {
         CredentialKey(format!("meetling/{}", base.as_str()))
     }
 
+    /// Passwort des SIP-Zugangs, gebunden an Server, Port, Domain und
+    /// Benutzer: Es dient nie der Anmeldung an einem anderen Server.
+    pub fn sip(a: &crate::sip::SipAccount) -> CredentialKey {
+        CredentialKey(format!(
+            "sip/{}:{}/{}/{}/{}",
+            a.server,
+            a.port,
+            a.domain.as_deref().unwrap_or_default(),
+            a.username,
+            a.auth_username.as_deref().unwrap_or_default()
+        ))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -72,7 +72,7 @@ pub async fn relay_config_fetch(
     let cfg = relay_config(&app, &state)?;
     let data = crate::cancellable(&state, relay::fetch_config(&cfg)).await?;
     let parsed = match autoconfig::parse_fetched(&data, cfg.token()).map_err(kern)? {
-        autoconfig::Fetched::Config(c) => c,
+        autoconfig::Fetched::Config(c) => *c,
         // Remote-Wipe (Feature 40): Anweisung über denselben geprüften Kanal.
         autoconfig::Fetched::SealedWipe(order) => {
             // #184: Meldung nach dem tatsächlichen Ergebnis.
@@ -243,6 +243,25 @@ pub async fn relay_config_apply(
         });
     }
 
+    // SIP-Zugang: ersetzt einen selbst eingetragenen. Ob die Anmeldung
+    // gelingt, zeigt der Reiter Telefon.
+    let sip_before = m.sip;
+    m.sip = false;
+    if let Some(s) = cfg.sip {
+        let name = format!("{}@{}", s.account.username, s.account.server);
+        let st = Arc::clone(&state);
+        let r =
+            crate::blocking(move || crate::phone::save_account(&st, &s.account, &s.password)).await;
+        m.sip = r.is_ok() || sip_before;
+        entries.push(ApplyEntry {
+            kind: "sip",
+            id: "sip".into(),
+            name,
+            ok: r.is_ok(),
+            error: r.err(),
+        });
+    }
+
     // Meetling-Adresse: vorgeben oder (nicht mehr enthalten) freigeben. Eine
     // Anmeldung bei einer anderen Installation wird vorher entfernt; gelingt
     // das nicht, gilt die Vorgabe trotzdem.
@@ -281,8 +300,11 @@ pub async fn relay_config_apply(
     }
     m.accounts.retain(|k, _| keep_acc.contains(&k));
     m.dav.retain(|k, _| keep_dav.contains(&k));
-    let released = before - m.accounts.len() - m.dav.len() + usize::from(meetling_released);
+    let released = before - m.accounts.len() - m.dav.len()
+        + usize::from(sip_before && !m.sip)
+        + usize::from(meetling_released);
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
+    crate::phone::refresh(&app).await;
     // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
     // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.
     if entries.iter().any(|e| e.ok) {
@@ -296,6 +318,7 @@ pub async fn relay_config_apply(
 pub struct ManagedIds {
     accounts: Vec<String>,
     dav: Vec<String>,
+    sip: bool,
 }
 
 /// Vom Relay eingerichtete Konten und DAV-Konten (für die Kennzeichnung).
@@ -305,11 +328,14 @@ pub fn relay_managed(state: State<'_, Arc<AppState>>) -> CmdResult<ManagedIds> {
     Ok(ManagedIds {
         accounts: m.accounts.into_values().collect(),
         dav: m.dav.into_values().collect(),
+        sip: m.sip,
     })
 }
 
 /// Schritt 3: App neu starten.
 #[tauri::command]
 pub fn app_restart(app: AppHandle) {
-    app.restart();
+    // Nicht `restart()`: Das überspringt im Hauptthread das Aufräumen beim
+    // Beenden (geöffnete Anhänge, Abmelden des Telefons).
+    app.request_restart();
 }

@@ -88,7 +88,7 @@ impl NotifyPrefs {
 }
 
 /// Liest eine kleine JSON-Datei; fehlt sie oder ist sie ungültig: Standard.
-fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
     std::fs::metadata(path)
         .ok()
         .filter(|m| m.len() <= MAX_FILE)
@@ -98,7 +98,7 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
 }
 
 /// Schreibt atomar (temporäre Datei, dann Umbenennen).
-fn write_json<T: Serialize>(dir: &Path, name: &str, v: &T) -> std::io::Result<()> {
+pub(crate) fn write_json<T: Serialize>(dir: &Path, name: &str, v: &T) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{name}.tmp"));
     std::fs::write(
@@ -275,7 +275,7 @@ fn mailkern_sender(from: &str) -> String {
     }
 }
 
-fn short(s: &str, max: usize) -> String {
+pub(crate) fn short(s: &str, max: usize) -> String {
     let clean: String = s
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
@@ -346,7 +346,7 @@ fn config_dir(app: &AppHandle) -> Option<PathBuf> {
     crate::appdirs::config(app).ok()
 }
 
-fn show(app: &AppHandle, title: &str, body: &str) {
+pub(crate) fn show(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     let _ = app.notification().builder().title(title).body(body).show();
 }
@@ -356,7 +356,7 @@ fn show(app: &AppHandle, title: &str, body: &str) {
 /// Verbindungs-Mutex des Tresors ([`tresor::Vault::while_session`]); eine
 /// Sperre kann nicht zwischen Prüfung und Anzeige fallen. `false`: nichts
 /// angezeigt.
-fn show_in_session(app: &AppHandle, session: u64, title: &str, body: &str) -> bool {
+pub(crate) fn show_in_session(app: &AppHandle, session: u64, title: &str, body: &str) -> bool {
     let state = app.state::<Arc<AppState>>();
     let Some(vault) = state.vault() else {
         return false;

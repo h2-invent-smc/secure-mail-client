@@ -662,6 +662,101 @@ export const meetlingLogout = (everywhere: boolean) => invoke<MeetlingStatus>("m
 export const meetlingServers = () => invoke<MeetlingServer[]>("meetling_servers");
 export const meetlingCreate = (serverId: string) => invoke<MeetlingConference>("meetling_create", { serverId });
 
+// ---------------------------------------------------------------- Telefon
+
+export type PhoneRegistration =
+  | { state: "off" }
+  | { state: "connecting" }
+  | { state: "online" }
+  | { state: "failed"; rejected: boolean; reason: string };
+export type CallPhase = "incoming" | "answering" | "dialing" | "ringing" | "active" | "held";
+export interface PhoneCall {
+  id: number;
+  incoming: boolean;
+  /** Leer: unterdrückt. */
+  number: string;
+  /** Aus den Kontakten; gesperrt immer null. */
+  name: string | null;
+  /** Vom Netz geliefert, nicht vertrauenswürdig; gesperrt immer null. */
+  remoteName: string | null;
+  phase: CallPhase;
+  /** Unix-Zeit der Annahme. */
+  since: number | null;
+  muted: boolean;
+}
+export interface PhoneView {
+  /** Das Telefon läuft (Zugang und Passwort vorhanden). */
+  configured: boolean;
+  registration: PhoneRegistration;
+  call: PhoneCall | null;
+}
+export type CallOutcome = "answered" | "missed" | "declined" | "cancelled" | "busy" | "noAnswer" | "notFound" | "failed";
+export interface SipAccount {
+  server: string;
+  port: number;
+  domain: string | null;
+  username: string;
+  authUsername: string | null;
+  displayName: string | null;
+}
+/** Gewählte Geräte; null: Standard des Systems. */
+export interface PhoneDeviceChoice {
+  microphone: string | null;
+  speaker: string | null;
+  ringer: string | null;
+}
+export interface PhoneDeviceList {
+  inputs: { id: string; name: string }[];
+  outputs: { id: string; name: string }[];
+}
+export interface PhoneSettings {
+  account: SipAccount | null;
+  /** Vom Relay vorgegeben: nicht änderbar. */
+  managed: boolean;
+  /** Anrufe auch gesperrt melden und annehmen. */
+  locked: boolean;
+  lockedAvailable: boolean;
+  devices: PhoneDeviceChoice;
+}
+export interface PhoneContact {
+  id: number;
+  name: string;
+  phones: { kind: EntryKind; value: string }[];
+}
+export interface PhoneHistoryRow {
+  incoming: boolean;
+  number: string;
+  name: string | null;
+  remoteName: string | null;
+  at: number;
+  seconds: number;
+  outcome: CallOutcome;
+}
+export const phoneStatus = () => invoke<PhoneView>("phone_status");
+export const phoneAnswer = (id: number) => invoke<void>("phone_answer", { id });
+export const phoneHangup = (id: number) => invoke<void>("phone_hangup", { id });
+export const phoneMute = (id: number, on: boolean) => invoke<void>("phone_mute", { id, on });
+export const phoneKey = (id: number, key: string) => invoke<void>("phone_key", { id, key });
+export const phoneDial = (number: string) => invoke<void>("phone_dial", { number });
+export const phoneRetry = () => invoke<void>("phone_retry");
+export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get");
+/** Ohne Passwort bleibt das gespeicherte (nur bei gleichem Server und Benutzer). */
+export const phoneAccountSave = (account: SipAccount, password: string | null) =>
+  invoke<PhoneSettings>("phone_account_save", { account, password });
+export const phoneAccountRemove = () => invoke<PhoneSettings>("phone_account_remove");
+export const phoneLocalSet = (locked: boolean, devices: PhoneDeviceChoice) =>
+  invoke<PhoneSettings>("phone_local_set", { locked, devices });
+export const phoneDevices = () => invoke<PhoneDeviceList>("phone_devices");
+export const phoneTestSound = () => invoke<void>("phone_test_sound");
+export const phoneContacts = () => invoke<PhoneContact[]>("phone_contacts");
+export const phoneHistory = () => invoke<PhoneHistoryRow[]>("phone_history");
+export const phoneHistoryClear = () => invoke<void>("phone_history_clear");
+export const onPhoneState = (cb: (v: PhoneView) => void): Promise<UnlistenFn> =>
+  listen<PhoneView>("telefon-status", (e) => cb(e.payload));
+export const onPhoneEnded = (cb: (e: { incoming: boolean; outcome: CallOutcome }) => void): Promise<UnlistenFn> =>
+  listen<{ incoming: boolean; outcome: CallOutcome }>("telefon-beendet", (e) => cb(e.payload));
+export const onPhoneHistory = (cb: () => void): Promise<UnlistenFn> => listen("telefon-anrufliste", () => cb());
+
 /** Vorbelegung aus einem mailto-Link (im Kern geprüft). */
 export interface MailtoDraft {
   to: string;
@@ -1385,18 +1480,20 @@ export const relayProbe = () => invoke<RelayStatus>("relay_probe");
 export interface RelayConfigPreview {
   accounts: { id: string; name: string; email: string; imap: string; smtp: string; aliases: string[]; exists: boolean }[];
   dav: { id: string; name: string; url: string; exists: boolean }[];
+  /** SIP-Zugang (ab smc-config.v6). */
+  sip?: { server: string; username: string; exists: boolean } | null;
   /** Vorgegebene Meetling-Adresse (ab smc-config.v5). */
   meetling?: string | null;
   released: number;
 }
 export interface RelayConfigReport {
-  entries: { kind: "account" | "dav" | "meetling"; id: string; name: string; ok: boolean; error: string | null }[];
+  entries: { kind: "account" | "dav" | "meetling" | "sip"; id: string; name: string; ok: boolean; error: string | null }[];
   released: number;
 }
 export const relayConfigFetch = () => invoke<RelayConfigPreview>("relay_config_fetch");
 export const relayConfigApply = () => invoke<RelayConfigReport>("relay_config_apply");
 /** Lokale Kennungen der vom Relay eingerichteten (schreibgeschützten) Einträge. */
-export const relayManaged = () => invoke<{ accounts: string[]; dav: string[] }>("relay_managed");
+export const relayManaged = () => invoke<{ accounts: string[]; dav: string[]; sip?: boolean }>("relay_managed");
 export const appRestart = () => invoke<void>("app_restart");
 /** Remote-Wipe (Feature 40): Umfang laut Relay. */
 export type WipeScope = "managed" | "all";

@@ -1,0 +1,24 @@
+[package]
+name = "telefon"
+description = "SIP-Telefon des Secure Mailclient: Anmeldung, Anrufe, Ton (SIP und RTP über UDP)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+# SIP-Protokoll (RFC 3261) mit Digest-Anmeldung; nur UDP, ohne TLS,
+# WebSocket und eigene DNS-Auflösung.
+rsipstack = { version = "0.8.13", default-features = false, features = ["platform-tokio"] }
+# Mikrofon und Lautsprecher (CoreAudio, WASAPI, PulseAudio/PipeWire, ALSA).
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
+async-trait = "0.1"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["net", "time", "rt", "macros", "sync"] }
+tokio-util = "0.7"
+zeroize = "1.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "time", "rt-multi-thread", "macros", "sync"] }
