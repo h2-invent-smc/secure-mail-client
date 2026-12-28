@@ -4,6 +4,7 @@
   // Getrennt heißt: keine Verbindungen, auch keine direkten.
   import { onMount } from "svelte";
   import * as api from "./api";
+  import StatusDot from "./StatusDot.svelte";
 
   let status = $state<api.RelayStatus | null>(null);
 
@@ -13,6 +14,7 @@
     connected: "Relay verbunden",
     disconnected: "Relay getrennt",
   };
+  const TONE = { off: "neutral", unknown: "neutral", connected: "ok", disconnected: "bad" } as const;
 
   const title = $derived.by(() => {
     if (!status) return "";
@@ -48,8 +50,7 @@
 
 {#if status}
   <span class="relay {status.state}" role="status" title={title} data-testid="relay-status">
-    <span class="dot" aria-hidden="true"></span>
-    <span class="text">{LABEL[status.state]}</span>
+    <StatusDot tone={TONE[status.state]} text={LABEL[status.state]} />
   </span>
 {:else}
   <span class="relay"></span>
@@ -62,26 +63,5 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-  }
-  .text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .dot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-2);
-  }
-  .connected .dot {
-    background: var(--ok);
-  }
-  .disconnected .dot {
-    background: var(--danger);
-  }
-  .disconnected .text {
-    color: var(--danger);
   }
 </style>

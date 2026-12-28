@@ -36,6 +36,9 @@ use crate::sdp::{self, Remote};
 
 /// Gewünschte Dauer der Anmeldung.
 const EXPIRES: u32 = 300;
+/// Verlängert wird spätestens nach dieser Zeit, damit ein Ausfall des Servers
+/// bald in der Statusanzeige steht.
+const RENEW_LIMIT: u32 = 60;
 /// Hält die NAT-Zuordnung offen, damit Anrufe ankommen.
 const KEEPALIVE: Duration = Duration::from_secs(20);
 /// Prüftakt für Netzwechsel und Ruhezustand.
@@ -253,7 +256,11 @@ async fn supervise(
     let publish = Publisher { observer, state };
     let mut failures = 0u32;
     loop {
-        publish.registration(Registration::Connecting);
+        // Nach einem Fehler bleibt er stehen, bis ein Versuch gelingt: Sonst
+        // stünde bei einem Ausfall meist „wird verbunden“ da.
+        if failures == 0 {
+            publish.registration(Registration::Connecting);
+        }
         let end = match Session::open(&account, &audio, &publish).await {
             Ok(mut s) => {
                 let end = s.run(&mut rx).await;
@@ -608,7 +615,11 @@ impl<'a> Session<'a> {
                         return End::Stop(Some(done));
                     }
                     Some(Cmd::Retry) => {
-                        if renew.is_none() { self.register(); }
+                        if renew.is_none() {
+                            self.publish.registration(Registration::Connecting);
+                            // Sonst läuft schon ein Versuch.
+                            if restart.is_some() { self.register(); }
+                        }
                     }
                     Some(c) => self.command(c).await,
                 },
@@ -623,7 +634,7 @@ impl<'a> Session<'a> {
                             Ok(expires) => {
                                 self.was_online = true;
                                 restart = None;
-                                let secs = (expires.clamp(30, 3600) * 3 / 4).max(20);
+                                let secs = (expires.clamp(30, 3600) * 3 / 4).clamp(20, RENEW_LIMIT);
                                 renew = Some(Instant::now() + Duration::from_secs(u64::from(secs)));
                                 self.publish.registration(Registration::Online);
                             }

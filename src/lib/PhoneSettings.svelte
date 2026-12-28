@@ -3,7 +3,7 @@
   // gesperrten Zustand. Vom Relay vorgegeben: Zugang nur lesbar.
   import { onMount } from "svelte";
   import * as api from "./api";
-  import { phone, registrationText } from "./telephony.svelte";
+  import PhoneStatus from "./PhoneStatus.svelte";
 
   let settings = $state<api.PhoneSettings | null>(null);
   let devices = $state<api.PhoneDeviceList | null>(null);
@@ -20,8 +20,6 @@
   let askRemove = $state(false);
   let error = $state("");
   let info = $state("");
-
-  const reg = $derived(phone.view.registration);
 
   function apply(s: api.PhoneSettings) {
     settings = s;
@@ -109,9 +107,7 @@
 <div class="cards">
   <section class="card" aria-labelledby="telefon-titel">
     <h2 id="telefon-titel">SIP-Zugang</h2>
-    {#if settings?.account}
-      <p class="hint" class:bad={reg.state === "failed"} role="status" data-testid="telefon-anmeldung">{registrationText(reg)}</p>
-    {/if}
+    {#if settings?.account}<PhoneStatus />{/if}
     {#if settings?.managed && settings.account}
       <p class="managed" data-testid="telefon-verwaltet">Vom Relay vorgegeben und hier nicht änderbar.</p>
       <dl>
@@ -253,9 +249,6 @@
     gap: var(--sp-2);
     font-size: var(--fs-base);
     color: var(--text);
-  }
-  .bad {
-    color: var(--danger);
   }
   .managed {
     padding: var(--sp-2) var(--sp-3);

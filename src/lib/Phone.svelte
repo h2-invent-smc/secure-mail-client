@@ -6,8 +6,9 @@
   import { initials, listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
-  import { duration, KEYS, phone, registrationText } from "./telephony.svelte";
+  import { duration, KEYS, phone } from "./telephony.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
+  import PhoneStatus from "./PhoneStatus.svelte";
   import RelayStatus from "./RelayStatus.svelte";
   import Splitter from "./Splitter.svelte";
 
@@ -201,30 +202,29 @@
 
   <Splitter value={prefs.listWidth} min={LIST_MIN} max={LIST_MAX} defaultValue={LIST_DEFAULT} onchange={(w, commit) => prefs.setListWidth(w, commit)} />
 
-  <section class="dial" aria-label="Wählen">
-    {#if !view.configured && hasAccount !== null}
-      <div class="empty" data-testid="telefon-leer">
-        <Icon name="phone" size="l" />
-        <p>{hasAccount ? "Das SIP-Passwort fehlt. Bitte gib es in den Einstellungen erneut ein." : "Noch kein SIP-Zugang eingerichtet."}</p>
-        <button type="button" onclick={() => onsettings("telefon")} data-testid="telefon-einrichten">Einrichten …</button>
-      </div>
-    {:else if view.configured}
-      <p class="state" class:bad={view.registration.state === "failed"} role="status" data-testid="telefon-zustand">{registrationText(view.registration)}</p>
-      {#if view.registration.state === "failed"}
-        <button type="button" class="small secondary retry" onclick={() => void api.phoneRetry().catch((e) => (error = api.errorText(e)))}>Erneut versuchen</button>
-      {/if}
-      <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
-        <label>
-          <span class="sr-only">Nummer oder Name</span>
-          <input type="text" inputmode="tel" autocomplete="off" spellcheck="false" maxlength="60" placeholder="Nummer oder Name" bind:value={entry} bind:this={field} data-testid="telefon-nummer" />
-        </label>
-        {#if hits.length > 0}<ul class="rows hits" aria-label="Passende Kontakte">{@render contactRows(hits)}</ul>{/if}
-        <div class="keys" role="group" aria-label="Wähltasten">
-          {#each KEYS as k (k)}<button type="button" class="secondary" onclick={() => press(k)}>{k}</button>{/each}
+  <section class="right" aria-label="Wählen">
+    <div class="dial">
+      {#if !view.configured && hasAccount !== null}
+        <div class="empty" data-testid="telefon-leer">
+          <Icon name="phone" size="l" />
+          <p>{hasAccount ? "Das SIP-Passwort fehlt. Bitte gib es in den Einstellungen erneut ein." : "Noch kein SIP-Zugang eingerichtet."}</p>
+          <button type="button" onclick={() => onsettings("telefon")} data-testid="telefon-einrichten">Einrichten …</button>
         </div>
-        <button type="submit" class="go" disabled={!canCall || !entry.trim()} data-testid="telefon-anrufen"><Icon name="phone" /> Anrufen</button>
-      </form>
-    {/if}
+      {:else if view.configured}
+        <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
+          <label>
+            <span class="sr-only">Nummer oder Name</span>
+            <input type="text" inputmode="tel" autocomplete="off" spellcheck="false" maxlength="60" placeholder="Nummer oder Name" bind:value={entry} bind:this={field} data-testid="telefon-nummer" />
+          </label>
+          {#if hits.length > 0}<ul class="rows hits" aria-label="Passende Kontakte">{@render contactRows(hits)}</ul>{/if}
+          <div class="keys" role="group" aria-label="Wähltasten">
+            {#each KEYS as k (k)}<button type="button" class="secondary" onclick={() => press(k)}>{k}</button>{/each}
+          </div>
+          <button type="submit" class="go" disabled={!canCall || !entry.trim()} data-testid="telefon-anrufen"><Icon name="phone" /> Anrufen</button>
+        </form>
+      {/if}
+    </div>
+    {#if view.configured}<div class="foot center"><PhoneStatus footer /></div>{/if}
   </section>
 </div>
 
@@ -274,6 +274,12 @@
   .item[aria-current="page"] {
     background: var(--sel-bg);
     color: var(--on-accent);
+  }
+  /* Alle drei Fußzeilen gleich hoch, damit ihre Linie durchläuft. */
+  .foot,
+  .bottom {
+    box-sizing: border-box;
+    min-height: 44px;
   }
   .foot {
     flex: none;
@@ -398,7 +404,17 @@
     padding: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--line);
   }
+  .foot.center {
+    justify-content: center;
+  }
+  .right {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
   .dial {
+    flex: 1;
     min-height: 0;
     overflow-y: auto;
     display: grid;
@@ -439,19 +455,6 @@
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
-  }
-  .state {
-    margin: 0;
-    max-width: 300px;
-    text-align: center;
-    color: var(--text-2);
-    font-size: var(--fs-s);
-  }
-  .bad {
-    color: var(--danger);
-  }
-  .retry {
-    justify-self: center;
   }
   .empty {
     display: grid;
