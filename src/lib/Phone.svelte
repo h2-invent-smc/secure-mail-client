@@ -6,8 +6,9 @@
   import { initials, listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
-  import { duration, KEYS, phone, registrationText } from "./telephony.svelte";
+  import { duration, KEYS, phone } from "./telephony.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
+  import PhoneStatus from "./PhoneStatus.svelte";
   import RelayStatus from "./RelayStatus.svelte";
   import Splitter from "./Splitter.svelte";
 
@@ -209,10 +210,6 @@
         <button type="button" onclick={() => onsettings("telefon")} data-testid="telefon-einrichten">Einrichten …</button>
       </div>
     {:else if view.configured}
-      <p class="state" class:bad={view.registration.state === "failed"} role="status" data-testid="telefon-zustand">{registrationText(view.registration)}</p>
-      {#if view.registration.state === "failed"}
-        <button type="button" class="small secondary retry" onclick={() => void api.phoneRetry().catch((e) => (error = api.errorText(e)))}>Erneut versuchen</button>
-      {/if}
       <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
         <label>
           <span class="sr-only">Nummer oder Name</span>
@@ -222,6 +219,7 @@
         <div class="keys" role="group" aria-label="Wähltasten">
           {#each KEYS as k (k)}<button type="button" class="secondary" onclick={() => press(k)}>{k}</button>{/each}
         </div>
+        <PhoneStatus center />
         <button type="submit" class="go" disabled={!canCall || !entry.trim()} data-testid="telefon-anrufen"><Icon name="phone" /> Anrufen</button>
       </form>
     {/if}
@@ -439,19 +437,6 @@
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
-  }
-  .state {
-    margin: 0;
-    max-width: 300px;
-    text-align: center;
-    color: var(--text-2);
-    font-size: var(--fs-s);
-  }
-  .bad {
-    color: var(--danger);
-  }
-  .retry {
-    justify-self: center;
   }
   .empty {
     display: grid;

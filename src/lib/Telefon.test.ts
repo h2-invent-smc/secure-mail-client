@@ -31,6 +31,7 @@ vi.mock("./api", async (orig) => {
     phoneMute: vi.fn(async () => {}),
     phoneKey: vi.fn(async () => {}),
     phoneDial: vi.fn(async () => {}),
+    phoneRetry: vi.fn(async () => {}),
     phoneSettingsGet: vi.fn(),
     phoneAccountSave: vi.fn(),
     phoneAccountRemove: vi.fn(),
@@ -55,6 +56,7 @@ import CallOverlay from "./CallOverlay.svelte";
 import Phone from "./Phone.svelte";
 import { duration, phone } from "./telephony.svelte";
 import PhoneSettings from "./PhoneSettings.svelte";
+import PhoneStatus from "./PhoneStatus.svelte";
 
 const BEREIT: api.PhoneView = { configured: true, registration: { state: "online" }, call: null };
 const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false };
@@ -162,7 +164,7 @@ describe("Reiter Telefon", () => {
     const r = go();
     await fireEvent.input(await screen.findByTestId("telefon-nummer"), { target: { value: "110" } });
     expect((screen.getByTestId("telefon-anrufen") as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByTestId("telefon-zustand").textContent).toBe("Anmeldung abgelehnt.");
+    expect(screen.getByTestId("sip-status").textContent).toContain("Anmeldung abgelehnt.");
     r.unmount();
 
     phone.view = { configured: false, registration: { state: "off" }, call: null };
@@ -171,6 +173,56 @@ describe("Reiter Telefon", () => {
     render(Phone, { onmode: () => {}, onsettings });
     await fireEvent.click(await screen.findByTestId("telefon-einrichten"));
     expect(onsettings).toHaveBeenCalledWith("telefon");
+  });
+});
+
+describe("SIP-Status", () => {
+  const dot = () => screen.getByTestId("sip-status").querySelector(".dot")!;
+
+  it("grün nur bei bestätigter Anmeldung, sonst rot oder grau, immer mit Text", async () => {
+    render(PhoneStatus);
+    expect(screen.getByTestId("sip-status").textContent!.trim()).toBe("SIP verbunden");
+    expect(dot().classList.contains("ok")).toBe(true);
+    expect(screen.queryByTestId("sip-erneut")).toBeNull();
+
+    phone.view = { ...BEREIT, registration: { state: "connecting" } };
+    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("SIP wird verbunden"));
+    expect(dot().classList.contains("neutral")).toBe(true);
+
+    for (const view of [
+      { ...BEREIT, registration: { state: "off" } },
+      { ...BEREIT, configured: false, registration: { state: "off" } },
+    ] as api.PhoneView[]) {
+      phone.view = view;
+      await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("SIP getrennt"));
+      expect(dot().classList.contains("bad")).toBe(true);
+    }
+  });
+
+  it("Störung: Grund und erneuter Versuch, dessen Fehler sichtbar wird", async () => {
+    phone.view = { ...BEREIT, registration: { state: "failed", rejected: false, reason: "Der SIP-Server antwortet nicht." } };
+    vi.mocked(api.phoneRetry).mockRejectedValueOnce("Das Telefon läuft nicht.");
+    render(PhoneStatus);
+    expect(screen.getByTestId("sip-status").textContent).toContain("Der SIP-Server antwortet nicht.");
+    expect(dot().classList.contains("bad")).toBe(true);
+    await fireEvent.click(screen.getByTestId("sip-erneut"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Das Telefon läuft nicht.");
+  });
+
+  it("steht direkt unter den Wähltasten und in den Einstellungen", async () => {
+    const r = render(Phone, { onmode: () => {} });
+    const keys = await screen.findByRole("group", { name: "Wähltasten" });
+    expect(keys.nextElementSibling!.contains(screen.getByTestId("sip-status"))).toBe(true);
+    r.unmount();
+    render(PhoneSettings);
+    expect((await screen.findByTestId("sip-status")).textContent).toContain("SIP verbunden");
+  });
+
+  it("ohne eingerichteten Zugang kein Status in den Einstellungen", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
+    render(PhoneSettings);
+    await screen.findByTestId("telefon-server");
+    expect(screen.queryByTestId("sip-status")).toBeNull();
   });
 });
 

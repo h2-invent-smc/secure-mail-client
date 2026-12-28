@@ -6,7 +6,12 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 
 1. Einstellungen → Telefon: Server, Benutzername oder Rufnummer und Passwort eintragen. Weicht der Benutzername der Anmeldung oder die SIP-Domain ab, stehen die Felder unter „Weitere Angaben“.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
-3. Im Reiter Telefon steht „Angemeldet“, sobald der Anbieter die Anmeldung bestätigt hat.
+3. Unter den Wähltasten und in Einstellungen → Telefon steht der Zustand:
+   - grüner Punkt „SIP verbunden“: Der Anbieter hat die Anmeldung bestätigt.
+   - grauer Punkt „SIP wird verbunden …“: Die Anmeldung läuft.
+   - roter Punkt „SIP getrennt“: mit Grund darunter. Nach einer Störung versucht es die App weiter; „Erneut versuchen“ startet sofort.
+
+   Die App prüft die Anmeldung mindestens jede Minute. Antwortet der Server nicht mehr, wird der Punkt nach höchstens etwa anderthalb Minuten rot, bei einem Netzwechsel nach etwa zehn Sekunden grau.
 
 ## Telefonieren
 

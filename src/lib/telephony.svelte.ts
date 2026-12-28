@@ -60,17 +60,19 @@ export function duration(seconds: number): string {
   return h > 0 ? `${h}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
-/** Text zur Anmeldung beim SIP-Anbieter. */
-export function registrationText(r: api.PhoneRegistration): string {
+/** Anzeige der Anmeldung beim SIP-Anbieter: grün nur, wenn sie bestätigt ist. */
+export function registrationStatus(v: api.PhoneView): { tone: "ok" | "bad" | "neutral"; text: string; reason: string | null } {
+  const r = v.registration;
+  if (!v.configured) return { tone: "bad", text: "SIP getrennt", reason: "Das SIP-Passwort fehlt. Bitte gib es erneut ein." };
   switch (r.state) {
     case "online":
-      return "Angemeldet";
+      return { tone: "ok", text: "SIP verbunden", reason: null };
     case "connecting":
-      return "Anmeldung läuft …";
+      return { tone: "neutral", text: "SIP wird verbunden …", reason: null };
     case "failed":
-      return r.reason;
+      return { tone: "bad", text: "SIP getrennt", reason: r.reason };
     default:
-      return "Nicht angemeldet";
+      return { tone: "bad", text: "SIP getrennt", reason: "Das Telefon ist nicht angemeldet." };
   }
 }
 

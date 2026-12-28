@@ -59,10 +59,13 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ### Telefon
 
-![Reiter Telefon mit Anrufliste, Wähltasten und eingehendem Anruf](docs/bilder/telefon.png)
+![Reiter Telefon mit Anrufliste, eingehendem Anruf und Wähltasten, darunter grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
+
+![Einstellungen, Reiter Telefon: SIP-Zugang mit grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
 - **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
+- **Status auf einen Blick:** Unter den Wähltasten und in den Einstellungen zeigt ein Punkt den Zustand: grün verbunden, rot getrennt mit Grund.
 - **Direkt über UDP**, nicht durch den Relay, und unverschlüsselt. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang vorgeben ([docs/telefon.md](docs/telefon.md)).
 
 ### Tresor, Sperre und Schlüssel

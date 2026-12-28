@@ -75,6 +75,8 @@ struct Server {
     /// Anfragen nach der Anmeldung, die noch niemand abgeholt hat.
     registers: u32,
     logouts: u32,
+    /// Beantwortet Anmeldungen mit 503.
+    down: bool,
     client: Option<SocketAddr>,
 }
 
@@ -99,6 +101,7 @@ impl Server {
             password: random(),
             registers: 0,
             logouts: 0,
+            down: false,
             client: None,
         }
     }
@@ -185,6 +188,11 @@ impl Server {
                 return m;
             }
             self.registers += 1;
+            if self.down {
+                self.respond(&m, "503 Service Unavailable", "srv", "", "")
+                    .await;
+                continue;
+            }
             if self.authorized(&m, Method::Register).await {
                 self.client = Some(from);
                 let expires = m.get("expires").to_owned();
@@ -520,6 +528,44 @@ async fn falsches_passwort() {
         .during(tokio::time::sleep(Duration::from_millis(500)))
         .await;
     assert!(server.registers > before, "erneut versuchen");
+}
+
+/// Bei einem Ausfall bleibt der Status auf „Fehler“, auch während weiterer
+/// Versuche; erst ein Erfolg oder der Knopf des Nutzers ändert ihn.
+#[tokio::test]
+async fn ausfall_bleibt_sichtbar() {
+    let mut server = Server::new().await;
+    server.down = true;
+    let phone = Arc::new(Phone::start(
+        server.account(),
+        Arc::new(FakeAudio::default()),
+        Arc::new(Log::default()),
+    ));
+    let failed = |s: &telefon::Snapshot| {
+        matches!(
+            s.registration,
+            Registration::Failed {
+                rejected: false,
+                ..
+            }
+        )
+    };
+    server.during(wait(&phone, failed)).await;
+    let before = server.registers;
+    let p = Arc::clone(&phone);
+    let watch = async move {
+        for _ in 0..800 {
+            assert!(failed(&p.snapshot()), "{:?}", p.snapshot());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    server.during(watch).await;
+    assert!(server.registers > before, "kein neuer Versuch");
+
+    server.down = false;
+    phone.retry();
+    let s = wait(&phone, |s| s.registration == Registration::Online);
+    server.during(s).await;
 }
 
 #[tokio::test]
