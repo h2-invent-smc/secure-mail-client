@@ -209,10 +209,12 @@ describe("SIP-Status", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Das Telefon läuft nicht.");
   });
 
-  it("steht direkt unter den Wähltasten und in den Einstellungen", async () => {
+  it("steht in der Fußzeile des Telefons und in den Einstellungen", async () => {
     const r = render(Phone, { onmode: () => {} });
-    const keys = await screen.findByRole("group", { name: "Wähltasten" });
-    expect(keys.nextElementSibling!.contains(screen.getByTestId("sip-status"))).toBe(true);
+    await screen.findByRole("group", { name: "Wähltasten" });
+    const dial = screen.getByRole("region", { name: "Wählen" });
+    expect(dial.lastElementChild!.contains(screen.getByTestId("sip-status"))).toBe(true);
+    expect(dial.querySelector("form")!.contains(screen.getByTestId("sip-status"))).toBe(false);
     r.unmount();
     render(PhoneSettings);
     expect((await screen.findByTestId("sip-status")).textContent).toContain("SIP verbunden");

@@ -202,27 +202,29 @@
 
   <Splitter value={prefs.listWidth} min={LIST_MIN} max={LIST_MAX} defaultValue={LIST_DEFAULT} onchange={(w, commit) => prefs.setListWidth(w, commit)} />
 
-  <section class="dial" aria-label="Wählen">
-    {#if !view.configured && hasAccount !== null}
-      <div class="empty" data-testid="telefon-leer">
-        <Icon name="phone" size="l" />
-        <p>{hasAccount ? "Das SIP-Passwort fehlt. Bitte gib es in den Einstellungen erneut ein." : "Noch kein SIP-Zugang eingerichtet."}</p>
-        <button type="button" onclick={() => onsettings("telefon")} data-testid="telefon-einrichten">Einrichten …</button>
-      </div>
-    {:else if view.configured}
-      <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
-        <label>
-          <span class="sr-only">Nummer oder Name</span>
-          <input type="text" inputmode="tel" autocomplete="off" spellcheck="false" maxlength="60" placeholder="Nummer oder Name" bind:value={entry} bind:this={field} data-testid="telefon-nummer" />
-        </label>
-        {#if hits.length > 0}<ul class="rows hits" aria-label="Passende Kontakte">{@render contactRows(hits)}</ul>{/if}
-        <div class="keys" role="group" aria-label="Wähltasten">
-          {#each KEYS as k (k)}<button type="button" class="secondary" onclick={() => press(k)}>{k}</button>{/each}
+  <section class="right" aria-label="Wählen">
+    <div class="dial">
+      {#if !view.configured && hasAccount !== null}
+        <div class="empty" data-testid="telefon-leer">
+          <Icon name="phone" size="l" />
+          <p>{hasAccount ? "Das SIP-Passwort fehlt. Bitte gib es in den Einstellungen erneut ein." : "Noch kein SIP-Zugang eingerichtet."}</p>
+          <button type="button" onclick={() => onsettings("telefon")} data-testid="telefon-einrichten">Einrichten …</button>
         </div>
-        <PhoneStatus center />
-        <button type="submit" class="go" disabled={!canCall || !entry.trim()} data-testid="telefon-anrufen"><Icon name="phone" /> Anrufen</button>
-      </form>
-    {/if}
+      {:else if view.configured}
+        <form onsubmit={(e) => { e.preventDefault(); submit(); }}>
+          <label>
+            <span class="sr-only">Nummer oder Name</span>
+            <input type="text" inputmode="tel" autocomplete="off" spellcheck="false" maxlength="60" placeholder="Nummer oder Name" bind:value={entry} bind:this={field} data-testid="telefon-nummer" />
+          </label>
+          {#if hits.length > 0}<ul class="rows hits" aria-label="Passende Kontakte">{@render contactRows(hits)}</ul>{/if}
+          <div class="keys" role="group" aria-label="Wähltasten">
+            {#each KEYS as k (k)}<button type="button" class="secondary" onclick={() => press(k)}>{k}</button>{/each}
+          </div>
+          <button type="submit" class="go" disabled={!canCall || !entry.trim()} data-testid="telefon-anrufen"><Icon name="phone" /> Anrufen</button>
+        </form>
+      {/if}
+    </div>
+    {#if view.configured}<div class="foot center"><PhoneStatus footer /></div>{/if}
   </section>
 </div>
 
@@ -272,6 +274,12 @@
   .item[aria-current="page"] {
     background: var(--sel-bg);
     color: var(--on-accent);
+  }
+  /* Alle drei Fußzeilen gleich hoch, damit ihre Linie durchläuft. */
+  .foot,
+  .bottom {
+    box-sizing: border-box;
+    min-height: 44px;
   }
   .foot {
     flex: none;
@@ -396,7 +404,17 @@
     padding: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--line);
   }
+  .foot.center {
+    justify-content: center;
+  }
+  .right {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
   .dial {
+    flex: 1;
     min-height: 0;
     overflow-y: auto;
     display: grid;
