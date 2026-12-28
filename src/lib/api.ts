@@ -695,6 +695,8 @@ export interface PhoneCall {
   /** Unix-Zeit der Annahme. */
   since: number | null;
   muted: boolean;
+  /** Ton bis zum Anbieter verschlüsselt (SRTP). */
+  encrypted: boolean;
 }
 export interface PhoneView {
   /** Das Telefon läuft (Zugang und Passwort vorhanden). */
@@ -705,9 +707,13 @@ export interface PhoneView {
   call: PhoneCall | null;
 }
 export type CallOutcome = "answered" | "missed" | "declined" | "cancelled" | "busy" | "noAnswer" | "notFound" | "failed";
+export type SipTransport = "udp" | "tcp" | "tls";
 export interface SipAccount {
   server: string;
   port: number;
+  transport: SipTransport;
+  /** Nur verschlüsselte Gespräche (SRTP), nur mit TLS. */
+  srtp: boolean;
   domain: string | null;
   username: string;
   authUsername: string | null;
@@ -754,7 +760,7 @@ export const phoneKey = (id: number, key: string) => invoke<void>("phone_key", {
 export const phoneDial = (number: string) => invoke<void>("phone_dial", { number });
 export const phoneRetry = () => invoke<void>("phone_retry");
 export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get");
-/** Ohne Passwort bleibt das gespeicherte (nur bei gleichem Server und Benutzer). */
+/** Ohne Passwort bleibt das gespeicherte (nur bei gleichem Server und Benutzer, TLS unverändert). */
 export const phoneAccountSave = (account: SipAccount, password: string | null) =>
   invoke<PhoneSettings>("phone_account_save", { account, password });
 export const phoneAccountRemove = () => invoke<PhoneSettings>("phone_account_remove");
@@ -1499,8 +1505,8 @@ export const relayProbe = () => invoke<RelayStatus>("relay_probe");
 export interface RelayConfigPreview {
   accounts: { id: string; name: string; email: string; imap: string; smtp: string; aliases: string[]; exists: boolean }[];
   dav: { id: string; name: string; url: string; exists: boolean }[];
-  /** SIP-Zugang (ab smc-config.v6). */
-  sip?: { server: string; username: string; exists: boolean } | null;
+  /** SIP-Zugang (ab smc-config.v6, Verbindungsart ab v7). */
+  sip?: { server: string; transport: SipTransport; srtp: boolean; username: string; exists: boolean } | null;
   /** Vorgegebene Meetling-Adresse (ab smc-config.v5). */
   meetling?: string | null;
   released: number;

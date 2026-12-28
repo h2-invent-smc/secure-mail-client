@@ -1,8 +1,9 @@
 //! Telefon (SIP): Anmeldung, Anrufe und Meldungen; der Kern steht in
 //! `crates/telefon`.
 //!
-//! - SIP und Ton laufen über UDP direkt zum Anbieter, auch bei
-//!   eingeschaltetem Relay (Entscheidung des Inhabers).
+//! - SIP (UDP, TCP oder TLS) und Ton (UDP, auf Wunsch SRTP) laufen direkt
+//!   zum Anbieter, auch bei eingeschaltetem Relay (Entscheidung des
+//!   Inhabers).
 //! - Zugang und Anrufliste liegen im Tresor, das Passwort im
 //!   Schlüsselbund.
 //! - Gesperrt (Entscheidung des Inhabers): Anrufe werden weiter gemeldet und
@@ -13,7 +14,8 @@
 //!   Schlüsselbund oder mit abgeschalteter Option meldet sich das Telefon
 //!   beim Sperren ab; ein laufendes Gespräch wird nicht abgebrochen.
 //! - Ein geänderter Server in `telefon.json` bekommt kein Passwort: Der
-//!   Eintrag im Schlüsselbund ist an Server und Benutzer gebunden.
+//!   Eintrag im Schlüsselbund ist an Server, Benutzer und Verschlüsselung
+//!   gebunden.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +23,7 @@ use std::time::Duration;
 
 use mailkern::autoconfig;
 use mailkern::credentials::CredentialKey;
-use mailkern::sip::{self, HistoryEntry, PhoneContact, SipAccount};
+use mailkern::sip::{self, HistoryEntry, PhoneContact, SipAccount, SipTransport};
 use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
@@ -177,6 +179,8 @@ struct CallView {
     phase: Phase,
     since: Option<i64>,
     muted: bool,
+    /// Ton bis zum Anbieter verschlüsselt.
+    encrypted: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -204,6 +208,7 @@ fn view(i: &Inner, session: Option<u64>) -> PhoneView {
             phase: c.phase,
             since: c.since,
             muted: c.muted,
+            encrypted: c.encrypted,
         }),
     }
 }
@@ -544,11 +549,22 @@ fn start(state: &AppState, account: SipAccount, password: Zeroizing<String>) {
     let Ok(audio) = state.phone.audio() else {
         return;
     };
+    let transport = match account.transport {
+        SipTransport::Udp => telefon::Transport::Udp,
+        SipTransport::Tcp => telefon::Transport::Tcp,
+        SipTransport::Tls => match mailkern::tls::client_config(&mailkern::tls::Trust::Platform) {
+            Ok(c) => telefon::Transport::Tls(c),
+            // Ohne Zertifikatsprüfung keine Verbindung, auch keine andere.
+            Err(_) => return,
+        },
+    };
     let mut i = state.phone.lock();
     let Some(tx) = i.events.clone() else { return };
     let a = telefon::Account {
         server: account.server.clone(),
         port: account.port,
+        transport,
+        srtp: account.srtp,
         domain: account.domain.clone(),
         username: account.username.clone(),
         auth_username: account.auth_username.clone(),
@@ -566,6 +582,27 @@ pub fn shutdown(state: &AppState) {
     if let Some((p, ..)) = old {
         tauri::async_runtime::block_on(async move { p.stop().await });
     }
+}
+
+/// Gespeichertes Passwort für geänderte Angaben. Server, Benutzer und TLS
+/// müssen gleich bleiben; nur SRTP darf entsperrt ohne neue Eingabe wechseln.
+fn stored_password(state: &AppState, new: &SipAccount) -> CmdResult<Option<Zeroizing<String>>> {
+    let old = unlocked_db(state)?.run(|c| sip::account(c)).map_err(kern)?;
+    let key = match old {
+        Some(o) if same_login(&o, new) => CredentialKey::sip(&o),
+        _ => CredentialKey::sip(new),
+    };
+    state.creds.load(&key).map_err(kern)
+}
+
+fn same_login(old: &SipAccount, new: &SipAccount) -> bool {
+    let key = |a: &SipAccount| {
+        CredentialKey::sip(&SipAccount {
+            srtp: false,
+            ..a.clone()
+        })
+    };
+    key(old) == key(new)
 }
 
 /// Speichert einen Zugang (Einstellungen oder Relay) samt Passwort.
@@ -723,10 +760,7 @@ pub async fn phone_account_save(
         let account = account.validate().map_err(kern)?;
         let password = match password {
             Some(p) => p,
-            None => st
-                .creds
-                .load(&CredentialKey::sip(&account))
-                .map_err(kern)?
+            None => stored_password(&st, &account)?
                 .ok_or_else(|| "Bitte das SIP-Passwort eingeben.".to_owned())?,
         };
         save_account(&st, &account, &password)
@@ -863,11 +897,54 @@ mod tests {
                     phase: Phase::Incoming,
                     since: None,
                     muted: false,
+                    encrypted: false,
                 }),
             },
             name: Some((7, 3, Some("Erika Muster".into()))),
             ..Default::default()
         }
+    }
+
+    /// Ohne neue Eingabe geht das Passwort nie an andere Ziele und nie von
+    /// TLS auf eine unverschlüsselte Verbindung.
+    #[test]
+    fn passwort_nur_fuer_gleiche_verbindung() {
+        let tls = SipAccount {
+            server: "sip.example.org".into(),
+            port: 5061,
+            transport: SipTransport::Tls,
+            srtp: true,
+            domain: None,
+            username: "200".into(),
+            auth_username: None,
+            display_name: None,
+        };
+        let with = |f: fn(&mut SipAccount)| {
+            let mut a = tls.clone();
+            f(&mut a);
+            a
+        };
+        assert!(same_login(&tls, &with(|a| a.srtp = false)));
+        for a in [
+            with(|a| (a.transport, a.srtp) = (SipTransport::Udp, false)),
+            with(|a| (a.transport, a.srtp) = (SipTransport::Tcp, false)),
+            with(|a| a.port = 5060),
+            with(|a| a.server = "sip.example.com".into()),
+            with(|a| a.username = "201".into()),
+        ] {
+            assert!(!same_login(&tls, &a), "{a:?}");
+            assert_ne!(CredentialKey::sip(&tls), CredentialKey::sip(&a));
+        }
+        // Gesperrt gilt die Datei außerhalb des Tresors: Dort abgeschaltetes
+        // SRTP findet kein Passwort.
+        let off = with(|a| a.srtp = false);
+        assert_ne!(CredentialKey::sip(&tls), CredentialKey::sip(&off));
+        // Bisherige Einträge im Schlüsselbund gelten weiter.
+        let udp = with(|a| (a.transport, a.srtp, a.port) = (SipTransport::Udp, false, 5060));
+        assert_eq!(
+            CredentialKey::sip(&udp).as_str(),
+            "sip/sip.example.org:5060//200/"
+        );
     }
 
     /// Gesperrt erscheint die Nummer, aber weder der Name aus den Kontakten

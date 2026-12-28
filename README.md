@@ -65,7 +65,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ![E-Mail mit zwei Telefonnummern in der Signatur, darüber je ein Knopf zum Anrufen](docs/bilder/nummer-in-mail.png)
 
-![Einstellungen, Reiter Telefon: SIP-Zugang mit grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
+![Einstellungen, Reiter Telefon: SIP-Zugang über TLS mit verschlüsselten Gesprächen und grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
 - **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
@@ -73,7 +73,8 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
 - **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
 - **Status auf einen Blick:** Am Reiter Telefon, in dessen Fußzeile, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, rot getrennt mit Grund.
-- **Direkt über UDP**, nicht durch den Relay, und unverschlüsselt. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang vorgeben ([docs/telefon.md](docs/telefon.md)).
+- **Verschlüsselt, wenn der Anbieter es kann:** Verbindung wahlweise über UDP (Standard), TCP oder TLS, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
+- **Direkt zum Anbieter**, nicht durch den Relay. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang samt Verschlüsselung vorgeben ([docs/telefon.md](docs/telefon.md)).
 
 ### Tresor, Sperre und Schlüssel
 
@@ -97,7 +98,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Nichts im Klartext auf der Platte.** Mails, Termine, Kontakte, Suchindex und PGP-Schlüssel liegen in einer SQLCipher-Datenbank (AES-256).
 - **Tresor mit Master-Passwort.** Ein zufälliger Datenschlüssel wird mit einem per Argon2id abgeleiteten Schlüssel verschlüsselt (64 MiB, 3 Durchläufe, 4 Bahnen, 128-Bit-Salt).
 - **Automatische Sperre** nach 15 Minuten Inaktivität (einstellbar) und beim Sperren des Systems. Der Schlüssel wird dabei aus dem Speicher gelöscht.
-- **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab. Einzige Ausnahme ist das Telefon (SIP über UDP).
+- **Nur verschlüsselte Verbindungen** (TLS, STARTTLS vor der Anmeldung). Ungültige Zertifikate brechen ab. Einzige Ausnahme ist das Telefon, solange dort nicht TLS und SRTP gewählt sind.
 - **OpenPGP** (PGP/MIME) für Nachrichten; widerrufene oder abgelaufene Schlüssel werden nicht verwendet.
 - **Mail-Anzeige** standardmäßig als reiner Text; HTML nur auf Wunsch, bereinigt und abgeschottet (siehe oben).
 - **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar, außer du schaltest ihre Durchsuchbarkeit bewusst ein. Die Suche auf dem Server nennt vorher das Zielkonto.
@@ -117,7 +118,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 | Schlüsselableitung | Argon2id |
 | OpenPGP | Sequoia |
 | HTML-Bereinigung | ammonia |
-| Telefon | rsipstack (SIP), cpal (Ton) |
+| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), cpal (Ton) |
 
 ## Aufbau
 

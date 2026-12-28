@@ -268,7 +268,7 @@
             <li>Kalender und Kontakte <b>{d.name}</b> ({d.url}){d.exists ? " – wird aktualisiert" : ""}</li>
           {/each}
           {#if preview.sip}
-            <li>Telefon (SIP) <b>{preview.sip.username}</b> ({preview.sip.server}){preview.sip.exists ? " – wird aktualisiert" : ""}</li>
+            <li>Telefon (SIP) <b>{preview.sip.username}</b> ({preview.sip.server} über {preview.sip.transport.toUpperCase()}{preview.sip.srtp ? ", Gespräche verschlüsselt" : ""}){preview.sip.exists ? " – wird aktualisiert" : ""}</li>
           {/if}
           {#if preview.meetling}
             <li data-testid="relay-config-meetling">Meetling-Adresse <b>{preview.meetling}</b>, danach nicht änderbar. Eine Anmeldung bei einer anderen Adresse wird entfernt.</li>

@@ -1,6 +1,6 @@
 # TLS-Profil
 
-Gilt für alle Serververbindungen (IMAP, SMTP, später DAV). Grundlage: Konzept Fassung 2.0, Kapitel 5; RFC 8314, RFC 9325, RFC 9525.
+Gilt für alle Serververbindungen (IMAP, SMTP, DAV, SIP über TLS). Grundlage: Konzept Fassung 2.0, Kapitel 5; RFC 8314, RFC 9325, RFC 9525.
 
 | Punkt | Festlegung |
 | --- | --- |
@@ -12,4 +12,5 @@ Gilt für alle Serververbindungen (IMAP, SMTP, später DAV). Grundlage: Konzept 
 | Sitzungswiederaufnahme | abgeschaltet (IMAP) |
 | IMAP | IMAPS (993) bevorzugt; bei STARTTLS (143) wird vor TLS nur `STARTTLS` gesendet, die Klartextphase liest ohne Puffer; PREAUTH ohne TLS führt zum Abbruch |
 | SMTP | SMTPS (465) bevorzugt; bei Submission (587) ist STARTTLS Pflicht, ohne STARTTLS keine Anmeldung |
+| SIP | SIPS-Port 5061 mit TLS ab der ersten Nachricht; Dienstname ist der eingetragene Server; kein Ausweichen auf TCP oder UDP |
 | Tests | eigene Test-CA je Testlauf (`crates/testserver`), als einziger Vertrauensanker; Fehlerfälle: falscher Dienstname, unbekannte CA, fehlendes STARTTLS, eingeschleuste Daten nach STARTTLS |

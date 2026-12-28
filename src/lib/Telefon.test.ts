@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const ZUGANG = { server: "sip.example.org", port: 5060, domain: null, username: "200", authUsername: null, displayName: null };
+const ZUGANG = { server: "sip.example.org", port: 5060, transport: "udp" as const, srtp: false, domain: null, username: "200", authUsername: null, displayName: null };
 const LEER = { microphone: null, speaker: null, ringer: null };
 
 let onState: ((v: api.PhoneView) => void) | undefined;
@@ -60,7 +60,7 @@ import PhoneSettings from "./PhoneSettings.svelte";
 import PhoneStatus from "./PhoneStatus.svelte";
 
 const BEREIT: api.PhoneView = { configured: true, account: true, registration: { state: "online" }, call: null };
-const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false };
+const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false, encrypted: false };
 const EINST: api.PhoneSettings = { account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
 
 beforeEach(() => {
@@ -294,6 +294,58 @@ describe("Einstellungen", () => {
     await fireEvent.click(screen.getByTestId("telefon-speichern"));
     await waitFor(() => expect(api.phoneAccountSave).toHaveBeenCalledWith(ZUGANG, pw));
     expect((screen.getByTestId("telefon-passwort") as HTMLInputElement).value).toBe("");
+  });
+
+  it("TLS wechselt den Standardport, SRTP gibt es nur mit TLS, das Passwort wird neu verlangt", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue(EINST);
+    vi.mocked(api.phoneAccountSave).mockResolvedValue(EINST);
+    render(PhoneSettings);
+    const field = (id: string) => screen.getByTestId(id) as HTMLInputElement;
+    const pick = (value: string) => fireEvent.change(field("telefon-verbindung"), { target: { value } });
+    await screen.findByTestId("telefon-verbindung");
+    expect([field("telefon-srtp").disabled, field("telefon-passwort").required]).toEqual([true, false]);
+    // TCP ist so offen wie UDP: gleiches Passwort, gleicher Port.
+    await pick("tcp");
+    expect([field("telefon-port").value, field("telefon-passwort").required]).toEqual(["5060", false]);
+    await pick("tls");
+    expect([field("telefon-port").value, field("telefon-passwort").required]).toEqual(["5061", true]);
+    expect(field("telefon-passwort").placeholder).toContain("neu eingeben");
+    await fireEvent.click(field("telefon-srtp"));
+    const pw = Math.random().toString(36);
+    await fireEvent.input(field("telefon-passwort"), { target: { value: pw } });
+    await waitFor(() => expect((screen.getByTestId("telefon-speichern") as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(screen.getByTestId("telefon-speichern"));
+    await waitFor(() => expect(api.phoneAccountSave).toHaveBeenCalledWith({ ...ZUGANG, transport: "tls", port: 5061, srtp: true }, pw));
+
+    // Zurück auf UDP: SRTP fällt weg, ein eigener Port bleibt.
+    await waitFor(() => expect(field("telefon-verbindung").value).toBe("udp"));
+    await pick("tls");
+    await fireEvent.click(field("telefon-srtp"));
+    await fireEvent.input(field("telefon-port"), { target: { value: "443" } });
+    await pick("udp");
+    expect([field("telefon-srtp").checked, field("telefon-port").value]).toEqual([false, "443"]);
+  });
+
+  it("nennt den Schutz der Verbindung, auch bei Vorgabe durch den Relay", async () => {
+    const tls = { ...ZUGANG, transport: "tls" as const, port: 5061 };
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, managed: true, account: tls });
+    const { unmount } = render(PhoneSettings);
+    expect((await screen.findByTestId("telefon-verbindung-fest")).textContent).toBe("TLS");
+    expect(screen.queryByTestId("telefon-verbindung")).toBeNull();
+    expect(screen.getByText(/das Gespräch nicht/)).toBeTruthy();
+    unmount();
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, managed: true, account: { ...tls, srtp: true } });
+    render(PhoneSettings);
+    expect(await screen.findByText(/Gespräche sind bis zum Anbieter verschlüsselt/)).toBeTruthy();
+  });
+
+  it("zeigt nur ein verschlüsseltes Gespräch als verschlüsselt an", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1 };
+    phone.view = { ...BEREIT, call: active };
+    render(CallOverlay);
+    expect(screen.queryByTestId("anruf-verschluesselt")).toBeNull();
+    phone.view = { ...BEREIT, call: { ...active, encrypted: true } };
+    expect((await screen.findByTestId("anruf-verschluesselt")).textContent).toContain("bis zum Anbieter");
   });
 
   it("vom Relay vorgegeben: keine Eingabefelder, Tongeräte bleiben wählbar", async () => {

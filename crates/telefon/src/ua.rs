@@ -17,14 +17,20 @@ use rsipstack::dialog::invite_dialog::InviteDialog;
 use rsipstack::dialog::registration::Registration as SipRegistration;
 use rsipstack::sip::prelude::HeadersExt;
 use rsipstack::sip::uri::{Auth, Host, parse_uri};
-use rsipstack::sip::{Header, HostWithPort, Method, Request, StatusCode, Transport, Uri};
+use rsipstack::sip::{
+    Header, HostWithPort, Method, Param, Request, StatusCode, Transport as SipTransport, Uri,
+};
 use rsipstack::transaction::endpoint::{Endpoint, TargetLocator};
 use rsipstack::transaction::transaction::Transaction;
 use rsipstack::transaction::{EndpointBuilder, TransactionReceiver};
+use rsipstack::transport::stream::StreamConnection;
+use rsipstack::transport::tcp::TcpConnection;
+use rsipstack::transport::tls::TlsConnection;
 use rsipstack::transport::udp::UdpConnection;
-use rsipstack::transport::{SipAddr, TransportLayer};
+use rsipstack::transport::{SipAddr, SipConnection, TransportLayer};
+use rustls::pki_types::ServerName;
 use serde::Serialize;
-use tokio::net::UdpSocket;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -33,6 +39,7 @@ use zeroize::Zeroizing;
 use crate::audio::{Audio, CallAudio, Tone};
 use crate::media::{Control, Media};
 use crate::sdp::{self, Remote};
+use crate::srtp::Key;
 
 /// Gewünschte Dauer der Anmeldung.
 const EXPIRES: u32 = 300;
@@ -47,7 +54,51 @@ const NET_CHECK: Duration = Duration::from_secs(10);
 const RING_LIMIT: Duration = Duration::from_secs(180);
 /// Anzeige des Ergebnisses bzw. Besetztton nach einem Anruf.
 const BUSY_TONE: Duration = Duration::from_secs(3);
+/// Höchstdauer für Verbindungsaufbau bzw. TLS-Handshake je Adresse.
+const CONNECT_LIMIT: Duration = Duration::from_secs(8);
+/// Nach einem Abriss noch auf eine schon gelesene Antwort warten: Eine
+/// Ablehnung des Passworts darf nicht als Netzfehler wiederholt werden.
+const DROP_GRACE: Duration = Duration::from_secs(1);
+/// Abstand der Versuche, die Verbindung im Gespräch neu aufzubauen.
+const RELINK: Duration = Duration::from_secs(5);
 const USER_AGENT: &str = "Secure-Mailclient";
+
+/// Verbindung zum SIP-Server. Sie wird nie selbsttätig gewechselt, auch nicht
+/// nach einem Fehler.
+#[derive(Clone, Default)]
+pub enum Transport {
+    #[default]
+    Udp,
+    Tcp,
+    /// Verschlüsselt. Zertifikat und Servername prüft die übergebene
+    /// Konfiguration.
+    Tls(Arc<rustls::ClientConfig>),
+}
+
+impl Transport {
+    fn sip(&self) -> SipTransport {
+        match self {
+            Transport::Udp => SipTransport::Udp,
+            Transport::Tcp => SipTransport::Tcp,
+            Transport::Tls(_) => SipTransport::Tls,
+        }
+    }
+
+    fn default_port(&self) -> u16 {
+        match self {
+            Transport::Tls(_) => 5061,
+            _ => 5060,
+        }
+    }
+
+    /// Zusatz für Adressen im SIP-Kopf; UDP ist dort der Standard.
+    fn params(&self) -> Vec<Param> {
+        match self {
+            Transport::Udp => Vec::new(),
+            t => vec![Param::Transport(t.sip())],
+        }
+    }
+}
 
 /// Zugang beim Anbieter; bereits geprüft.
 #[derive(Clone)]
@@ -55,6 +106,10 @@ pub struct Account {
     /// Server für Anmeldung und Anrufe (Name oder IP-Adresse).
     pub server: String,
     pub port: u16,
+    pub transport: Transport,
+    /// Nur verschlüsselte Gespräche (SRTP). Der Schlüssel steht im SIP, daher
+    /// nur mit [`Transport::Tls`].
+    pub srtp: bool,
     /// SIP-Domain, falls sie vom Server abweicht.
     pub domain: Option<String>,
     pub username: String,
@@ -106,6 +161,8 @@ pub struct CallInfo {
     /// Unix-Zeit der Annahme.
     pub since: Option<i64>,
     pub muted: bool,
+    /// Ton bis zum Anbieter verschlüsselt (SRTP).
+    pub encrypted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -373,6 +430,8 @@ enum Event {
     Invited(u64, Result<(u16, Vec<u8>), ()>),
     AudioReady(u64, Result<CallAudio, String>),
     MediaLost(u64),
+    /// Verbindung im Gespräch neu aufgebaut.
+    Linked(Link),
 }
 
 struct Failure {
@@ -389,6 +448,8 @@ struct Call {
     local: SocketAddr,
     session: u64,
     version: u64,
+    /// Schlüssel der eigenen Tonpakete; `None`: unverschlüsselt.
+    key: Option<Key>,
     remote: Option<Remote>,
     audio: Option<CallAudio>,
     media: Option<Media>,
@@ -405,7 +466,7 @@ struct Session<'a> {
     publish: &'a Publisher,
     server: SocketAddr,
     local_ip: IpAddr,
-    udp: UdpConnection,
+    link: Link,
     endpoint: Arc<Endpoint>,
     cancel: CancellationToken,
     layer: Arc<DialogLayer>,
@@ -421,10 +482,110 @@ struct Session<'a> {
     tone_until: Option<Instant>,
 }
 
-fn udp_target(server: SocketAddr) -> SipAddr {
+fn target(server: SocketAddr, transport: &Transport) -> SipAddr {
     let mut a = SipAddr::from(server);
-    a.r#type = Some(Transport::Udp);
+    a.r#type = Some(transport.sip());
     a
+}
+
+/// Offene Verbindung zum Server.
+struct Link {
+    connection: SipConnection,
+    /// Eigene Adresse dieser Verbindung.
+    contact: HostWithPort,
+    /// Wird ausgelöst, wenn die Verbindung (TCP, TLS) abreißt.
+    lost: CancellationToken,
+}
+
+impl Link {
+    async fn open(
+        account: &Account,
+        server: SocketAddr,
+        local_ip: IpAddr,
+        lost: CancellationToken,
+    ) -> Result<Link, String> {
+        let unreachable = || "Der SIP-Server ist nicht erreichbar.".to_owned();
+        let failed = |_| "Die Verbindung zum SIP-Server lässt sich nicht öffnen.".to_owned();
+        let tcp = async || {
+            let s = tokio::time::timeout(CONNECT_LIMIT, TcpStream::connect(server))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(unreachable)?;
+            let _ = s.set_nodelay(true);
+            Ok::<_, String>(s)
+        };
+        let connection = match &account.transport {
+            // Zufälliger Port: weniger Ziel für SIP-Scanner als 5060.
+            Transport::Udp => UdpConnection::create_connection(
+                SocketAddr::new(local_ip, 0),
+                None,
+                Some(lost.clone()),
+            )
+            .await
+            .map_err(failed)?
+            .into(),
+            Transport::Tcp => {
+                let s = tcp().await?;
+                let mut own = SipAddr::from(s.local_addr().map_err(|_| unreachable())?);
+                own.r#type = Some(SipTransport::Tcp);
+                SipConnection::Tcp(
+                    TcpConnection::from_stream(s, own, Some(lost.clone())).map_err(failed)?,
+                )
+            }
+            Transport::Tls(config) => {
+                let host = account.server.trim_matches(['[', ']']).to_owned();
+                let name = ServerName::try_from(host)
+                    .map_err(|_| "Der Name des SIP-Servers ist ungültig.".to_owned())?;
+                let connector = tokio_rustls::TlsConnector::from(Arc::clone(config));
+                let s = tcp().await?;
+                let s = tokio::time::timeout(CONNECT_LIMIT, connector.connect(name, s))
+                    .await
+                    .map_err(|_| TLS_FAILED.to_owned())?
+                    .map_err(|e| tls_error(&e).to_owned())?;
+                SipConnection::Tls(
+                    TlsConnection::from_client_stream(
+                        s,
+                        target(server, &account.transport),
+                        Some(lost.clone()),
+                    )
+                    .await
+                    .map_err(failed)?,
+                )
+            }
+        };
+        Ok(Link {
+            contact: connection.get_addr().addr.clone(),
+            connection,
+            lost,
+        })
+    }
+
+    /// Hält NAT-Zuordnung bzw. Verbindung offen (RFC 5626). Nebenher, damit
+    /// ein stockender Server das Telefon nicht anhält.
+    fn keepalive(&self, server: SocketAddr) {
+        const PING: &[u8] = b"\r\n\r\n";
+        let connection = self.connection.clone();
+        tokio::spawn(async move {
+            let _ = match &connection {
+                SipConnection::Udp(c) => c.send_raw(PING, &target(server, &Transport::Udp)).await,
+                SipConnection::Tcp(c) => c.send_raw(PING).await,
+                SipConnection::Tls(c) => c.send_raw(PING).await,
+                _ => Ok(()),
+            };
+        });
+    }
+}
+
+const TLS_FAILED: &str = "Der SIP-Server baut keine verschlüsselte Verbindung (TLS) auf. Bitte Port und Verbindungsart prüfen.";
+
+fn tls_error(e: &std::io::Error) -> &'static str {
+    match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented) => {
+            "Das Zertifikat des SIP-Servers ist ungültig oder gilt nicht für diesen Servernamen."
+        }
+        _ => TLS_FAILED,
+    }
 }
 
 /// Adresse, mit der dieses Gerät den Server erreicht.
@@ -452,36 +613,37 @@ impl<'a> Session<'a> {
             .and_then(Result::ok)
             .map(|a| a.take(16).collect())
             .unwrap_or_default();
+        let cancel = CancellationToken::new();
         // IPv4 zuerst: Viele Anbieter vermitteln Ton nur darüber.
-        let mut server = None;
-        for a in addrs.iter().filter(|a| a.is_ipv4()).chain(addrs.iter()) {
-            if let Ok(ip) = local_ip(*a).await {
-                server = Some((*a, ip));
-                break;
+        let mut open = None;
+        let mut reason = "Der SIP-Server ist nicht erreichbar.".to_owned();
+        let order = addrs.iter().filter(|a| a.is_ipv4());
+        let order = order.chain(addrs.iter().filter(|a| !a.is_ipv4()));
+        for a in order.take(4) {
+            let Ok(ip) = local_ip(*a).await else { continue };
+            match Link::open(account, *a, ip, cancel.child_token()).await {
+                Ok(l) => {
+                    open = Some((*a, ip, l));
+                    break;
+                }
+                Err(e) => reason = e,
             }
         }
-        let (server, local_ip) = server.ok_or("Der SIP-Server ist nicht erreichbar.")?;
+        let (server, local_ip, link) = open.ok_or(reason)?;
         let allowed: Arc<HashSet<IpAddr>> =
             Arc::new(addrs.iter().map(|a| a.ip().to_canonical()).collect());
 
         let failed = |_| "Die Verbindung zum SIP-Server lässt sich nicht öffnen.".to_owned();
-        let cancel = CancellationToken::new();
         let transport = TransportLayer::new(cancel.clone());
         transport.set_whitelist(move |ip: IpAddr| {
             let ok = allowed.contains(&ip.to_canonical());
             async move { ok }
         });
-        // Zufälliger Port: weniger Ziel für SIP-Scanner als 5060.
-        let udp = UdpConnection::create_connection(
-            SocketAddr::new(local_ip, 0),
-            None,
-            Some(cancel.child_token()),
-        )
-        .await
-        .map_err(failed)?;
-        let contact = udp.get_addr().addr.clone();
-        transport.add_transport(udp.clone().into());
-        let target = udp_target(server);
+        match &link.connection {
+            c @ SipConnection::Udp(_) => transport.add_transport(c.clone()),
+            c => transport.add_connection(c.clone()),
+        }
+        let target = target(server, &account.transport);
         let endpoint = Arc::new(
             EndpointBuilder::new()
                 .with_user_agent(USER_AGENT)
@@ -496,15 +658,15 @@ impl<'a> Session<'a> {
         let layer = Arc::new(DialogLayer::new(endpoint.inner.clone()));
         let (states_tx, states) = layer.new_dialog_state_channel();
         let (events_tx, events) = mpsc::unbounded_channel();
-        let mut reg = SipRegistration::new(endpoint.inner.clone(), Some(credential(account)));
-        reg.outbound_proxy = Some(server);
+        let registration = registration(&endpoint, account, server, &link.contact);
         let s = Session {
             account,
             audio,
             publish,
             server,
             local_ip,
-            udp,
+            contact: link.contact.clone(),
+            link,
             endpoint,
             cancel,
             layer,
@@ -513,8 +675,7 @@ impl<'a> Session<'a> {
             states_tx,
             events,
             events_tx,
-            registration: Arc::new(tokio::sync::Mutex::new(reg)),
-            contact,
+            registration,
             call: None,
             was_online: false,
             tone_until: None,
@@ -527,15 +688,34 @@ impl<'a> Session<'a> {
     }
 
     fn contact_uri(&self) -> Uri {
-        Uri {
-            scheme: Some(rsipstack::sip::Scheme::Sip),
-            auth: Some(Auth {
-                user: self.account.username.clone(),
-                password: None,
-            }),
-            host_with_port: self.contact.clone(),
-            ..Default::default()
-        }
+        contact_uri(self.account, &self.contact)
+    }
+
+    /// Baut die abgerissene Verbindung während eines Gesprächs neu auf, damit
+    /// Auflegen und Halten weiter ankommen. Der Ton läuft getrennt davon.
+    fn relink(&self) {
+        let (account, server, ip) = (self.account.clone(), self.server, self.local_ip);
+        let (cancel, tx) = (self.cancel.clone(), self.events_tx.clone());
+        let work = async move {
+            loop {
+                let lost = cancel.child_token();
+                if let Ok(l) = Link::open(&account, server, ip, lost).await {
+                    let _ = tx.send(Event::Linked(l));
+                    return;
+                }
+                tokio::time::sleep(RELINK).await;
+            }
+        };
+        let cancel = self.cancel.clone();
+        tokio::spawn(async move { cancel.run_until_cancelled(work).await });
+    }
+
+    fn linked(&mut self, l: Link) {
+        let layer = &self.endpoint.inner.transport_layer;
+        layer.add_connection(l.connection.clone());
+        self.contact = l.contact.clone();
+        self.registration = registration(&self.endpoint, self.account, self.server, &l.contact);
+        self.link = l;
     }
 
     /// Meldet an bzw. verlängert, ohne auf die Antwort zu warten.
@@ -586,6 +766,8 @@ impl<'a> Session<'a> {
         let mut last_check = SystemTime::now();
         // Nach einer Störung erst neu aufbauen, wenn kein Gespräch läuft.
         let mut restart: Option<Option<Duration>> = None;
+        // Abgerissene Verbindung: bis dahin auf eine Antwort warten.
+        let mut dropped: Option<Instant> = None;
         loop {
             if self.call.is_none()
                 && let Some(r) = restart
@@ -594,6 +776,7 @@ impl<'a> Session<'a> {
             }
             let next = [
                 renew,
+                dropped,
                 self.tone_until,
                 self.call.as_ref().and_then(|c| c.deadline),
             ]
@@ -625,7 +808,18 @@ impl<'a> Session<'a> {
                 },
                 Some(tx) = self.incoming.recv() => self.request(tx).await,
                 Some(s) = self.states.recv() => self.dialog_state(s).await,
+                () = self.link.lost.cancelled() => {
+                    self.link.lost = CancellationToken::new();
+                    dropped = Some(Instant::now() + DROP_GRACE);
+                }
                 Some(e) = self.events.recv() => match e {
+                    Event::Linked(l) => {
+                        self.linked(l);
+                        // Nach einer Ablehnung nicht erneut versuchen.
+                        if restart != Some(None) {
+                            self.register();
+                        }
+                    }
                     Event::Registered { result, contact } => {
                         if let Some(c) = contact {
                             self.contact = c;
@@ -651,8 +845,7 @@ impl<'a> Session<'a> {
                     e => self.event(e).await,
                 },
                 _ = keepalive.tick() => {
-                    let to = udp_target(self.server);
-                    let _ = self.udp.send_raw(b"\r\n\r\n", &to).await;
+                    self.link.keepalive(self.server);
                 }
                 _ = net.tick() => {
                     // Netzwechsel oder Ruhezustand: Anmeldung gilt nicht mehr.
@@ -666,6 +859,20 @@ impl<'a> Session<'a> {
                 }
                 () = timer => {
                     let t = Instant::now();
+                    if dropped.is_some_and(|d| d <= t) {
+                        dropped = None;
+                        renew = None;
+                        if restart.is_none() {
+                            restart = Some(Some(Duration::from_secs(2)));
+                            self.publish.registration(Registration::Failed {
+                                rejected: false,
+                                reason: "Die Verbindung zum SIP-Server ist abgerissen.".into(),
+                            });
+                        }
+                        if self.call.is_some() {
+                            self.relink();
+                        }
+                    }
                     if renew.is_some_and(|r| r <= t) {
                         renew = None;
                         self.register();
@@ -800,6 +1007,14 @@ impl<'a> Session<'a> {
         });
     }
 
+    /// Eigener Schlüssel für ein neues Gespräch, falls verlangt.
+    fn key(&self) -> Result<Option<Key>, ()> {
+        if !self.account.srtp {
+            return Ok(None);
+        }
+        Key::random().map(Some).ok_or(())
+    }
+
     async fn bind_media(&self) -> std::io::Result<(Arc<UdpSocket>, SocketAddr)> {
         let s = UdpSocket::bind(SocketAddr::new(self.local_ip, 0)).await?;
         let a = s.local_addr()?;
@@ -838,6 +1053,7 @@ impl<'a> Session<'a> {
     async fn invite(&mut self, number: &str, audio: CallAudio) -> Result<(), String> {
         let failed = "Der Anruf lässt sich nicht aufbauen.";
         let (socket, local) = self.bind_media().await.map_err(|_| failed.to_owned())?;
+        let key = self.key().map_err(|()| failed.to_owned())?;
         let session = random_u64();
         let me = self.uri(&self.account.username);
         let route_set = self.registration.lock().await.preloaded_route_set();
@@ -846,11 +1062,11 @@ impl<'a> Session<'a> {
             caller: me,
             callee: self.uri(number),
             content_type: Some("application/sdp".into()),
-            offer: Some(sdp::build(local, session, 1, None)),
+            offer: Some(sdp::build(local, session, 1, None, key.as_ref())),
             contact: self.contact_uri(),
             credential: Some(credential(self.account)),
             // Auch mit `Service-Route` nur zum eingestellten Server.
-            destination: Some(udp_target(self.server)),
+            destination: Some(target(self.server, &self.account.transport)),
             route_set,
             ..Default::default()
         };
@@ -876,6 +1092,7 @@ impl<'a> Session<'a> {
                 phase: Phase::Dialing,
                 since: None,
                 muted: false,
+                encrypted: self.account.srtp,
             },
             at: now(),
             call_id: dialog.id().call_id,
@@ -884,6 +1101,7 @@ impl<'a> Session<'a> {
             local,
             session,
             version: 1,
+            key,
             remote: None,
             audio: Some(audio),
             media: None,
@@ -947,6 +1165,7 @@ impl<'a> Session<'a> {
                 c.media = Some(Media::start(
                     Arc::clone(&c.socket),
                     control,
+                    c.key,
                     audio.clone(),
                     move || {
                         let _ = tx.send(Event::MediaLost(id));
@@ -968,7 +1187,7 @@ impl<'a> Session<'a> {
 
     async fn event(&mut self, e: Event) {
         match e {
-            Event::Registered { .. } => {}
+            Event::Registered { .. } | Event::Linked(_) => {}
             Event::Invited(id, r) => {
                 let Some(c) = self.call.as_mut().filter(|c| c.info.id == id) else {
                     return;
@@ -977,7 +1196,7 @@ impl<'a> Session<'a> {
                     Ok((200..=299, body)) => {
                         // Ohne eigene Beschreibung gilt die aus der Klingelphase.
                         if !body.is_empty() {
-                            c.remote = sdp::parse(&body);
+                            c.remote = sdp::parse(&body, c.key.is_some());
                         }
                         self.audio.tone(None);
                         if c.remote.is_none() {
@@ -1022,7 +1241,13 @@ impl<'a> Session<'a> {
                     }
                 };
                 c.audio = Some(audio);
-                let body = sdp::build(c.local, c.session, c.version, c.remote.as_ref());
+                let body = sdp::build(
+                    c.local,
+                    c.session,
+                    c.version,
+                    c.remote.as_ref(),
+                    c.key.as_ref(),
+                );
                 let headers = vec![Header::ContentType("application/sdp".into())];
                 let ok = c.dialog.accept(Some(headers), Some(body)).is_ok();
                 if let Some(r) = c.answering.take() {
@@ -1099,11 +1324,25 @@ impl<'a> Session<'a> {
             });
             return;
         }
-        let Some(remote) = sdp::parse(&tx.original.body) else {
+        let srtp = self.account.srtp;
+        let Some(remote) = sdp::parse(&tx.original.body, srtp) else {
+            let plain = srtp && sdp::parse(&tx.original.body, false).is_some();
             reply(tx, StatusCode::NotAcceptableHere);
+            // Unverschlüsselt angeboten: ablehnen, aber nicht verschweigen.
+            if plain {
+                self.publish.observer.ended(&CallRecord {
+                    id: random_u64(),
+                    incoming: true,
+                    number,
+                    remote_name,
+                    at: now(),
+                    seconds: 0,
+                    outcome: Outcome::Missed,
+                });
+            }
             return;
         };
-        let Ok((socket, local)) = self.bind_media().await else {
+        let (Ok((socket, local)), Ok(key)) = (self.bind_media().await, self.key()) else {
             reply(tx, StatusCode::ServerInternalError);
             return;
         };
@@ -1131,6 +1370,7 @@ impl<'a> Session<'a> {
                 phase: Phase::Incoming,
                 since: None,
                 muted: false,
+                encrypted: self.account.srtp,
             },
             at: now(),
             dialog,
@@ -1139,6 +1379,7 @@ impl<'a> Session<'a> {
             local,
             session: random_u64(),
             version: 1,
+            key,
             remote: Some(remote),
             audio: None,
             media: None,
@@ -1164,7 +1405,7 @@ impl<'a> Session<'a> {
                     return;
                 }
                 // Mit Beschreibung liefert das Netz den Rufton selbst.
-                if let Some(r) = sdp::parse(&resp.body) {
+                if let Some(r) = sdp::parse(&resp.body, c.key.is_some()) {
                     c.remote = Some(r);
                 }
                 let early = c.remote.is_some();
@@ -1183,10 +1424,17 @@ impl<'a> Session<'a> {
                 c.version += 1;
                 let body = if req.body.is_empty() {
                     // Auffrischen ohne Angebot: bei INVITE selbst anbieten.
-                    (req.method == Method::Invite)
-                        .then(|| sdp::build(c.local, c.session, c.version, c.remote.as_ref()))
+                    (req.method == Method::Invite).then(|| {
+                        sdp::build(
+                            c.local,
+                            c.session,
+                            c.version,
+                            c.remote.as_ref(),
+                            c.key.as_ref(),
+                        )
+                    })
                 } else {
-                    let Some(r) = sdp::parse(&req.body) else {
+                    let Some(r) = sdp::parse(&req.body, c.key.is_some()) else {
                         let _ = handle.reply(StatusCode::NotAcceptableHere).await;
                         return;
                     };
@@ -1198,7 +1446,13 @@ impl<'a> Session<'a> {
                             Phase::Held
                         };
                     }
-                    Some(sdp::build(c.local, c.session, c.version, Some(&r)))
+                    Some(sdp::build(
+                        c.local,
+                        c.session,
+                        c.version,
+                        Some(&r),
+                        c.key.as_ref(),
+                    ))
                 };
                 let headers = body
                     .is_some()
@@ -1255,14 +1509,55 @@ fn credential(a: &Account) -> Credential {
     }
 }
 
+fn registration(
+    endpoint: &Endpoint,
+    account: &Account,
+    server: SocketAddr,
+    contact: &HostWithPort,
+) -> Arc<tokio::sync::Mutex<SipRegistration>> {
+    let mut reg = SipRegistration::new(endpoint.inner.clone(), Some(credential(account)));
+    reg.outbound_proxy = Some(server);
+    // Über TCP und TLS muss der Anbieter wissen, dass Anrufe hier nicht per
+    // UDP ankommen; bei UDP bildet die Bibliothek die Angabe selbst.
+    if !matches!(account.transport, Transport::Udp) {
+        reg.contact = Some(rsipstack::sip::typed::Contact {
+            display_name: None,
+            uri: contact_uri(account, contact),
+            params: vec![],
+        });
+    }
+    Arc::new(tokio::sync::Mutex::new(reg))
+}
+
+fn contact_uri(a: &Account, contact: &HostWithPort) -> Uri {
+    Uri {
+        scheme: Some(rsipstack::sip::Scheme::Sip),
+        auth: Some(Auth {
+            user: a.username.clone(),
+            password: None,
+        }),
+        host_with_port: contact.clone(),
+        params: a.transport.params(),
+        ..Default::default()
+    }
+}
+
+/// Adresse des Anbieters für die Anmeldung.
 fn registrar(a: &Account) -> Uri {
+    Uri {
+        params: a.transport.params(),
+        ..domain(a)
+    }
+}
+
+fn domain(a: &Account) -> Uri {
     let host = a.domain.as_deref().unwrap_or(&a.server);
     let host = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
         Ok(ip) => Host::IpAddr(ip),
         Err(_) => Host::Domain(host.into()),
     };
     // Standardport und abweichende Domain ohne Portangabe.
-    let port = (a.domain.is_none() && a.port != 5060).then(|| a.port.into());
+    let port = (a.domain.is_none() && a.port != a.transport.default_port()).then(|| a.port.into());
     Uri {
         scheme: Some(rsipstack::sip::Scheme::Sip),
         host_with_port: HostWithPort { host, port },
@@ -1276,7 +1571,7 @@ fn uri(a: &Account, user: &str) -> Uri {
             user: user.to_owned(),
             password: None,
         }),
-        ..registrar(a)
+        ..domain(a)
     }
 }
 
@@ -1374,6 +1669,8 @@ mod tests {
         let mut a = Account {
             server: "sip.example.org".into(),
             port: 5060,
+            transport: Transport::Udp,
+            srtp: false,
             domain: None,
             username: "alice".into(),
             auth_username: None,
@@ -1383,6 +1680,13 @@ mod tests {
         assert_eq!(uri(&a, "+4930").to_string(), "sip:+4930@sip.example.org");
         a.port = 5070;
         assert_eq!(uri(&a, "1").to_string(), "sip:1@sip.example.org:5070");
+        a.transport = Transport::Tcp;
+        a.port = 5060;
+        assert_eq!(
+            registrar(&a).to_string(),
+            "sip:sip.example.org;transport=TCP"
+        );
+        assert_eq!(uri(&a, "1").to_string(), "sip:1@sip.example.org");
         a.domain = Some("example.org".into());
         assert_eq!(uri(&a, "*62#").host_with_port.to_string(), "example.org");
         // Zeichen aus der Eingabe verändern nie das Ziel.

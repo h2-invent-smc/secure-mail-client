@@ -7,11 +7,14 @@ use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 
 use crate::codec::Codec;
+use crate::srtp::{Crypto, Key};
 
 /// Höchstgröße einer Beschreibung.
 const MAX_SDP: usize = 16 * 1024;
 /// Nutzlastnummer für die Tonwahl (RFC 4733) in eigenen Angeboten.
 pub const DTMF_PT: u8 = 101;
+/// Kennung des einzigen Schlüssels in eigenen Angeboten.
+const OFFER_TAG: u32 = 1;
 
 /// Was das Gegenüber für den Ton anbietet bzw. annimmt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,10 +27,17 @@ pub struct Remote {
     pub sends: bool,
     /// Das Gegenüber will Ton empfangen (sonst gehalten).
     pub receives: bool,
+    /// Schlüssel, mit dem das Gegenüber sendet; `None`: unverschlüsselt.
+    pub crypto: Option<Crypto>,
 }
 
 /// Liest die Beschreibung des Gegenübers. `None`: kein nutzbarer Ton.
-pub fn parse(data: &[u8]) -> Option<Remote> {
+///
+/// `srtp`: Nur verschlüsselter Ton mit brauchbarem Schlüssel gilt, sonst nur
+/// unverschlüsselter. Es wird weder herab- noch heraufgestuft.
+pub fn parse(data: &[u8], srtp: bool) -> Option<Remote> {
+    let profile = if srtp { "RTP/SAVP" } else { "RTP/AVP" };
+    let mut crypto: Option<Crypto> = None;
     if data.len() > MAX_SDP {
         return None;
     }
@@ -51,8 +61,7 @@ pub fn parse(data: &[u8]) -> Option<Remote> {
                 let mut f = value.split_ascii_whitespace();
                 let audio = part == 0 && f.next() == Some("audio");
                 let p = f.next().and_then(|p| p.split('/').next()?.parse().ok());
-                // Nur unverschlüsseltes RTP; SRTP wird nicht vorgetäuscht.
-                if !audio || f.next() != Some("RTP/AVP") {
+                if !audio || f.next() != Some(profile) {
                     if part == 1 {
                         part = 2;
                     }
@@ -74,7 +83,12 @@ pub fn parse(data: &[u8]) -> Option<Remote> {
                 }
             }
             "a" if part < 2 => {
-                if let Some(m) = value.strip_prefix("rtpmap:") {
+                if let Some(c) = value.strip_prefix("crypto:") {
+                    // Das erste brauchbare Angebot im Tonteil.
+                    if srtp && part == 1 && crypto.is_none() {
+                        crypto = Crypto::parse(c);
+                    }
+                } else if let Some(m) = value.strip_prefix("rtpmap:") {
                     if let Some((pt, name)) = m.split_once(' ')
                         && let Ok(pt) = pt.parse()
                         && maps.len() < 40
@@ -93,7 +107,7 @@ pub fn parse(data: &[u8]) -> Option<Remote> {
             _ => {}
         }
     }
-    if part == 0 || port == 0 {
+    if part == 0 || port == 0 || srtp != crypto.is_some() {
         return None;
     }
     let ip = media_ip.or(session_ip)?;
@@ -119,12 +133,21 @@ pub fn parse(data: &[u8]) -> Option<Remote> {
         dtmf,
         sends: matches!(direction, "sendrecv" | "sendonly"),
         receives: !old_hold && matches!(direction, "sendrecv" | "recvonly"),
+        crypto,
     })
 }
 
 /// Eigene Beschreibung. Ohne `remote` ein Angebot mit beiden Codecs, sonst
-/// die Antwort mit dem gewählten Codec und passender Richtung.
-pub fn build(local: SocketAddr, session: u64, version: u64, remote: Option<&Remote>) -> Vec<u8> {
+/// die Antwort mit dem gewählten Codec und passender Richtung. Mit `key`
+/// verschlüsselt (SRTP), dann ist es der Schlüssel der eigenen Pakete.
+pub fn build(
+    local: SocketAddr,
+    session: u64,
+    version: u64,
+    remote: Option<&Remote>,
+    key: Option<&Key>,
+) -> Vec<u8> {
+    let profile = if key.is_some() { "RTP/SAVP" } else { "RTP/AVP" };
     let ip = local.ip();
     let v = if ip.is_ipv4() { 4 } else { 6 };
     let codecs: Vec<Codec> = match remote {
@@ -141,10 +164,17 @@ pub fn build(local: SocketAddr, session: u64, version: u64, remote: Option<&Remo
         .collect();
     pts.extend(dtmf.map(|d| d.to_string()));
     let mut s = format!(
-        "v=0\r\no=- {session} {version} IN IP{v} {ip}\r\ns=-\r\nc=IN IP{v} {ip}\r\nt=0 0\r\nm=audio {} RTP/AVP {}\r\n",
+        "v=0\r\no=- {session} {version} IN IP{v} {ip}\r\ns=-\r\nc=IN IP{v} {ip}\r\nt=0 0\r\nm=audio {} {profile} {}\r\n",
         local.port(),
         pts.join(" ")
     );
+    if let Some(key) = key {
+        let own = Crypto {
+            tag: remote.and_then(|r| r.crypto).map_or(OFFER_TAG, |c| c.tag),
+            key: *key,
+        };
+        let _ = write!(s, "a=crypto:{}\r\n", own.line());
+    }
     for c in &codecs {
         let _ = write!(s, "a=rtpmap:{} {}/8000\r\n", c.payload_type(), c.name());
     }
@@ -172,17 +202,21 @@ mod tests {
 
     #[test]
     fn angebot_lesen_und_beantworten() {
-        let r = parse(ANGEBOT.as_bytes()).unwrap();
+        let r = parse(ANGEBOT.as_bytes(), false).unwrap();
         assert_eq!(r.addr, "192.0.2.10:4000".parse().unwrap());
         assert_eq!((r.codec, r.dtmf), (Codec::Pcmu, Some(96)));
         assert!(r.sends && r.receives);
         let own = "198.51.100.7:5004".parse().unwrap();
-        let a = String::from_utf8(build(own, 7, 1, Some(&r))).unwrap();
+        let a = String::from_utf8(build(own, 7, 1, Some(&r), None)).unwrap();
         assert!(a.contains("m=audio 5004 RTP/AVP 0 96\r\n") && a.contains("a=sendrecv"));
         // Eigenes Angebot ist selbst lesbar.
-        let o = parse(&build(own, 7, 1, None)).unwrap();
+        let o = parse(&build(own, 7, 1, None, None), false).unwrap();
         assert_eq!((o.codec, o.dtmf), (Codec::Pcma, Some(DTMF_PT)));
-        let v6 = parse(&build("[2001:db8::1]:5004".parse().unwrap(), 7, 1, None)).unwrap();
+        let v6 = parse(
+            &build("[2001:db8::1]:5004".parse().unwrap(), 7, 1, None, None),
+            false,
+        )
+        .unwrap();
         assert_eq!(v6.addr, "[2001:db8::1]:5004".parse().unwrap());
     }
 
@@ -198,14 +232,43 @@ mod tests {
                 ANGEBOT
                     .replace("a=sendrecv", &format!("a={attr}"))
                     .as_bytes(),
+                false,
             )
             .unwrap();
             assert_eq!((r.sends, r.receives), (sends, receives), "{attr}");
-            let a = String::from_utf8(build(own, 1, 1, Some(&r))).unwrap();
+            let a = String::from_utf8(build(own, 1, 1, Some(&r), None)).unwrap();
             assert!(a.contains(answer), "{attr}");
         }
         let alt = ANGEBOT.replace("c=IN IP4 192.0.2.10", "c=IN IP4 0.0.0.0");
-        assert!(!parse(alt.as_bytes()).unwrap().receives);
+        assert!(!parse(alt.as_bytes(), false).unwrap().receives);
+    }
+
+    const ADDR: &str = "192.0.2.10:4000";
+
+    #[test]
+    fn verschluesselt_oder_gar_nicht() {
+        let (a, b) = (Key::random().unwrap(), Key::random().unwrap());
+        let own = ADDR.parse().unwrap();
+        let text = String::from_utf8(build(own, 7, 1, None, Some(&a))).unwrap();
+        let o = parse(text.as_bytes(), true).unwrap();
+        assert_eq!(o.crypto, Some(Crypto { tag: 1, key: a }));
+        // Die Antwort nennt die Kennung aus dem Angebot und den eigenen Schlüssel.
+        let offer = text.replace("a=crypto:1 ", "a=crypto:1 F8 inline:x\r\na=crypto:7 ");
+        let o = parse(offer.as_bytes(), true).unwrap();
+        let r = parse(&build(own, 7, 1, Some(&o), Some(&b)), true).unwrap();
+        assert_eq!(r.crypto, Some(Crypto { tag: 7, key: b }));
+        // Keine Herabstufung und kein Schlüssel an falscher Stelle.
+        assert_eq!(parse(text.as_bytes(), false), None);
+        assert_eq!(parse(ANGEBOT.as_bytes(), true), None);
+        let line = text.lines().find(|l| l.starts_with("a=crypto")).unwrap();
+        let bare = text.replace(&format!("{line}\r\n"), "");
+        assert_eq!(parse(bare.as_bytes(), true), None, "ohne Schlüssel");
+        let session = bare.replace("t=0 0\r\n", &format!("t=0 0\r\n{line}\r\n"));
+        assert_eq!(parse(session.as_bytes(), true), None, "im Sitzungsteil");
+        let mixed = text.replace("RTP/SAVP", "RTP/AVP");
+        assert_eq!(parse(mixed.as_bytes(), true), None);
+        let video = format!("{bare}m=video 5000 RTP/SAVP 96\r\n{line}\r\n");
+        assert_eq!(parse(video.as_bytes(), true), None, "Schlüssel fürs Bild");
     }
 
     #[test]
@@ -220,10 +283,14 @@ mod tests {
             ("c=IN IP4 192.0.2.10", "c=IN IP4 224.0.0.1"),
             ("c=IN IP4 192.0.2.10", "c=IN IP4 255.255.255.255"),
         ] {
-            assert_eq!(parse(ANGEBOT.replace(von, nach).as_bytes()), None, "{nach}");
+            assert_eq!(
+                parse(ANGEBOT.replace(von, nach).as_bytes(), false),
+                None,
+                "{nach}"
+            );
         }
-        assert_eq!(parse(&vec![b'a'; MAX_SDP + 1]), None);
-        assert_eq!(parse(&[0xff, 0xfe]), None);
+        assert_eq!(parse(&vec![b'a'; MAX_SDP + 1], false), None);
+        assert_eq!(parse(&[0xff, 0xfe], false), None);
     }
 
     /// Robustheit: veränderte und zufällige Eingaben führen nie zum Absturz.
@@ -236,8 +303,10 @@ mod tests {
             seed ^= seed << 5;
             seed as usize
         };
+        let key = Key::random().unwrap();
+        let srtp = String::from_utf8(build(ADDR.parse().unwrap(), 7, 1, None, Some(&key))).unwrap();
         for _ in 0..20_000 {
-            let mut d = ANGEBOT.as_bytes().to_vec();
+            let mut d = srtp.as_bytes().to_vec();
             for _ in 0..1 + next() % 8 {
                 let i = next() % d.len();
                 match next() % 3 {
@@ -246,7 +315,8 @@ mod tests {
                     _ => d.insert(i, b"=:/ \r\n09"[next() % 8]),
                 }
             }
-            let _ = parse(&d);
+            let _ = parse(&d, false);
+            let _ = parse(&d, true);
         }
     }
 }

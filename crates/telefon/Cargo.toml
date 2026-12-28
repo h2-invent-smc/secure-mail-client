@@ -1,6 +1,6 @@
 [package]
 name = "telefon"
-description = "SIP-Telefon des Secure Mailclient: Anmeldung, Anrufe, Ton (SIP und RTP über UDP)"
+description = "SIP-Telefon des Secure Mailclient: Anmeldung, Anrufe, Ton (SIP über UDP, TCP oder TLS; RTP und SRTP)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,9 +8,15 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-# SIP-Protokoll (RFC 3261) mit Digest-Anmeldung; nur UDP, ohne TLS,
-# WebSocket und eigene DNS-Auflösung.
-rsipstack = { version = "0.8.13", default-features = false, features = ["platform-tokio"] }
+# SIP-Protokoll (RFC 3261) mit Digest-Anmeldung; ohne WebSocket und
+# eigene DNS-Auflösung. TLS baut `ua.rs` selbst auf, mit der Prüfung des
+# Aufrufers.
+rsipstack = { version = "0.8.13", default-features = false, features = ["platform-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Verschlüsselter Ton (SRTP, RFC 3711), reines Rust.
+webrtc-srtp = "0.17.5"
+base64 = "0.22"
 # Mikrofon und Lautsprecher (CoreAudio, WASAPI, PulseAudio/PipeWire, ALSA).
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 async-trait = "0.1"
@@ -21,4 +27,5 @@ tokio-util = "0.7"
 zeroize = "1.8"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["net", "time", "rt-multi-thread", "macros", "sync"] }
+testserver = { path = "../testserver" }
+tokio = { version = "1", features = ["net", "time", "io-util", "rt-multi-thread", "macros", "sync"] }

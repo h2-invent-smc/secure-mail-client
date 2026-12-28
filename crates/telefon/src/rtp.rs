@@ -62,7 +62,9 @@ impl Sender {
         // Ohne Zufall nur vorhersagbare Zähler, kein Schutzverlust.
         let _ = getrandom::fill(&mut r);
         Sender {
-            seq: u16::from_be_bytes([r[0], r[1]]),
+            // Untere Hälfte: So bleibt der Überlaufzähler von SRTP auch dann
+            // eindeutig, wenn die ersten Pakete verloren gehen (RFC 3711).
+            seq: u16::from_be_bytes([r[0], r[1]]) >> 1,
             timestamp: u32::from_be_bytes([r[2], r[3], r[4], r[5]]),
             ssrc: u32::from_be_bytes([r[6], r[7], r[8], r[9]]),
         }

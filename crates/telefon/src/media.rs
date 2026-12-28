@@ -5,6 +5,7 @@
 //! Bis das Gespräch steht (`live`) und bei Stummschaltung geht nur Stille
 //! hinaus, nie das Mikrofon.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use crate::audio::CallAudio;
 use crate::codec::FRAME;
 use crate::rtp;
 use crate::sdp::Remote;
+use crate::srtp::{Key, Protect, Unprotect};
 
 const TICK: Duration = Duration::from_millis(20);
 /// Vorrat im Lautsprecherpuffer, den die Wiedergabe hält (40 ms).
@@ -51,17 +53,20 @@ impl Drop for Media {
 }
 
 impl Media {
+    /// Mit `key` ist der Ton in beide Richtungen verschlüsselt (SRTP);
+    /// unverschlüsselte Pakete werden dann weder gesendet noch angenommen.
     /// `lost` wird gerufen, wenn das Gegenüber dauerhaft verstummt.
     pub fn start(
         socket: Arc<UdpSocket>,
         control: Control,
+        key: Option<Key>,
         audio: CallAudio,
         lost: impl FnOnce() + Send + 'static,
     ) -> Media {
         let (ctl, ctl_rx) = watch::channel(control);
         let (keys, keys_rx) = mpsc::channel(32);
         let task = tokio::spawn(async move {
-            run(&socket, ctl_rx, keys_rx, &audio, SILENCE_LIMIT).await;
+            run(&socket, ctl_rx, keys_rx, key, &audio, SILENCE_LIMIT).await;
             lost();
         });
         Media {
@@ -91,13 +96,17 @@ async fn run(
     socket: &UdpSocket,
     mut control: watch::Receiver<Control>,
     mut keys: mpsc::Receiver<char>,
+    key: Option<Key>,
     audio: &CallAudio,
     silence_limit: Duration,
 ) {
     let mut sender = rtp::Sender::new();
+    let secure = key.is_some();
+    let mut protect = key.as_ref().and_then(Protect::new);
     let mut jitter = rtp::Jitter::default();
     let mut buf = [0u8; 2048];
     let mut ctl = *control.borrow_and_update();
+    let mut unprotect = ctl.remote.crypto.map(|c| Unprotect::new(c.key));
     let mut target: SocketAddr = ctl.remote.addr;
     let mut heard = Instant::now();
     let mut first = true;
@@ -111,7 +120,8 @@ async fn run(
                 // Fehler (z. B. ICMP „nicht erreichbar“): weiter im Takt.
                 if let Ok((n, from)) = r
                     && from.ip().to_canonical() == ctl.remote.addr.ip().to_canonical()
-                    && let Some(p) = rtp::parse(&buf[..n])
+                    && let Some(data) = open(secure, &mut unprotect, &buf[..n])
+                    && let Some(p) = rtp::parse(&data)
                     && p.payload_type == ctl.remote.codec.payload_type()
                 {
                     heard = Instant::now();
@@ -136,6 +146,11 @@ async fn run(
                 }
                 if new.remote.sends != ctl.remote.sends || new.live != ctl.live {
                     heard = Instant::now();
+                }
+                // Neuer Schlüssel: neuer Zustand. Beim alten bleibt er, sonst
+                // ließen sich Pakete wiederholen.
+                if new.remote.crypto.map(|c| c.key) != unprotect.as_ref().map(|u| *u.key()) {
+                    unprotect = new.remote.crypto.map(|c| Unprotect::new(c.key));
                 }
                 ctl = new;
                 continue;
@@ -199,6 +214,12 @@ async fn run(
                 }
             }
             for p in packets {
+                let p = match (&mut protect, secure) {
+                    (Some(s), _) => s.packet(&p),
+                    (None, false) => Some(p),
+                    (None, true) => None,
+                };
+                let Some(p) = p else { continue };
                 let _ = socket.send_to(&p, target).await;
             }
         }
@@ -206,6 +227,15 @@ async fn run(
         if ctl.live && ctl.remote.sends && heard.elapsed() > silence_limit {
             return;
         }
+    }
+}
+
+/// Klartext eines empfangenen Pakets; `None`: verwerfen.
+fn open<'a>(secure: bool, u: &mut Option<Unprotect>, data: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+    match u {
+        Some(u) if secure => u.packet(data).map(Cow::Owned),
+        None if !secure => Some(Cow::Borrowed(data)),
+        _ => None,
     }
 }
 
@@ -259,6 +289,7 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::codec::Codec;
+    use crate::srtp::Crypto;
 
     fn remote(addr: SocketAddr) -> Remote {
         Remote {
@@ -267,6 +298,7 @@ mod tests {
             dtmf: Some(101),
             sends: true,
             receives: true,
+            crypto: None,
         }
     }
 
@@ -309,7 +341,7 @@ mod tests {
             live: false,
             muted: false,
         };
-        let m = Media::start(own, ctl, a, || {});
+        let m = Media::start(own, ctl, None, a, || {});
         for _ in 0..5 {
             assert!(quiet(&recv(&peer).await.1));
         }
@@ -340,7 +372,7 @@ mod tests {
             live: true,
             muted: false,
         };
-        let m = Media::start(Arc::clone(&own), ctl, a.clone(), || {});
+        let m = Media::start(Arc::clone(&own), ctl, None, a.clone(), || {});
         let mut s = rtp::Sender::new();
         let load = Codec::Pcma.encode(&[8_000; FRAME]);
         for _ in 0..10 {
@@ -369,7 +401,7 @@ mod tests {
             live: true,
             muted: false,
         };
-        let m = Media::start(own, ctl, audio(), || {});
+        let m = Media::start(own, ctl, None, audio(), || {});
         assert!(m.key('5'));
         let mut ends = 0;
         for _ in 0..30 {
@@ -392,9 +424,71 @@ mod tests {
         });
         let (_k, k_rx) = mpsc::channel(1);
         let a = audio();
-        let r = run(&own, c_rx, k_rx, &a, Duration::from_millis(200));
+        let r = run(&own, c_rx, k_rx, None, &a, Duration::from_millis(200));
         tokio::time::timeout(Duration::from_secs(3), r)
             .await
             .expect("Abriss nicht erkannt");
+    }
+
+    /// Mit Schlüssel geht nie ein lesbares Paket hinaus, und nur echte
+    /// Pakete des Gegenübers werden wiedergegeben.
+    #[tokio::test]
+    async fn verschluesselter_ton() {
+        let (own, peer) = pair().await;
+        let to = own.local_addr().unwrap();
+        let (mine, theirs) = (Key::random().unwrap(), Key::random().unwrap());
+        let a = audio();
+        a.mic.push(&vec![8_000; 80_000]);
+        let mut r = remote(peer.local_addr().unwrap());
+        r.crypto = Some(Crypto {
+            tag: 1,
+            key: theirs,
+        });
+        let ctl = Control {
+            remote: r,
+            live: true,
+            muted: false,
+        };
+        let m = Media::start(own, ctl, Some(mine), a.clone(), || {});
+        let mut rx = Unprotect::new(mine);
+        let mut b = [0u8; 2048];
+        for _ in 0..5 {
+            let n = peer.recv(&mut b).await.unwrap();
+            let clear = rx.packet(&b[..n]).expect("nicht verschlüsselt");
+            let p = rtp::parse(&clear).unwrap();
+            assert!(!quiet(p.payload));
+        }
+        let mut s = rtp::Sender::new();
+        let load = Codec::Pcma.encode(&[8_000; FRAME]);
+        let mut tx = Protect::new(&theirs).unwrap();
+        // Unverschlüsselt und mit falschem Schlüssel: still bleiben.
+        let mut wrong = Protect::new(&mine).unwrap();
+        for _ in 0..10 {
+            let p = s.packet(8, false, 0, &load);
+            peer.send_to(&p, to).await.unwrap();
+            peer.send_to(&wrong.packet(&p).unwrap(), to).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(a.speaker.is_empty(), "unechter Ton wiedergegeben");
+        for _ in 0..10 {
+            let p = tx.packet(&s.packet(8, false, 0, &load)).unwrap();
+            peer.send_to(&p, to).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(a.speaker.take(FRAME).iter().any(|s| *s > 7_000));
+        // Fällt der Schlüssel des Gegenübers weg, wird nichts mehr gehört.
+        m.update(|c| c.remote.crypto = None);
+        // Vorrat des Puffers abspielen.
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            a.speaker.take(80_000);
+        }
+        for _ in 0..10 {
+            peer.send_to(&s.packet(8, false, 0, &load), to)
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(a.speaker.take(FRAME).iter().all(|s| *s < 7_000));
     }
 }

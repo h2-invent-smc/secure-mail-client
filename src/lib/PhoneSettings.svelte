@@ -10,6 +10,8 @@
   let devices = $state<api.PhoneDeviceList | null>(null);
   let server = $state("");
   let port = $state<number | null>(5060);
+  let transport = $state<api.SipTransport>("udp");
+  let srtp = $state(false);
   let domain = $state("");
   let username = $state("");
   let authUsername = $state("");
@@ -27,12 +29,44 @@
     const a = s.account;
     server = a?.server ?? "";
     port = a?.port ?? 5060;
+    transport = a?.transport ?? "udp";
+    srtp = a?.srtp ?? false;
     domain = a?.domain ?? "";
     username = a?.username ?? "";
     authUsername = a?.authUsername ?? "";
     displayName = a?.displayName ?? "";
     more = !!(a?.domain || a?.authUsername || a?.displayName);
   }
+
+  const defaultPort = (t: api.SipTransport) => (t === "tls" ? 5061 : 5060);
+  function setTransport(t: api.SipTransport) {
+    // Nur einen Standardport mitwechseln, nie einen eigenen.
+    if (port === defaultPort(transport)) port = defaultPort(t);
+    transport = t;
+    if (t !== "tls") srtp = false;
+  }
+
+  // Das gespeicherte Passwort gilt nur für diese Angaben (Kern prüft es).
+  const keepsPassword = $derived.by(() => {
+    const a = settings?.account;
+    return (
+      !!a &&
+      a.server === server.trim().toLowerCase() &&
+      a.port === port &&
+      (a.transport === "tls") === (transport === "tls") &&
+      (a.domain ?? "") === domain.trim().toLowerCase() &&
+      a.username === username.trim() &&
+      (a.authUsername ?? "") === authUsername.trim()
+    );
+  });
+
+  const protection = $derived.by(() => {
+    const secure = settings?.managed ? settings.account : { transport, srtp };
+    if (secure?.transport !== "tls") return "Anmeldung und Gespräche sind auf dem Weg dorthin nicht verschlüsselt.";
+    return secure.srtp
+      ? "Anmeldung, Rufnummern und Gespräche sind bis zum Anbieter verschlüsselt. Unterstützt er kein SRTP, kommt kein Gespräch zustande."
+      : "Anmeldung und Rufnummern sind bis zum Anbieter verschlüsselt, das Gespräch nicht. Manche Anbieter verlangen mit TLS auch SRTP.";
+  });
 
   async function run(f: () => Promise<void>) {
     busy = true;
@@ -62,6 +96,8 @@
           {
             server,
             port: port ?? 0,
+            transport,
+            srtp,
             domain: domain.trim() || null,
             username,
             authUsername: authUsername.trim() || null,
@@ -113,6 +149,8 @@
       <p class="managed" data-testid="telefon-verwaltet">Vom Relay vorgegeben und hier nicht änderbar.</p>
       <dl>
         <dt>Server</dt><dd>{settings.account.server}:{settings.account.port}</dd>
+        <dt>Verbindung</dt><dd data-testid="telefon-verbindung-fest">{settings.account.transport.toUpperCase()}</dd>
+        <dt>Gespräche</dt><dd>{settings.account.srtp ? "verschlüsselt (SRTP)" : "nicht verschlüsselt"}</dd>
         {#if settings.account.domain}<dt>Domain</dt><dd>{settings.account.domain}</dd>{/if}
         <dt>Benutzername</dt><dd>{settings.account.username}</dd>
         {#if settings.account.displayName}<dt>Anzeigename</dt><dd>{settings.account.displayName}</dd>{/if}
@@ -123,15 +161,26 @@
           <label>Server
             <input type="text" autocomplete="off" spellcheck="false" maxlength="253" placeholder="sip.example.org" bind:value={server} required data-testid="telefon-server" />
           </label>
-          <label>Port (UDP)
+          <label>Port
             <input type="number" min="1" max="65535" bind:value={port} required data-testid="telefon-port" />
           </label>
         </div>
+        <label>Verbindung
+          <select value={transport} onchange={(e) => setTransport(e.currentTarget.value as api.SipTransport)} data-testid="telefon-verbindung">
+            <option value="udp">UDP</option>
+            <option value="tcp">TCP</option>
+            <option value="tls">TLS (verschlüsselt)</option>
+          </select>
+        </label>
+        <label class="check">
+          <input type="checkbox" bind:checked={srtp} disabled={transport !== "tls"} data-testid="telefon-srtp" />
+          Gespräche verschlüsseln (SRTP){transport === "tls" ? "" : ", nur mit TLS"}
+        </label>
         <label>Benutzername oder Rufnummer
           <input type="text" autocomplete="off" spellcheck="false" maxlength="100" bind:value={username} required data-testid="telefon-benutzer" />
         </label>
         <label>Passwort
-          <input type="password" autocomplete="off" maxlength="1024" bind:value={password} placeholder={settings.account ? "Unverändert" : ""} data-testid="telefon-passwort" />
+          <input type="password" autocomplete="off" maxlength="1024" bind:value={password} required={!keepsPassword} placeholder={keepsPassword ? "Unverändert" : settings.account ? "Für die geänderten Angaben neu eingeben" : ""} data-testid="telefon-passwort" />
         </label>
         <details bind:open={more}>
           <summary>Weitere Angaben</summary>
@@ -160,7 +209,7 @@
         </div>
       </form>
     {/if}
-    <p class="hint">Anmeldung und Gespräche laufen über UDP direkt zum Anbieter, nie durch den Relay, und sind auf dem Weg dorthin nicht verschlüsselt.</p>
+    <p class="hint">Das Telefon verbindet sich direkt mit dem Anbieter, nie durch den Relay. {protection}</p>
   </section>
 
   {#if settings}
