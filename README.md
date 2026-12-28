@@ -35,9 +35,9 @@ Standard ist reiner Text. Die HTML-Fassung wählst du je Nachricht. Der Kern ber
 
 ### Ordnen per Kontextmenü und Ziehen
 
-![Kontextmenü einer Nachricht mit Untermenü „In Ordner verschieben“](docs/bilder/kontextmenue.png)
+![Kontextmenü einer Nachricht: „In Ordner verschieben“ mit den Ordnern beider Konten, Ziel „Rechnungen“ im Konto „Privat“](docs/bilder/kontextmenue.png)
 
-Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren, in einen Ordner verschieben, löschen, auch für eine Mehrfachauswahl. Nachrichten lassen sich außerdem auf einen Ordner der Seitenleiste ziehen. Beides geht auch in Ordner eines anderen Kontos. Regeln sortieren neue Nachrichten automatisch.
+Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren, in einen Ordner verschieben, löschen, auch für eine Mehrfachauswahl. Nachrichten lassen sich außerdem auf einen Ordner der Seitenleiste ziehen. Beides geht auch in Ordner eines anderen Kontos; das Untermenü ist nach Konten gegliedert. Regeln sortieren neue Nachrichten automatisch.
 
 ### Kalender und Kontakte
 
@@ -182,4 +182,4 @@ GPL-3.0, siehe [LICENSE](LICENSE).
 
 ## Bilder in dieser README
 
-Die Bilder liegen in [`docs/bilder/`](docs/bilder/). Die Screenshots entstehen im Browser über die Oberfläche (`vite`) mit einem nachgestellten Rust-Kern und ausschließlich synthetischen Daten; sie zeigen keine echten Konten.
+Die Bilder liegen in [`docs/bilder/`](docs/bilder/). Die Screenshots entstehen im Browser über die Oberfläche (`vite`) mit einem nachgestellten Rust-Kern und ausschließlich synthetischen Daten; sie zeigen keine echten Konten. Neue oder sichtbar geänderte Funktionen bringen ihr Bild im selben Pull Request mit ([AGENTS.md](AGENTS.md), Abschnitt 5).

@@ -47,6 +47,10 @@ Die KI implementiert überschaubare Änderungen auf einem Branch. Review und Fre
    - Schutzregeln, Prüfungen oder Tests abschalten, abschwächen oder überspringen,
    - Signierschlüssel verwenden.
 4. Ein Prüfungsfehler wird an der Ursache behoben, nicht an der Prüfung.
+5. Jede neue Funktion aktualisiert im selben Pull Request die `README.md`: kurze Beschreibung und aktueller Screenshot in `docs/bilder/`, mit Alternativtext.
+   - Ändert sich die Oberfläche einer vorhandenen Funktion, werden Text und Screenshot erneuert.
+   - Screenshots zeigen ausschließlich synthetische Daten (Abschnitt 4, Nr. 3).
+   - Hat eine Funktion keine sichtbare Oberfläche, genügt der Text; der Pull Request nennt den Grund.
 
 ## 6. Menschliche Freigabe erforderlich
 
