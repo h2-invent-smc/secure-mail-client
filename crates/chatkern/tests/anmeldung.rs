@@ -341,7 +341,7 @@ async fn passwort_verbinden_sperren_abmelden() {
     let (_d, v, pw) = vault();
     let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
     let r = login::with_password(&chat, "erika", &random(), None).await;
-    assert!(matches!(r, Err(Error::BadLogin)), "{r:?}");
+    assert!(matches!(r, Err(Error::BadLogin)));
     let s = login::with_password(&chat, "erika", &password, None)
         .await
         .unwrap();
@@ -451,7 +451,7 @@ async fn browser_anmelden_und_token_erneuern() {
 
     // Browser lässt sich nicht öffnen.
     let r = login::with_browser(&chat, None, None, |_| false).await;
-    assert!(matches!(r, Err(Error::Browser)), "{r:?}");
+    assert!(matches!(r, Err(Error::Browser)));
     let b = Arc::clone(&w);
     let s = login::with_browser(&chat, Some(USER), None, |u| {
         browser(&b, u, None);
@@ -576,7 +576,7 @@ async fn anmeldung_an_einem_homeserver() {
     let open = || Chat::open(v.clone(), &found.homeserver, tls(&ca));
     let chat = open().await.unwrap();
     let r = login::with_password(&chat, &name, &random(), None).await;
-    assert!(matches!(r, Err(Error::BadLogin)), "{r:?}");
+    assert!(matches!(r, Err(Error::BadLogin)));
     let s = login::with_password(&chat, &name, &password, None)
         .await
         .unwrap();
