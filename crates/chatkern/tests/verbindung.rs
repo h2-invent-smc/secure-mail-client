@@ -81,7 +81,10 @@ async fn verbindet_nur_mit_gueltigem_zertifikat() {
     let name = server(&ca, &["matrix.example.org"], versions()).await;
     for url in [foreign, name] {
         let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
-        assert!(matches!(chat.probe().await, Err(Error::Connect)), "{url}");
+        assert!(
+            matches!(chat.probe().await, Err(Error::Certificate)),
+            "{url}"
+        );
     }
 }
 

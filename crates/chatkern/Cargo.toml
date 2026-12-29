@@ -18,13 +18,17 @@ matrix-sdk-base = { version = "=0.21.0", features = ["e2e-encryption"] }
 # TLS baut der Aufrufer, mit derselben Prüfung wie für Mail.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "2"
+zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 testserver = { path = "../testserver" }
 getrandom = "0.3"
+serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["net", "time", "io-util", "rt-multi-thread", "macros"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
