@@ -59,7 +59,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ### Telefon
 
-![Reiter Telefon mit Anrufliste, eingehendem Anruf und Wähltasten, in der Fußzeile grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
+![Reiter Telefon mit Anrufliste, eingehendem Anruf und Wähltasten, links unten grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
 
 ![Nummer aus der Anrufliste als Kontakt speichern: neuer Kontakt oder zu vorhandenem hinzufügen, mit Art der Nummer und Adressbuch](docs/bilder/nummer-speichern.png)
 
@@ -72,7 +72,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Nummern speichern:** Unbekannte Nummern aus der Anrufliste, gewählte wie eingegangene, lassen sich als neuer Kontakt oder bei einem vorhandenen Kontakt speichern.
 - **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
 - **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
-- **Status auf einen Blick:** Am Reiter Telefon, in dessen Fußzeile, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, rot getrennt mit Grund.
+- **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht nur dort, wo der Relay genutzt wird: bei Mail, Kalender und Kontakten.
 - **Verschlüsselt, wenn der Anbieter es kann:** Verbindung über TLS (Standard), wahlweise TCP oder UDP, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
 - **Direkt zum Anbieter**, nicht durch den Relay. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang samt Verschlüsselung vorgeben ([docs/telefon.md](docs/telefon.md)).
 

@@ -99,6 +99,10 @@
   --ok-bg: #e7f5ec;
   --warn: #8a5300;
   --warn-bg: #fff4e0;
+  /* Punkt „wird verbunden“: gelbe Fläche, dunkler Rand für den Kontrast
+   * (Rand gegen #ffffff 4,4 · #f2f2f7 3,9 · Umschalter 3,5). */
+  --wait: #ffcc00;
+  --wait-ring: #997300;
   --danger: #b3261e;
   /* Fundstellen der Suche: Text #1d1d1f auf #ffe58a = 14:1 */
   --mark-bg: #ffe58a;
@@ -160,6 +164,8 @@
   --ok-bg: #1f3326;
   --warn: #ffc56b;
   --warn-bg: #3a2e19;
+  --wait: #ffd60a;
+  --wait-ring: #ffd60a;
   --danger: #ff8a80;
   /* Fundstellen: Text #f5f5f7 auf ≈#5c5220 ≥ 7:1 */
   --mark-bg: rgb(255 214 10 / 30%);
