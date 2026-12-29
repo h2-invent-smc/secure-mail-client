@@ -279,8 +279,9 @@
 
   // #193: Server-Entwurf. Ohne eigene Änderung wird nichts zurückgeschrieben;
   // der Vergleichsstand entsteht, nachdem der Editor den Inhalt übernommen hat.
+  // Adressen zählen als Liste: Ein Klick ins Feld (Trenner am Ende) ist keine Änderung.
   const contentKey = $derived(
-    JSON.stringify([to, cc, bcc, subject, body, format === "html" ? html : null, attachments.map((a) => a.id)]),
+    JSON.stringify([...[to, cc, bcc].map(splitRecipients), subject, body, format === "html" ? html : null, attachments.map((a) => a.id)]),
   );
   let opened: string | null = null;
   onMount(() => {
