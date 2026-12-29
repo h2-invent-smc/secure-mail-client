@@ -119,6 +119,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 | OpenPGP | Sequoia |
 | HTML-Bereinigung | ammonia |
 | Telefon | rsipstack (SIP), webrtc-srtp (SRTP), cpal (Ton) |
+| Chat (im Aufbau) | matrix-sdk (Matrix, Ende-zu-Ende-Verschlüsselung) |
 
 ## Aufbau
 
@@ -128,6 +129,8 @@ crates/mailkern/ Mail-, Kalender- und Kontaktkern: IMAP/SMTP, DAV, OpenPGP, Such
 crates/testserver/  Nachgestellte Mail- und DAV-Server für Tests (eigene Test-CA je Lauf)
 crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
 crates/telefon/  SIP-Telefon: Anmeldung, Anrufe, RTP, Ton
+crates/chatkern/ Matrix-Chat (im Aufbau, noch ohne Oberfläche): Verbindung und Sitzung, siehe docs/chat.md
+crates/chatspeicher/  Speicher des Matrix-SDK im Tresor
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)

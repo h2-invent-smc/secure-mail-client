@@ -32,6 +32,8 @@ schützt, was nicht und warum.
   geschrieben. Dann wird neu verschlüsselt (atomar), die Generation in der Datenbank gesetzt und die
   Datei umbenannt. Das nächste Entsperren mit dem Master-Passwort vollendet oder verwirft einen
   unterbrochenen Vorgang. Klartext entsteht dabei nicht.
+- Der Chat liegt in einer eigenen Datenbank (`chat.db`). Ihr zufälliger Schlüssel steht nur in der
+  Hauptdatenbank und wird mit erneuert (`docs/chat.md`).
 - Kopfdatei Fassung 2: Generation und Faktor-Kennungen gehören zu den authentifizierten Daten. Eine
   Kopfdatei mit kleinerer Generation als die Datenbank wird abgelehnt.
 - Grenze: Ältere vollständige Sicherungen des Tresor-Ordners öffnen weiterhin ihren damaligen Stand
@@ -96,7 +98,7 @@ früh gesetzt werden.
 
 ## Zurücksetzen (#181)
 
-„Master-Passwort vergessen“ löscht Kopfdatei, Datenbank und Begleitdateien (WAL, SHM, Journal,
+„Master-Passwort vergessen“ löscht Kopfdatei, beide Datenbanken und Begleitdateien (WAL, SHM, Journal,
 Zwischenstände). Sicheres Überschreiben ist nicht garantiert. Auf SSDs (Wear-Leveling) und
 Dateisystemen, die beim Schreiben kopieren (APFS, Btrfs, ZFS), können verschlüsselte Reste bleiben.
 Diese lassen sich mit dem bisherigen Master-Passwort unter Umständen noch öffnen. Empfehlung:

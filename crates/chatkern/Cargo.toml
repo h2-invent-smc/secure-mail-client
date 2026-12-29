@@ -1,0 +1,30 @@
+[package]
+name = "chatkern"
+description = "Matrix-Chat des Secure Mailclient: Protokoll und Ende-zu-Ende-Verschlüsselung (Matrix-SDK), Daten im Tresor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+tresor = { path = "../tresor" }
+chatspeicher = { path = "../chatspeicher" }
+# Matrix-Protokoll und Verschlüsselung (Apache-2.0). Ohne `sqlite`: Den
+# Speicher stellt `chatspeicher`. Mindestens 0.20.1 wegen RUSTSEC-2026-0699
+# bis 0704; genau festgelegt wie der Speicher.
+matrix-sdk = { version = "=0.21.0", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk-base = { version = "=0.21.0", features = ["e2e-encryption"] }
+# TLS baut der Aufrufer, mit derselben Prüfung wie für Mail.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "time"] }
+url = "2"
+
+[dev-dependencies]
+testserver = { path = "../testserver" }
+getrandom = "0.3"
+tempfile = "3"
+tokio = { version = "1", features = ["net", "time", "io-util", "rt-multi-thread", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
