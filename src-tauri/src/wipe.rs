@@ -279,9 +279,11 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         complete = complete && token_removed && vault_deleted;
         crate::notify::forget(app);
         crate::phone::forget(app).await;
+        crate::chat::forget(app).await;
     } else {
         crate::notify::refresh(app);
         crate::phone::refresh(app).await;
+        crate::chat::refresh(app).await;
     }
     let logged = log(
         app,

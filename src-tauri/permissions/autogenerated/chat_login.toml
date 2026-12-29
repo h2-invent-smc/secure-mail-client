@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-login"
+description = "Enables the chat_login command without any pre-configured scope."
+commands.allow = ["chat_login"]
+
+[[permission]]
+identifier = "deny-chat-login"
+description = "Denies the chat_login command without any pre-configured scope."
+commands.deny = ["chat_login"]

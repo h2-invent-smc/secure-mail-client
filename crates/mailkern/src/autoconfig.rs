@@ -1026,6 +1026,15 @@ pub fn ensure_not_managed_sip(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub fn ensure_not_managed_chat(conn: &Connection) -> Result<()> {
+    if managed(conn)?.chat.is_some() {
+        return Err(Error::InvalidInput(
+            "Vom Relay vorgegeben: Der Chat lässt sich hier nicht ein- oder ausschalten",
+        ));
+    }
+    Ok(())
+}
+
 pub fn ensure_not_managed_phone(conn: &Connection) -> Result<()> {
     if managed(conn)?.phone.is_some() {
         return Err(Error::InvalidInput(
@@ -1331,10 +1340,13 @@ mod tests {
         conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             .unwrap();
         ensure_not_managed_phone(&conn).unwrap();
+        ensure_not_managed_chat(&conn).unwrap();
         save_managed(&conn, &m).unwrap();
         assert!(ensure_not_managed_phone(&conn).is_err());
+        assert!(ensure_not_managed_chat(&conn).is_err());
         release_switches(&conn).unwrap();
         ensure_not_managed_phone(&conn).unwrap();
+        ensure_not_managed_chat(&conn).unwrap();
         assert_eq!(managed(&conn).unwrap(), Managed::default());
 
         // Einzeln und ohne Homeserver gültig.

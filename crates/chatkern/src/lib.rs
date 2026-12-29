@@ -35,6 +35,7 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub use chatspeicher::{clear, is_empty};
+pub use rustls::ClientConfig as TlsConfig;
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const USER_AGENT: &str = "SecureMailclient";

@@ -7,6 +7,7 @@ mod accounts;
 mod attachments;
 mod autoconfig;
 mod backup;
+mod chat;
 mod crypto;
 mod dav;
 mod drafts;
@@ -75,6 +76,8 @@ pub(crate) struct AppState {
     pub(crate) notify: notify::Notifier,
     /// Telefon (SIP).
     pub(crate) phone: phone::PhoneState,
+    /// Matrix-Chat.
+    pub(crate) chat: chat::ChatState,
     /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
     pub(crate) html_views: html::Views,
     /// Ordner für im Standardprogramm geöffnete Anhänge (#153); wird beim
@@ -320,6 +323,7 @@ pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>, session: u64) 
         }
         notify::refresh(&app);
         phone::refresh(&app).await;
+        chat::refresh(&app).await;
         mail::sync_all(&app, &st).await;
         dav::sync_all(&app, &st).await;
         notify::refresh(&app);
@@ -619,6 +623,7 @@ pub fn run() {
                 compose_drop: Default::default(),
                 notify: Default::default(),
                 phone: Default::default(),
+                chat: Default::default(),
                 html_views: Default::default(),
                 open_dir,
             });
@@ -638,6 +643,7 @@ pub fn run() {
             mailto::init(app.handle());
             notify::init(app.handle());
             phone::init(app.handle());
+            chat::init(app.handle());
             tray::init(app.handle());
             // Autostart: ausgeblendet starten (nur mit Tray, sonst sichtbar).
             if tray::active()
@@ -775,6 +781,15 @@ pub fn run() {
             phone::phone_contacts,
             phone::phone_history,
             phone::phone_history_clear,
+            chat::chat_status,
+            chat::chat_retry,
+            chat::chat_settings_get,
+            chat::chat_enabled_set,
+            chat::chat_locked_set,
+            chat::chat_find,
+            chat::chat_login,
+            chat::chat_login_cancel,
+            chat::chat_logout,
             ui::flag_color_get,
             ui::flag_color_set,
             ui::work_hours_get,
@@ -897,6 +912,7 @@ pub fn run() {
             {
                 let _ = mailkern::viewer::clear(&state.open_dir);
                 phone::shutdown(&state);
+                chat::shutdown(&state);
             }
         });
 }

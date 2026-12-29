@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-locked-set"
+description = "Enables the chat_locked_set command without any pre-configured scope."
+commands.allow = ["chat_locked_set"]
+
+[[permission]]
+identifier = "deny-chat-locked-set"
+description = "Denies the chat_locked_set command without any pre-configured scope."
+commands.deny = ["chat_locked_set"]

@@ -23,6 +23,7 @@ tresor = { path = "../crates/tresor" }
 hwtoken = { path = "../crates/hwtoken" }
 mailkern = { path = "../crates/mailkern" }
 telefon = { path = "../crates/telefon" }
+chatkern = { path = "../crates/chatkern" }
 tokio = { version = "1", features = ["sync", "macros", "time"] }
 systemsperre = { path = "../crates/systemsperre" }
 zeroize = "1.8"
