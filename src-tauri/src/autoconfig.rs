@@ -328,6 +328,7 @@ pub async fn relay_config_apply(
         + switches_released;
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
     crate::phone::refresh(&app).await;
+    crate::chat::refresh(&app).await;
     // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
     // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.
     if entries.iter().any(|e| e.ok) {

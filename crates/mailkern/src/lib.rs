@@ -8,6 +8,7 @@ pub mod actions;
 pub mod aliases;
 pub mod autoconfig;
 pub mod backup;
+pub mod chat;
 pub mod credentials;
 pub mod dav;
 pub mod decrypted;

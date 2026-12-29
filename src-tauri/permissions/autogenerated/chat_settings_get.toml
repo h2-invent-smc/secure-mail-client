@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-settings-get"
+description = "Enables the chat_settings_get command without any pre-configured scope."
+commands.allow = ["chat_settings_get"]
+
+[[permission]]
+identifier = "deny-chat-settings-get"
+description = "Denies the chat_settings_get command without any pre-configured scope."
+commands.deny = ["chat_settings_get"]

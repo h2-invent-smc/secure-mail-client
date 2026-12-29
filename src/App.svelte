@@ -5,6 +5,9 @@
   import Mailbox from "./lib/Mailbox.svelte";
   import Calendar from "./lib/Calendar.svelte";
   import Contacts from "./lib/Contacts.svelte";
+  import Chat from "./lib/Chat.svelte";
+  import ChatStatus from "./lib/ChatStatus.svelte";
+  import { chat } from "./lib/chatStore.svelte";
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
   import PhoneStatus from "./lib/PhoneStatus.svelte";
@@ -23,8 +26,8 @@
 
   let view = $state<View>("loading");
   let settingsOpen = $state(false);
-  let settingsTab = $state<"telefon" | undefined>(undefined);
-  // Bereich: Mail, Kalender, Kontakte oder Telefon (nur für diese Sitzung).
+  let settingsTab = $state<"telefon" | "chat" | undefined>(undefined);
+  // Bereich: Mail, Kalender, Kontakte, Telefon oder Chat (nur für diese Sitzung).
   let mode = $state<Mode>("mail");
   let composeTo = $state<{ address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null>(null);
 
@@ -34,14 +37,15 @@
   function setMode(m: Mode) {
     composeTo = null;
     dialTo = null;
-    mode = m === "phone" && !phone.view.enabled ? "mail" : m;
+    mode = shown(m) ? m : "mail";
   }
-  // Telefon in den Einstellungen oder vom Relay ausgeblendet.
+  // Telefon und Chat lassen sich in den Einstellungen und vom Relay abschalten.
+  const shown = (m: Mode) => (m === "phone" ? phone.view.enabled : m === "chat" ? chat.view.enabled : true);
   $effect(() => {
-    if (mode === "phone" && !phone.view.enabled) mode = "mail";
+    if (!shown(mode)) mode = "mail";
   });
 
-  // Strg/⌘ + 1 bis 4 wechselt den Bereich.
+  // Strg/⌘ + 1 bis 5 wechselt den Bereich.
   function modeKey(e: KeyboardEvent) {
     if (view !== "unlocked" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
     // Strg/⌘ + Komma: Einstellungen.
@@ -50,9 +54,8 @@
       settingsOpen = true;
       return;
     }
-    if (e.key === "4" && !phone.view.enabled) return;
-    const m = ({ "1": "mail", "2": "calendar", "3": "contacts", "4": "phone" } as const)[e.key as "1" | "2" | "3" | "4"];
-    if (m) {
+    const m = ({ "1": "mail", "2": "calendar", "3": "contacts", "4": "phone", "5": "chat" } as const)[e.key as "1" | "2" | "3" | "4" | "5"];
+    if (m && shown(m)) {
       e.preventDefault();
       setMode(m);
     }
@@ -187,6 +190,7 @@
 
   onMount(() => {
     const stopPhone = phone.follow();
+    const stopChat = chat.follow();
     const stopMailto = api.onMailto(() => void takeMailto()).catch(() => null);
     const stopTel = api.onTel(() => void takeTel()).catch(() => null);
     // Erscheinungsbild: gespeicherte Wahl laden, „System“ folgt live.
@@ -256,6 +260,7 @@
       void stopTel.then((f) => f?.());
       stopTheme();
       stopPhone();
+      stopChat();
       void unlisten.then((f) => f());
     };
   });
@@ -273,6 +278,15 @@
       {:else if mode === "phone"}
         <Phone
           {dialTo}
+          onsettings={(tab) => {
+            settingsTab = tab;
+            settingsOpen = true;
+          }}
+          onlock={doLock}
+          onmode={setMode}
+        />
+      {:else if mode === "chat"}
+        <Chat
           onsettings={(tab) => {
             settingsTab = tab;
             settingsOpen = true;
@@ -397,6 +411,7 @@
         <div class="functions" data-testid="sperre-status">
           {#if phone.view.account}<PhoneStatus locked />{/if}
           <RelayStatus locked />
+          {#if chat.view.account}<ChatStatus locked />{/if}
         </div>
       {/if}
     </main>

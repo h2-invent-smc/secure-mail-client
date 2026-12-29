@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 use crate::account::{Account, Server};
+use crate::chat::ChatAccount;
 use crate::error::{Error, Result};
 use crate::sip::{SipAccount, SipTransport};
 
@@ -85,6 +86,18 @@ impl CredentialKey {
             a.domain.as_deref().unwrap_or_default(),
             a.username,
             a.auth_username.as_deref().unwrap_or_default()
+        ))
+    }
+
+    /// Token des Matrix-Kontos, gebunden an Homeserver, Konto, Gerät und
+    /// Anmeldeart.
+    pub fn chat(a: &ChatAccount) -> CredentialKey {
+        CredentialKey(format!(
+            "matrix/{}/{}/{}/{}",
+            a.homeserver,
+            a.user_id,
+            a.device_id,
+            a.client_id.as_deref().unwrap_or_default()
         ))
     }
 

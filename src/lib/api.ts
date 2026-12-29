@@ -757,6 +757,46 @@ export interface PhoneHistoryRow {
   seconds: number;
   outcome: CallOutcome;
 }
+// Matrix-Chat
+export type ChatReason = "certificate" | "signedOut";
+export type ChatConnection = { state: "connecting" } | { state: "online" } | { state: "failed"; reason: ChatReason };
+export interface ChatView {
+  /** Eingeschaltet; sonst fehlt der Bereich überall. */
+  enabled: boolean;
+  /** Eingeschaltet, und ein Konto ist angemeldet. */
+  account: boolean;
+  connection: ChatConnection;
+}
+export interface ChatSettings {
+  enabled: boolean;
+  /** Ein- und Ausschalten gibt der Relay vor. */
+  enabledManaged: boolean;
+  /** Vom Relay vorgegebener Homeserver. */
+  homeserver: string | null;
+  account: { homeserver: string; userId: string; deviceId: string } | null;
+  locked: boolean;
+  lockedAvailable: boolean;
+}
+export interface ChatServer {
+  homeserver: string;
+  user: string | null;
+  /** Anmeldung im Browser, sonst mit Passwort. */
+  browser: boolean;
+}
+export const chatStatus = () => invoke<ChatView>("chat_status");
+export const chatRetry = () => invoke<void>("chat_retry");
+export const chatSettingsGet = () => invoke<ChatSettings>("chat_settings_get");
+export const chatEnabledSet = (on: boolean) => invoke<ChatSettings>("chat_enabled_set", { on });
+export const chatLockedSet = (on: boolean) => invoke<ChatSettings>("chat_locked_set", { on });
+export const chatFind = (input: string) => invoke<ChatServer>("chat_find", { input });
+export const chatLogin = (homeserver: string, user: string | null, password: string | null) =>
+  invoke<ChatSettings>("chat_login", { homeserver, user, password });
+export const chatLoginCancel = () => invoke<void>("chat_login_cancel");
+/** `confirmed`: Der Server hat die Sitzung beendet. */
+export const chatLogout = () => invoke<{ settings: ChatSettings; confirmed: boolean }>("chat_logout");
+export const onChatState = (cb: (v: ChatView) => void): Promise<UnlistenFn> =>
+  listen<ChatView>("chat-status", (e) => cb(e.payload));
+
 export const phoneStatus = () => invoke<PhoneView>("phone_status");
 export const phoneAnswer = (id: number) => invoke<void>("phone_answer", { id });
 export const phoneHangup = (id: number) => invoke<void>("phone_hangup", { id });
