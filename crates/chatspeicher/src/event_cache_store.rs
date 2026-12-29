@@ -149,7 +149,7 @@ pub struct SqliteEventCacheStore {
     /// Type to encrypt keys and values.
     encryption: Arc<Encryption>,
 
-    /// Zugang zur Datenbank des Tresors.
+    /// Zugang zur Chat-Datenbank des Tresors.
     db: Db,
 }
 

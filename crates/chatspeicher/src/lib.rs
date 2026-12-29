@@ -1,7 +1,7 @@
 //! Speicher des Matrix-SDK im Tresor.
 //!
-//! Zustand, Verlauf, Medien und Schlüssel des Chats liegen in der
-//! SQLCipher-Datenbank des Tresors. Die Speicherlogik stammt aus
+//! Zustand, Verlauf, Medien und Schlüssel des Chats liegen in der eigenen
+//! SQLCipher-Datenbank `chat.db` des Tresors. Die Speicherlogik stammt aus
 //! `matrix-sdk-sqlite`; Herkunft, Änderungen und das Vorgehen bei einer neuen
 //! SDK-Version stehen in `UPSTREAM.md`.
 
@@ -25,40 +25,13 @@ pub use state_store::SqliteStateStore as StateStore;
 
 use tresor::Vault;
 
-/// Löscht alle Chat-Daten aus dem Tresor (Abmelden, Fernlöschung), alles oder
-/// nichts. Vorher müssen die Speicher geschlossen sein.
+/// Löscht alle Chat-Daten samt Schlüssel (Abmelden, Fernlöschung). Offene
+/// Speicher verlieren den Zugriff, verspätete Schreibvorgänge scheitern.
 pub fn clear(vault: &Vault) -> tresor::Result<()> {
-    vault.with_conn(|conn, _| {
-        let txn = conn.transaction()?;
-        for table in tables(&txn)? {
-            // Namen aus dem eigenen Schema, keine fremde Eingabe.
-            txn.execute(&format!("DELETE FROM \"{table}\""), [])?;
-        }
-        txn.commit()?;
-        Ok(())
-    })
+    vault.delete_chat()
 }
 
-/// Liegen Chat-Daten im Tresor?
+/// Gibt es keinen Chat im Tresor?
 pub fn is_empty(vault: &Vault) -> tresor::Result<bool> {
-    vault.with_conn(|conn, _| {
-        for table in tables(conn)? {
-            let sql = format!("SELECT EXISTS (SELECT 1 FROM \"{table}\")");
-            if conn.query_row(&sql, [], |r| r.get(0))? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    })
-}
-
-/// Tabellen des SDK-Speichers laut Schema (`chat_schema.sql`).
-fn tables(conn: &rusqlite::Connection) -> tresor::Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table'
-         AND (name GLOB 'chat_crypto_*' OR name GLOB 'chat_state_*'
-              OR name GLOB 'chat_event_cache_*' OR name GLOB 'chat_media_*')",
-    )?;
-    let names = stmt.query_map([], |r| r.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
+    Ok(!vault.has_chat()?)
 }

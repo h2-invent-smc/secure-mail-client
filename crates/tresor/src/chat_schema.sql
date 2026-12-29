@@ -1,6 +1,6 @@
 -- Tabellen des Matrix-Chats (0.2.0), Stand matrix-sdk-sqlite 0.21.0.
 -- Schema aus matrix-sdk-sqlite (Apache-2.0), Tabellen je Speicher umbenannt.
--- Läuft einmal als Migration des Tresors; danach nicht mehr ändern, sondern
+-- Läuft einmal als erste Migration von `chat.db`; danach nicht mehr ändern, sondern
 -- eine weitere Migration anfügen. Siehe crates/chatspeicher/UPSTREAM.md.
 
 CREATE TABLE chat_crypto_kv (

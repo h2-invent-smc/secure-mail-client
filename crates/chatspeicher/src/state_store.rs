@@ -65,7 +65,7 @@ mod keys {
 /// An SQLite-based state store.
 #[derive(Clone)]
 pub struct SqliteStateStore {
-    /// Zugang zur Datenbank des Tresors.
+    /// Zugang zur Chat-Datenbank des Tresors.
     db: Db,
 }
 

@@ -16,6 +16,8 @@
 //! die Verbindung wieder und meldet [`Error::UnlockCancelled`]. Laufende
 //! Entsperrungen sind über [`Vault::unlock_pending`] sichtbar, damit der
 //! Sperr-Wächter Ruhezustand und Systemsperre auch dann umsetzt.
+//!
+//! Chat (#215): eigene Datei mit eigener Verbindung, siehe `chat.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -25,15 +27,18 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use zeroize::Zeroizing;
 
 use crate::autolock;
+use crate::chat::ChatDb;
 use crate::error::{Error, Result};
 use crate::fsutil;
 use crate::header::{Header, ROTATION_FILE, hex_encode};
 use crate::kdf::{self, KEY_LEN, KdfParams};
 
 pub const DB_FILE: &str = "daten.db";
+/// Datenbank des Matrix-Chats, damit Chat und Mail einander nicht aufhalten.
+pub const CHAT_DB_FILE: &str = "chat.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 26;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 /// Generation des Datenschlüssels in der Datenbank (#176).
 const SETTING_GENERATION: &str = "vault_generation";
@@ -66,7 +71,8 @@ pub struct Vault {
     dir: PathBuf,
     kdf: KdfParams,
     conn: Mutex<Option<Connection>>,
-    locking: AtomicBool,
+    pub(crate) chat: ChatDb,
+    pub(crate) locking: AtomicBool,
     /// Zählt Entsperr-Sitzungen. Jede Sperre beendet die aktuelle Sitzung;
     /// Ergebnisse aus einer alten Sitzung werden verworfen.
     session: AtomicU64,
@@ -117,7 +123,7 @@ impl Vault {
         // Datenbank zuerst anlegen; die Kopfdatei markiert den Tresor erst
         // als vorhanden, wenn alles geklappt hat.
         let _ = fsutil::exclude_from_search(dir);
-        let conn = open_db(&dir.join(DB_FILE), &dek, true)?;
+        let conn = open_db(&dir.join(DB_FILE), &dek, true, MIGRATIONS)?;
         drop(dek);
         header.store(dir)?;
 
@@ -125,6 +131,7 @@ impl Vault {
             dir: dir.to_owned(),
             kdf,
             conn: Mutex::new(Some(conn)),
+            chat: ChatDb::default(),
             locking: AtomicBool::new(false),
             session: AtomicU64::new(1),
             lock_gen: AtomicU64::new(0),
@@ -145,6 +152,7 @@ impl Vault {
             dir: dir.to_owned(),
             kdf: header.kdf,
             conn: Mutex::new(None),
+            chat: ChatDb::default(),
             locking: AtomicBool::new(false),
             session: AtomicU64::new(0),
             lock_gen: AtomicU64::new(0),
@@ -168,17 +176,9 @@ impl Vault {
             dir.join(format!("{}.neu", crate::header::HEADER_FILE)),
             dir.join(ROTATION_FILE),
         ];
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            files.push(dir.join(format!("{DB_FILE}{suffix}")));
-        }
-        for f in files {
-            match std::fs::remove_file(&f) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
+        files.extend(db_files(dir, DB_FILE));
+        files.extend(db_files(dir, CHAT_DB_FILE));
+        remove_files(files)
     }
 
     pub fn dir(&self) -> &Path {
@@ -226,7 +226,7 @@ impl Vault {
         // Normalfall: gültige Kopfdatei öffnet die Datenbank. Eine liegen
         // gebliebene, nicht angewendete Erneuerung wird verworfen (#176).
         let opened = match &current {
-            Ok(dek) => match open_db(&path, dek, false) {
+            Ok(dek) => match open_db(&path, dek, false, MIGRATIONS) {
                 Ok(conn) => {
                     check_generation(&conn, header.generation)?;
                     if rotation.is_some() {
@@ -249,7 +249,7 @@ impl Vault {
                     return Err(current.err().unwrap_or(Error::CorruptHeader));
                 };
                 let dek = next.open(password.as_bytes())?;
-                let conn = open_db(&path, &dek, false)?;
+                let conn = open_db(&path, &dek, false, MIGRATIONS)?;
                 let db_gen = db_generation(&conn)?;
                 if db_gen + 1 != next.generation && db_gen != next.generation {
                     return Err(Error::CorruptHeader);
@@ -311,6 +311,7 @@ impl Vault {
     pub fn lock(&self) {
         self.lock_gen.fetch_add(1, Ordering::SeqCst);
         self.locking.store(true, Ordering::SeqCst);
+        self.chat.end_session();
         {
             let mut st = self.state();
             if let Some(conn) = st.take() {
@@ -320,6 +321,8 @@ impl Vault {
                 let _ = conn.close();
             }
         }
+        // Nach der Hauptdatenbank: Ohne sie lässt sich der Chat nicht öffnen.
+        self.chat.close();
         self.locking.store(false, Ordering::SeqCst);
     }
 
@@ -531,6 +534,8 @@ impl Vault {
         self.with_conn(|conn, _| {
             let header = Header::load(&self.dir)?;
             header.open(password.as_bytes())?;
+            // Zuerst der Chat: Scheitert er, ist noch nichts geändert.
+            self.rotate_chat_key(conn)?;
             let generation = header.generation + 1;
             let dek = kdf::random_bytes::<KEY_LEN>()?;
             let next = Header::seal_with(
@@ -559,7 +564,7 @@ impl Vault {
             .unwrap_or_else(|e| e.into_inner()) = stage;
     }
 
-    fn rotation_fault(&self, _stage: u8) -> Result<()> {
+    pub(crate) fn rotation_fault(&self, _stage: u8) -> Result<()> {
         #[cfg(feature = "test-hooks")]
         if *self
             .rotation_fault
@@ -589,7 +594,7 @@ impl Vault {
             .ok_or(Error::WrongToken)?;
         let dek = f.open(response)?;
         self.run_hook();
-        let conn = match open_db(&self.dir.join(DB_FILE), &dek, false) {
+        let conn = match open_db(&self.dir.join(DB_FILE), &dek, false, MIGRATIONS) {
             Ok(c) => c,
             // Unterbrochene Schlüsselerneuerung: nur das Passwort vollendet sie.
             Err(Error::CorruptHeader) if self.dir.join(ROTATION_FILE).exists() => {
@@ -681,7 +686,7 @@ fn check_generation(conn: &Connection, header_generation: u64) -> Result<()> {
 /// Verschlüsselt die Datenbank mit `dek` neu (SQLCipher `PRAGMA rekey`).
 /// Im WAL-Modus zuerst zurückschreiben; SQLCipher führt die
 /// Neuverschlüsselung als eine Transaktion aus.
-fn rekey(conn: &Connection, dek: &[u8; KEY_LEN]) -> Result<()> {
+pub(crate) fn rekey(conn: &Connection, dek: &[u8; KEY_LEN]) -> Result<()> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     let sql = Zeroizing::new(format!("PRAGMA rekey = \"x'{}'\";", hex_encode(dek)));
     conn.execute_batch(&sql)?;
@@ -699,8 +704,32 @@ fn check_password(password: &str) -> Result<()> {
     Ok(())
 }
 
+/// Datenbankdatei samt SQLite-Begleitdateien.
+pub(crate) fn db_files(dir: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+    ["", "-wal", "-shm", "-journal"]
+        .map(|s| dir.join(format!("{name}{s}")))
+        .into_iter()
+}
+
+/// Löscht Dateien; fehlende sind kein Fehler.
+pub(crate) fn remove_files(files: impl IntoIterator<Item = PathBuf>) -> Result<()> {
+    for f in files {
+        match std::fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Öffnet die SQLCipher-Datenbank mit dem Rohschlüssel und prüft ihn.
-fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection> {
+pub(crate) fn open_db(
+    path: &Path,
+    dek: &[u8; KEY_LEN],
+    create: bool,
+    migrations: &[&str],
+) -> Result<Connection> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
@@ -771,7 +800,7 @@ fn open_db(path: &Path, dek: &[u8; KEY_LEN], create: bool) -> Result<Connection>
          PRAGMA journal_size_limit = 67108864;",
     )?;
 
-    migrate(&conn)?;
+    migrate(&conn, migrations)?;
     // Statistik für den Planer bei Bedarf auffrischen (Tabellen wachsen
     // nach dem Anlegen stark; begrenzte Analyse, kein voller Durchlauf).
     conn.execute_batch("PRAGMA optimize = 0x10002;")?;
@@ -1107,15 +1136,13 @@ const MIGRATIONS: &[&str] = &[
          rev         INTEGER NOT NULL DEFAULT 0,
          uploads     TEXT NOT NULL DEFAULT ''
      );",
-    // 27: Matrix-Chat (#215): Zustand, Verlauf, Medien und Schlüssel des
-    // Matrix-SDK. Genutzt von `crates/chatspeicher`.
-    include_str!("chat_schema.sql"),
 ];
 
-fn migrate(conn: &Connection) -> Result<()> {
-    debug_assert_eq!(MIGRATIONS.len() as i64, SCHEMA_VERSION);
+const _: () = assert!(MIGRATIONS.len() as i64 == SCHEMA_VERSION);
+
+fn migrate(conn: &Connection, migrations: &[&str]) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
+    for (i, sql) in migrations.iter().enumerate().skip(version.max(0) as usize) {
         conn.execute_batch(&format!(
             "BEGIN; {sql} PRAGMA user_version = {}; COMMIT;",
             i + 1

@@ -1,9 +1,9 @@
 //! Zugang der Chat-Speicher zur Datenbank des Tresors.
 //!
 //! Upstream öffnet je Speicher eigene Dateien mit mehreren Verbindungen. Hier
-//! läuft jeder Zugriff über [`Vault::with_conn`]: eine Datei, eine Verbindung,
-//! kein weiterer Schlüssel. Sperre und Schlüsselerneuerung gelten damit ohne
-//! Sonderweg auch für den Chat.
+//! läuft jeder Zugriff über [`Vault::with_chat_conn`]: eine Datei, eine
+//! Verbindung, getrennt von der Datenbank der Mails. Schlüssel, Sperre und
+//! Schlüsselerneuerung verwaltet der Tresor.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use tresor::Vault;
 
 use crate::error::{Error, Result};
 
-/// Zugang eines Speichers, gebunden an eine Entsperr-Sitzung.
+/// Zugang eines Speichers, gebunden an eine Chat-Sitzung ([`Vault::open_chat`]).
 #[derive(Clone)]
 pub(crate) struct Db {
     conn: Connection,
@@ -84,7 +84,7 @@ impl Connection {
         Ok(())
     }
 
-    /// Führt `f` auf der Verbindung des Tresors aus, außerhalb der
+    /// Führt `f` auf der Chat-Verbindung des Tresors aus, außerhalb der
     /// asynchronen Laufzeit. Sitzung und Sperre werden geprüft, während der
     /// Tresor die Verbindung hält: Nach einer Sperre läuft `f` nie.
     pub async fn interact<R: Send + 'static>(
@@ -93,8 +93,8 @@ impl Connection {
     ) -> Result<R, InteractError> {
         let this = self.clone();
         let done = tokio::task::spawn_blocking(move || {
-            this.vault.with_conn(|conn, guard| {
-                if guard.session() != this.session || this.closed.load(Ordering::SeqCst) {
+            this.vault.with_chat_conn(this.session, |conn| {
+                if this.closed.load(Ordering::SeqCst) {
                     return Err(tresor::Error::Locked);
                 }
                 Ok(f(conn))

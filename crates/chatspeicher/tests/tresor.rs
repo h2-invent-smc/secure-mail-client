@@ -34,7 +34,7 @@ fn request() -> MediaRequestParameters {
 
 /// Legt in Zustand, Schlüsseln und Medien je einen Wert ab.
 async fn fill(v: &Arc<Vault>) {
-    let s = v.current_session().unwrap();
+    let s = v.open_chat().unwrap();
     StateStore::open(v.clone(), s)
         .set_custom_value(b"probe", PROBE.to_vec())
         .await
@@ -52,7 +52,7 @@ async fn fill(v: &Arc<Vault>) {
 }
 
 async fn state_value(v: &Arc<Vault>) -> Option<Vec<u8>> {
-    StateStore::open(v.clone(), v.current_session().unwrap())
+    StateStore::open(v.clone(), v.open_chat().unwrap())
         .get_custom_value(b"probe")
         .await
         .unwrap()
@@ -82,7 +82,7 @@ async fn nichts_ausserhalb_des_tresors_und_kein_klartext() {
 async fn nach_der_sperre_kein_zugriff_auch_nicht_nach_erneutem_entsperren() {
     let (_dir, v, pw) = setup();
     fill(&v).await;
-    let old = v.current_session().unwrap();
+    let old = v.open_chat().unwrap();
     let state = StateStore::open(v.clone(), old);
     let crypto = CryptoStore::open(v.clone(), old);
     let events = EventCacheStore::open(v.clone(), old);
@@ -103,7 +103,7 @@ async fn nach_der_sperre_kein_zugriff_auch_nicht_nach_erneutem_entsperren() {
 
     // Die neue Sitzung sieht die alten Daten und nichts Verspätetes.
     assert_eq!(state_value(&v).await.as_deref(), Some(PROBE));
-    let state = StateStore::open(v.clone(), v.current_session().unwrap());
+    let state = StateStore::open(v.clone(), v.open_chat().unwrap());
     assert_eq!(state.get_custom_value(b"spaet").await.unwrap(), None);
 }
 
@@ -112,7 +112,7 @@ async fn nach_der_sperre_kein_zugriff_auch_nicht_nach_erneutem_entsperren() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sperre_waehrend_vieler_schreibvorgaenge() {
     let (_dir, v, pw) = setup();
-    let state = StateStore::open(v.clone(), v.current_session().unwrap());
+    let state = StateStore::open(v.clone(), v.open_chat().unwrap());
     let tasks: Vec<_> = (0..200u32)
         .map(|i| {
             let state = state.clone();
@@ -138,7 +138,7 @@ async fn sperre_waehrend_vieler_schreibvorgaenge() {
         }
     }
     v.unlock(&pw).unwrap();
-    let state = StateStore::open(v.clone(), v.current_session().unwrap());
+    let state = StateStore::open(v.clone(), v.open_chat().unwrap());
     for i in 0..200u32 {
         let found = state.get_custom_value(&i.to_be_bytes()).await.unwrap();
         assert_eq!(found.is_some(), written.contains(&i), "Eintrag {i}");
@@ -163,8 +163,22 @@ async fn loeschen_entfernt_alles_vom_chat_und_sonst_nichts() {
     assert!(chatspeicher::is_empty(&v).unwrap());
     fill(&v).await;
     assert!(!chatspeicher::is_empty(&v).unwrap());
+    let old = StateStore::open(v.clone(), v.open_chat().unwrap());
     chatspeicher::clear(&v).unwrap();
     assert!(chatspeicher::is_empty(&v).unwrap());
+    // Verspätetes Schreiben legt nichts neu an, auch nicht im neuen Chat.
+    assert!(
+        old.set_custom_value(b"probe", PROBE.to_vec())
+            .await
+            .is_err()
+    );
+    assert!(chatspeicher::is_empty(&v).unwrap());
+    v.open_chat().unwrap();
+    assert!(
+        old.set_custom_value(b"probe", PROBE.to_vec())
+            .await
+            .is_err()
+    );
     assert_eq!(state_value(&v).await, None);
     assert_eq!(v.auto_lock_minutes().unwrap(), 30);
 }
@@ -173,34 +187,9 @@ async fn loeschen_entfernt_alles_vom_chat_und_sonst_nichts() {
 async fn geschlossener_speicher_weist_ab_bis_er_wieder_offen_ist() {
     let (_dir, v, _) = setup();
     fill(&v).await;
-    let state = StateStore::open(v.clone(), v.current_session().unwrap());
+    let state = StateStore::open(v.clone(), v.open_chat().unwrap());
     state.close().await.unwrap();
     assert!(state.get_custom_value(b"probe").await.is_err());
     state.reopen().await.unwrap();
     assert!(state.get_custom_value(b"probe").await.unwrap().is_some());
-}
-
-/// Ein Tresor aus der Zeit vor dem Chat erhält die Tabellen beim Entsperren.
-#[tokio::test(flavor = "multi_thread")]
-async fn aelterer_tresor_wird_erweitert() {
-    let (_dir, v, pw) = setup();
-    v.set_auto_lock_minutes(30).unwrap();
-    v.with_conn(|c, _| {
-        let names: Vec<String> = c
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'chat_*'")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        c.execute_batch("PRAGMA foreign_keys = OFF;")?;
-        for n in names {
-            c.execute_batch(&format!("DROP TABLE \"{n}\";"))?;
-        }
-        c.execute_batch("PRAGMA user_version = 26;")?;
-        Ok(())
-    })
-    .unwrap();
-    v.lock();
-    v.unlock(&pw).unwrap();
-    fill(&v).await;
-    assert_eq!(state_value(&v).await.as_deref(), Some(PROBE));
-    assert_eq!(v.auto_lock_minutes().unwrap(), 30);
 }

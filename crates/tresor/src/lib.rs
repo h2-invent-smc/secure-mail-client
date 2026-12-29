@@ -11,6 +11,7 @@
 
 pub mod autolock;
 pub mod backup;
+mod chat;
 mod error;
 pub mod factor;
 mod fsutil;
@@ -22,4 +23,4 @@ pub use autolock::AutoLock;
 pub use error::{Error, Result};
 pub use fsutil::exclude_from_search;
 pub use kdf::KdfParams;
-pub use vault::{DB_FILE, MIN_PASSWORD_CHARS, OpGuard, Vault};
+pub use vault::{CHAT_DB_FILE, DB_FILE, MIN_PASSWORD_CHARS, OpGuard, Vault};

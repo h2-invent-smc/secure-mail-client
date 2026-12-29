@@ -60,7 +60,7 @@ key_value_table!("chat_crypto_kv");
 /// An SQLite-based crypto store.
 #[derive(Clone)]
 pub struct SqliteCryptoStore {
-    /// Zugang zur Datenbank des Tresors.
+    /// Zugang zur Chat-Datenbank des Tresors.
     db: Db,
 
     // DB values cached in memory

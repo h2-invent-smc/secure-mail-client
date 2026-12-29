@@ -45,7 +45,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Eine Chat-Verbindung, gebunden an die Sitzung, in der sie entstand. Nach
+/// Eine Chat-Verbindung, gebunden an die Chat-Sitzung, in der sie entstand. Nach
 /// einer Sperre lehnt der Speicher jeden Zugriff ab; der Aufrufer verwirft
 /// die Verbindung dann mit [`Chat::close`] und öffnet nach dem Entsperren
 /// eine neue.
@@ -64,7 +64,10 @@ impl Chat {
         tls: rustls::ClientConfig,
     ) -> Result<Chat> {
         check_url(homeserver)?;
-        let session = vault.current_session().ok_or(Error::Locked)?;
+        let session = vault.open_chat().map_err(|e| match e {
+            tresor::Error::Locked => Error::Locked,
+            _ => Error::Store,
+        })?;
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
             .https_only(true)
@@ -127,7 +130,7 @@ impl Chat {
     pub fn close(self) {}
 
     fn check(&self) -> Result<()> {
-        if self.vault.is_current_session(self.session) {
+        if self.vault.is_chat_session(self.session) {
             Ok(())
         } else {
             Err(Error::Locked)

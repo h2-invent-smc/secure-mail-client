@@ -1,7 +1,13 @@
 //! Messung mit einem sehr großen Raum (nicht im normalen Lauf):
 //! `cargo test --release -p chatspeicher --test groesse -- --ignored --nocapture`
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 use chatspeicher::EventCacheStore;
 use matrix_sdk_base::event_cache::store::{
@@ -25,10 +31,28 @@ async fn messung_grosser_raum() {
         KdfParams::MINIMUM,
     );
     let v = Arc::new(v.unwrap());
-    let s = EventCacheStore::open(v.clone(), v.current_session().unwrap());
+    let s = EventCacheStore::open(v.clone(), v.open_chat().unwrap());
     let room = room_id!("!gross:example.org");
     let id = LinkedChunkId::Room(room);
     let chunks = NACHRICHTEN.div_ceil(DEFAULT_CHUNK_CAPACITY) as u64;
+
+    // Daneben schreibt und liest „Mail“ in der Hauptdatenbank.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mail = std::thread::spawn({
+        let (v, stop) = (v.clone(), stop.clone());
+        move || {
+            let (mut max, mut n) = (0.0f64, 0u32);
+            while !stop.load(Ordering::Relaxed) {
+                let t = Instant::now();
+                v.set_auto_lock_minutes(15 + n % 30).unwrap();
+                v.auto_lock_minutes().unwrap();
+                max = max.max(t.elapsed().as_secs_f64());
+                n += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            (max * 1e3, n)
+        }
+    });
 
     let mut slowest = 0.0f64;
     let start = Instant::now();
@@ -87,6 +111,9 @@ async fn messung_grosser_raum() {
         "ältere Seite: Mittel {:.1} ms, höchstens {max:.1} ms, {n} Seiten",
         sum / n as f64
     );
+    stop.store(true, Ordering::Relaxed);
+    let (max, n) = mail.join().unwrap();
+    println!("Mail daneben: {n} Zugriffe, längster {max:.1} ms");
     let size: u64 = std::fs::read_dir(v.dir())
         .unwrap()
         .map(|e| e.unwrap().metadata().unwrap().len())

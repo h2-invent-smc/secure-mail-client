@@ -161,7 +161,7 @@ def convert(name):
     code, n = re.subn(
         r"\n(?:    ///[^\n]*\n)+    connections: Arc<SqliteConnections>,\n"
         r"(?:\n(?:    ///[^\n]*\n)+    (?:db_path|pool_config|runtime_config): \w+,\n)+",
-        "\n    /// Zugang zur Datenbank des Tresors.\n    db: Db,\n",
+        "\n    /// Zugang zur Chat-Datenbank des Tresors.\n    db: Db,\n",
         code,
     )
     if n != 1:
@@ -217,8 +217,8 @@ def convert(name):
 """
     code = re.sub(rf"\nimpl {ty} \{{\n", lambda _: "\n" + head + "\n", code, count=1)
 
-    # Schließen und Größe im Trait. Die Größe gilt für den ganzen Tresor und
-    # sagt über den Chat nichts aus.
+    # Schließen und Größe im Trait. Alle vier Speicher teilen sich eine Datei;
+    # eine Größe je Speicher gibt es nicht.
     err = "" if name == "crypto" else ", Self::Error"
     tail = f"""
     async fn close(&self) -> Result<(){err}> {{

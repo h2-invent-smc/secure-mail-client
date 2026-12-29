@@ -62,7 +62,7 @@ key_value_table!("chat_media_kv");
 /// An SQLite-based media store.
 #[derive(Clone)]
 pub struct SqliteMediaStore {
-    /// Zugang zur Datenbank des Tresors.
+    /// Zugang zur Chat-Datenbank des Tresors.
     db: Db,
 
     media_service: MediaService,

@@ -31,7 +31,7 @@ fn new_vault() -> (Arc<Vault>, u64) {
     let mut id = [0u8; 8];
     getrandom::fill(&mut id).unwrap();
     let v = vault(&format!("{id:?}"), true);
-    let session = v.current_session().unwrap();
+    let session = v.open_chat().unwrap();
     (v, session)
 }
 
@@ -40,7 +40,7 @@ mod crypto {
 
     async fn get_store(name: &str, _: Option<&str>, clear: bool) -> crate::CryptoStore {
         let v = super::vault(name, clear);
-        let session = v.current_session().unwrap();
+        let session = v.open_chat().unwrap();
         crate::CryptoStore::open(v, session)
     }
 
