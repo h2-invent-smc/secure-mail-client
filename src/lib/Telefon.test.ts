@@ -67,6 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   onState = onLocked = undefined;
   phone.view = structuredClone(BEREIT);
+  phone.retryError = "";
   vi.mocked(api.phoneStatus).mockResolvedValue(BEREIT);
   vi.mocked(api.phoneSettingsGet).mockResolvedValue(EINST);
   vi.mocked(api.phoneLocalSet).mockImplementation(async (locked, devices) => ({ ...EINST, locked, devices }));
@@ -225,7 +226,7 @@ describe("SIP-Status", () => {
     phone.view = { ...BEREIT, registration: { state: "failed", rejected: false, reason: "Der SIP-Server antwortet nicht." } };
     vi.mocked(api.phoneRetry).mockRejectedValueOnce("Das Telefon läuft nicht.");
     render(PhoneStatus);
-    expect(screen.getByTestId("sip-status").textContent).toContain("Der SIP-Server antwortet nicht.");
+    expect(screen.getByTestId("sip-grund").textContent).toContain("Der SIP-Server antwortet nicht.");
     expect(dot().classList.contains("bad")).toBe(true);
     await fireEvent.click(screen.getByTestId("sip-erneut"));
     expect((await screen.findByRole("alert")).textContent).toBe("Das Telefon läuft nicht.");
@@ -246,7 +247,7 @@ describe("SIP-Status", () => {
     expect((await screen.findByTestId("sip-status")).textContent).toContain("SIP verbunden");
   });
 
-  it("Störung im Telefon: Grund und Knopf über der Fußzeile, Fehler sichtbar, danach wieder weg", async () => {
+  it("Störung im Telefon: Grund über der Fußzeile, Kreispfeil neben dem Status, Fehler sichtbar, danach wieder weg", async () => {
     const reason = "Der SIP-Server lehnt die Anmeldung ab. ".repeat(6).trim();
     phone.view = { ...BEREIT, registration: { state: "failed", rejected: true, reason } };
     vi.mocked(api.phoneRetry).mockRejectedValueOnce("Das Telefon läuft nicht.");
@@ -257,8 +258,11 @@ describe("SIP-Status", () => {
     expect(dot().classList.contains("bad")).toBe(true);
     const box = foot.previousElementSibling!;
     expect(box.textContent).toContain(reason);
-    expect(foot.contains(screen.getByTestId("sip-erneut"))).toBe(false);
-    await fireEvent.click(within(box as HTMLElement).getByTestId("sip-erneut"));
+    const again = within(foot as HTMLElement).getByRole("button", { name: "Erneut versuchen" });
+    expect(again.textContent!.trim()).toBe("");
+    expect(again.querySelector("svg")).toBeTruthy();
+    expect(again.title).toBe("Erneut versuchen");
+    await fireEvent.click(again);
     expect((await within(box as HTMLElement).findByRole("alert")).textContent).toBe("Das Telefon läuft nicht.");
     phone.view = structuredClone(BEREIT);
     await waitFor(() => expect(box.textContent!.trim()).toBe(""));
@@ -281,11 +285,11 @@ describe("SIP-Status", () => {
     expect((await screen.findByTestId("sip-status")).textContent!.trim()).toBe("SIP verbunden");
     await waitFor(() => expect(onState).toBeTruthy());
     onState!({ ...BEREIT, registration: { state: "failed", rejected: false, reason: "Der SIP-Server antwortet nicht." } });
-    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("Der SIP-Server antwortet nicht."));
+    await waitFor(() => expect(screen.getByTestId("sip-grund").textContent).toContain("Der SIP-Server antwortet nicht."));
     expect(screen.queryByTestId("sip-erneut")).toBeNull();
     // Beim Sperren abgemeldet: nie grün, auch ohne neue Meldung zur Anmeldung.
     onState!({ ...BEREIT, configured: false });
-    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("Im gesperrten Zustand"));
+    await waitFor(() => expect(screen.getByTestId("sip-grund").textContent).toContain("Im gesperrten Zustand"));
     expect(dot().classList.contains("bad")).toBe(true);
     onState!({ ...BEREIT, configured: false, account: false });
     await waitFor(() => expect(screen.queryByTestId("sip-status")).toBeNull());

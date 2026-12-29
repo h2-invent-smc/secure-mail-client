@@ -41,6 +41,18 @@ class PhoneStore {
     void this.refresh();
   }
 
+  /** Fehler des letzten „Erneut versuchen“. */
+  retryError = $state("");
+
+  async retry(): Promise<void> {
+    this.retryError = "";
+    try {
+      await api.phoneRetry();
+    } catch (e) {
+      this.retryError = api.errorText(e);
+    }
+  }
+
   async dial(number: string): Promise<void> {
     try {
       await api.phoneDial(number);
