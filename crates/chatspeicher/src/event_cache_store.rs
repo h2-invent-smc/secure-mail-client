@@ -1,0 +1,1744 @@
+// Übernommen aus matrix-sdk-sqlite (Apache-2.0) und für den Tresor geändert,
+// siehe UPSTREAM.md. Erzeugt von uebernehmen.py.
+// Copyright 2024 The Matrix.org Foundation C.I.C.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! An SQLite-based backend for the [`EventCacheStore`].
+
+use std::{
+    collections::HashMap,
+    fmt,
+    iter::once,
+    ops::{Deref, Not},
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use matrix_sdk_base::{
+    cross_process_lock::CrossProcessLockGeneration,
+    deserialized_responses::TimelineEvent,
+    event_cache::{
+        Event, Gap,
+        store::{EventCacheStore, extract_event_relation},
+        thread::ThreadInfo,
+    },
+    linked_chunk::{
+        ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, ChunkMetadata, LinkedChunkId,
+        Position, RawChunk, Update,
+    },
+    timer,
+};
+use ruma::{
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, RoomId, events::relation::RelationType,
+};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params, params_from_iter};
+use tokio::sync::OwnedMutexGuard;
+use tracing::{error, trace};
+use tresor::Vault;
+
+use crate::{
+    db::{Connection as SqliteAsyncConn, Db},
+    error::{Error, Result},
+    utils::{EncryptableStore, Key, SqliteAsyncConnExt, SqliteTransactionExt, host_parameters},
+};
+
+mod keys {
+    // Tables
+    pub const LINKED_CHUNKS: &str = "linked_chunks";
+    pub const EVENTS: &str = "events";
+}
+
+/// The string used to identify a chunk of type events, in the `type` field in
+/// the database.
+const CHUNK_TYPE_EVENT_TYPE_STRING: &str = "E";
+/// The string used to identify a chunk of type gap, in the `type` field in the
+/// database.
+const CHUNK_TYPE_GAP_TYPE_STRING: &str = "G";
+
+/// Type to support (de)encryption of keys and values for the
+/// [`SqliteEventCacheStore`].
+///
+/// See the [`SqliteEventCacheStore::encryption`] field.
+struct Encryption {}
+
+impl Encryption {
+    fn encode_event(&self, event: &TimelineEvent) -> Result<EncodedEvent> {
+        let serialized = serde_json::to_vec(event)?;
+
+        // Extract the relationship info here.
+        let raw_event = event.raw();
+        let (relates_to, rel_type) = extract_event_relation(raw_event).unzip();
+
+        // An event is a state event if it has a `state_key`, even if it's
+        // empty. Empty state keys are encoded too, so they can be told apart
+        // from a missing one.
+        let state_key = raw_event
+            .get_field::<String>("state_key")
+            .ok()
+            .flatten()
+            .map(|state_key| self.encode_key(keys::EVENTS, state_key));
+
+        // The content may be encrypted.
+        let content = self.encode_value(serialized)?;
+
+        Ok(EncodedEvent {
+            content,
+            rel_type,
+            state_key,
+            relates_to: relates_to
+                .map(|relates_to| self.encode_event_id(keys::EVENTS, &relates_to)),
+        })
+    }
+
+    fn decode_event(&self, raw_encoded_event: &[u8]) -> Result<Event> {
+        Ok(serde_json::from_slice(
+            &self.decode_value(raw_encoded_event)?,
+        )?)
+    }
+
+    /// Encode the event ID as a _key_: it cannot be decoded, but this is
+    /// stable.
+    fn encode_event_id(&self, table_name: &str, event_id: &EventId) -> Key {
+        self.encode_key(table_name, event_id)
+    }
+
+    /// Encode the room ID as a _key_: it cannot be decoded, but this is stable.
+    fn encode_room_id(&self, table_name: &str, room_id: &RoomId) -> Key {
+        self.encode_key(table_name, room_id)
+    }
+
+    /// Encode a [`LinkedChunkId`].
+    fn encode_linked_chunk(&self, table_name: &str, linked_chunk_id: &LinkedChunkId<'_>) -> Key {
+        self.encode_key(table_name, linked_chunk_id.storage_key())
+    }
+
+    /// Encode a thread ID (which is an [`EventId`]).
+    fn encode_thread_id(&self, thread_id: &EventId) -> Result<Vec<u8>> {
+        self.encode_value(String::from(thread_id.as_str()))
+    }
+
+    /// Encode a [`ThreadInfo`]).
+    fn encode_thread_info(&self, thread_info: &ThreadInfo) -> Result<Vec<u8>> {
+        self.encode_value(serde_json::to_vec(thread_info)?)
+    }
+
+    /// Decode a [`ThreadInfo`].
+    fn decode_thread_info(&self, encoded_thread_info: &[u8]) -> Result<ThreadInfo> {
+        Ok(serde_json::from_slice(
+            &self.decode_value(encoded_thread_info)?,
+        )?)
+    }
+}
+
+impl EncryptableStore for Encryption {}
+
+/// An SQLite-based event cache store.
+#[derive(Clone)]
+pub struct SqliteEventCacheStore {
+    /// Type to encrypt keys and values.
+    encryption: Arc<Encryption>,
+
+    /// Zugang zur Datenbank des Tresors.
+    db: Db,
+}
+
+impl fmt::Debug for SqliteEventCacheStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqliteEventCacheStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SqliteEventCacheStore {
+    /// Öffnet den Speicher im Tresor, gebunden an die Sitzung `session`:
+    /// Nach einer Sperre lehnt er jeden Zugriff ab, auch wenn der Tresor
+    /// inzwischen wieder entsperrt ist.
+    pub fn open(vault: Arc<Vault>, session: u64) -> Self {
+        Self {
+            encryption: Arc::new(Encryption {}),
+            db: Db::new(vault, session),
+        }
+    }
+
+    async fn read(&self) -> Result<SqliteAsyncConn> {
+        self.db.read()
+    }
+
+    async fn write(&self) -> Result<OwnedMutexGuard<SqliteAsyncConn>> {
+        self.db.write().await
+    }
+
+    fn map_row_to_chunk(
+        row: &rusqlite::Row<'_>,
+    ) -> Result<(u64, Option<u64>, Option<u64>, String), rusqlite::Error> {
+        Ok((
+            row.get::<_, u64>(0)?,
+            row.get::<_, Option<u64>>(1)?,
+            row.get::<_, Option<u64>>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    }
+}
+
+struct EncodedEvent {
+    content: Vec<u8>,
+    rel_type: Option<String>,
+    relates_to: Option<Key>,
+    /// The (possibly) hashed `state_key` of the event, if any. An empty
+    /// `state_key` is still `Some`.
+    state_key: Option<Key>,
+}
+
+trait TransactionExtForLinkedChunks {
+    fn rebuild_chunk(
+        &self,
+        encryption: &Encryption,
+        linked_chunk_id: &Key,
+        previous: Option<u64>,
+        index: u64,
+        next: Option<u64>,
+        chunk_type: &str,
+    ) -> Result<RawChunk<Event, Gap>>;
+
+    fn load_gap_content(
+        &self,
+        encryption: &Encryption,
+        linked_chunk_id: &Key,
+        chunk_id: ChunkIdentifier,
+    ) -> Result<Gap>;
+
+    fn load_events_content(
+        &self,
+        encryption: &Encryption,
+        linked_chunk_id: &Key,
+        chunk_id: ChunkIdentifier,
+    ) -> Result<Vec<Event>>;
+}
+
+impl TransactionExtForLinkedChunks for Transaction<'_> {
+    fn rebuild_chunk(
+        &self,
+        encryption: &Encryption,
+        linked_chunk_id: &Key,
+        previous: Option<u64>,
+        id: u64,
+        next: Option<u64>,
+        chunk_type: &str,
+    ) -> Result<RawChunk<Event, Gap>> {
+        let previous = previous.map(ChunkIdentifier::new);
+        let next = next.map(ChunkIdentifier::new);
+        let id = ChunkIdentifier::new(id);
+
+        match chunk_type {
+            CHUNK_TYPE_GAP_TYPE_STRING => {
+                // It's a gap!
+                let gap = self.load_gap_content(encryption, linked_chunk_id, id)?;
+                Ok(RawChunk {
+                    content: ChunkContent::Gap(gap),
+                    previous,
+                    identifier: id,
+                    next,
+                })
+            }
+
+            CHUNK_TYPE_EVENT_TYPE_STRING => {
+                // It's events!
+                let events = self.load_events_content(encryption, linked_chunk_id, id)?;
+                Ok(RawChunk {
+                    content: ChunkContent::Items(events),
+                    previous,
+                    identifier: id,
+                    next,
+                })
+            }
+
+            other => {
+                // It's an error!
+                Err(Error::InvalidData {
+                    details: format!("a linked chunk has an unknown type {other}"),
+                })
+            }
+        }
+    }
+
+    fn load_gap_content(
+        &self,
+        encryption: &Encryption,
+        linked_chunk_id: &Key,
+        chunk_id: ChunkIdentifier,
+    ) -> Result<Gap> {
+        // There's at most one row for it in the database, so a call to
+        // `query_one` is sufficient.
+        let encoded_prev_token: Vec<u8> = self.query_one(
+            "SELECT prev_token FROM chat_event_cache_gap_chunks WHERE chunk_id = ? AND linked_chunk_id = ?",
+            (chunk_id.index(), &linked_chunk_id),
+            |row| row.get(0),
+        )?;
+        let prev_token_bytes = encryption.decode_value(&encoded_prev_token)?;
+        let prev_token = String::from_utf8(prev_token_bytes.into_owned())?;
+        Ok(Gap { token: prev_token })
+    }
+
+    fn load_events_content(
+        &self,
+        encryption: &Encryption,
+        linked_chunk_id: &Key,
+        chunk_id: ChunkIdentifier,
+    ) -> Result<Vec<Event>> {
+        // Retrieve all the events from the database.
+        let mut events = Vec::new();
+
+        for event_data in self
+            .prepare(
+                "SELECT chat_event_cache_events.content \
+                    FROM chat_event_cache_event_chunks ec, chat_event_cache_events \
+                    WHERE chat_event_cache_events.event_id = ec.event_id AND ec.chunk_id = ? AND ec.linked_chunk_id = ? \
+                    ORDER BY ec.position ASC",
+            )?
+            .query_map((chunk_id.index(), &linked_chunk_id), |row| row.get::<_, Vec<u8>>(0))?
+        {
+            events.push(encryption.decode_event(&event_data?)?);
+        }
+
+        Ok(events)
+    }
+}
+
+#[async_trait]
+impl EventCacheStore for SqliteEventCacheStore {
+    type Error = Error;
+
+    async fn try_take_leased_lock(
+        &self,
+        lease_duration_ms: u32,
+        key: &str,
+        holder: &str,
+    ) -> Result<Option<CrossProcessLockGeneration>> {
+        let key = key.to_owned();
+        let holder = holder.to_owned();
+
+        let now: u64 = MilliSecondsSinceUnixEpoch::now().get().into();
+        let expiration = now + lease_duration_ms as u64;
+
+        // Learn about the `excluded` keyword in https://sqlite.org/lang_upsert.html.
+        let generation = self
+            .write()
+            .await?
+            .with_immediate_transaction(move |txn| {
+                txn.query_one(
+                    "INSERT INTO chat_event_cache_lease_locks (key, holder, expiration) \
+                    VALUES (?1, ?2, ?3) \
+                    ON CONFLICT (key) \
+                    DO \
+                        UPDATE SET \
+                            holder = excluded.holder, \
+                            expiration = excluded.expiration, \
+                            generation = \
+                                CASE holder \
+                                    WHEN excluded.holder THEN generation \
+                                    ELSE generation + 1 \
+                                END \
+                        WHERE \
+                            holder = excluded.holder \
+                            OR expiration < ?4 \
+                    RETURNING generation",
+                    (key, holder, expiration, now),
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await?;
+
+        Ok(generation)
+    }
+
+    async fn handle_linked_chunk_updates(
+        &self,
+        linked_chunk_id: LinkedChunkId<'_>,
+        updates: Vec<Update<Event, Gap>>,
+    ) -> Result<(), Self::Error> {
+        let _timer = timer!("method");
+
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let hashed_room_id = self
+            .encryption
+            .encode_room_id(keys::EVENTS, linked_chunk_id.room_id());
+        let encryption = self.encryption.clone();
+
+        // Use a single transaction throughout this function, so that either all
+        // updates work, or none is taken into account.
+        self.write().await?.with_immediate_transaction::<_, Self::Error, _>(move |txn| {
+            for update in updates {
+                match update {
+                    Update::NewItemsChunk { previous, new, next } => {
+                        let previous = previous.as_ref().map(ChunkIdentifier::index);
+                        let new = new.index();
+                        let next = next.as_ref().map(ChunkIdentifier::index);
+
+                        trace!("new events chunk (prev={previous:?}, i={new}, next={next:?})");
+
+                        insert_chunk(
+                            txn,
+                            &hashed_linked_chunk_id,
+                            previous,
+                            new,
+                            next,
+                            CHUNK_TYPE_EVENT_TYPE_STRING,
+                        )?;
+                    }
+
+                    Update::NewGapChunk { previous, new, next, gap } => {
+                        let hashed_prev_token = encryption.encode_value(gap.token)?;
+
+                        let previous = previous.as_ref().map(ChunkIdentifier::index);
+                        let new = new.index();
+                        let next = next.as_ref().map(ChunkIdentifier::index);
+
+                        trace!("new gap chunk (prev={previous:?}, i={new}, next={next:?})");
+
+                        // Insert the chunk as a gap.
+                        insert_chunk(
+                            txn,
+                            &hashed_linked_chunk_id,
+                            previous,
+                            new,
+                            next,
+                            CHUNK_TYPE_GAP_TYPE_STRING,
+                        )?;
+
+                        // Insert the gap's value.
+                        txn.execute(
+                            r#"
+                            INSERT INTO chat_event_cache_gap_chunks(chunk_id, linked_chunk_id, prev_token)
+                            VALUES (?, ?, ?)
+                        "#,
+                            (new, &hashed_linked_chunk_id, hashed_prev_token),
+                        )?;
+                    }
+
+                    Update::RemoveChunk(chunk_identifier) => {
+                        let chunk_id = chunk_identifier.index();
+
+                        trace!("removing chunk @ {chunk_id}");
+
+                        // Find chunk to delete.
+                        let (previous, next): (Option<usize>, Option<usize>) = txn.query_one(
+                            "SELECT previous, next FROM chat_event_cache_linked_chunks WHERE id = ? AND linked_chunk_id = ?",
+                            (chunk_id, &hashed_linked_chunk_id),
+                            |row| Ok((row.get(0)?, row.get(1)?))
+                        )?;
+
+                        // Replace its previous' next to its own next.
+                        if let Some(previous) = previous {
+                            txn.execute("UPDATE chat_event_cache_linked_chunks SET next = ? WHERE id = ? AND linked_chunk_id = ?", (next, previous, &hashed_linked_chunk_id))?;
+                        }
+
+                        // Replace its next' previous to its own previous.
+                        if let Some(next) = next {
+                            txn.execute("UPDATE chat_event_cache_linked_chunks SET previous = ? WHERE id = ? AND linked_chunk_id = ?", (previous, next, &hashed_linked_chunk_id))?;
+                        }
+
+                        // Now delete it, and let cascading delete corresponding
+                        // entries in the other data tables.
+                        txn.execute("DELETE FROM chat_event_cache_linked_chunks WHERE id = ? AND linked_chunk_id = ?", (chunk_id, &hashed_linked_chunk_id))?;
+                    }
+
+                    Update::PushItems { at, items } => {
+                        if items.is_empty() {
+                            // Should never happens, but better be safe.
+                            continue;
+                        }
+
+                        let chunk_id = at.chunk_identifier().index();
+
+                        trace!("pushing {} items @ {chunk_id}", items.len());
+
+                        let mut chunk_statement = txn.prepare(
+                            "INSERT INTO chat_event_cache_event_chunks(chunk_id, linked_chunk_id, event_id, position) VALUES (?, ?, ?, ?)"
+                        )?;
+
+                        // Note: we use `OR REPLACE` here, because the event
+                        // might have been already inserted in the database.
+                        // This is the case when an event is deduplicated and
+                        // moved to another position; or because it was inserted
+                        // outside the context of a linked chunk (e.g. pinned
+                        // event).
+                        let mut content_statement = txn.prepare(
+                            "INSERT OR REPLACE INTO chat_event_cache_events(room_id, event_id, event_type, session_id, content, relates_to, rel_type, timestamp, state_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                        )?;
+
+                        let invalid_event = |event: TimelineEvent| {
+                            let Some(event_id) = event.event_id() else {
+                                error!("Trying to push an event with no ID");
+                                return None;
+                            };
+
+                            let Some(event_type) = event.kind.event_type() else {
+                                error!("Trying to save an event with no event type");
+                                return None;
+                            };
+
+                            Some((event_id.to_owned(), event_type, event))
+                        };
+
+                        for (i, (event_id, event_type, event)) in items.into_iter().filter_map(invalid_event).enumerate() {
+                            let hashed_event_id = encryption.encode_event_id(
+                                // For the event ID, we need a stable hash
+                                // between the `events` and `event_chunks`
+                                // tables. That's why we use `keys::EVENTS` even
+                                // if `hashed_event_id` is sometimes only used
+                                // in `events_chunks`.
+                                keys::EVENTS,
+                                &event_id,
+                            );
+
+                            // Table `event_chunks`.
+                            {
+                                let index = at.index() + i;
+
+                                chunk_statement.execute((chunk_id, &hashed_linked_chunk_id, &hashed_event_id, index))?;
+                            }
+
+                            // Table `events`.
+                            {
+                                let hashed_session_id = event.kind.session_id().map(|s| encryption.encode_key(keys::EVENTS, s));
+                                let hashed_event_type = encryption.encode_key(keys::EVENTS, event_type);
+                                let timestamp = event.timestamp.map(|ts| u64::from(ts.get()));
+                                let encoded_event = encryption.encode_event(&event)?;
+
+                                content_statement.execute((
+                                    &hashed_room_id,
+                                    &hashed_event_id,
+                                    hashed_event_type,
+                                    hashed_session_id,
+                                    encoded_event.content,
+                                    encoded_event.relates_to,
+                                    encoded_event.rel_type,
+                                    timestamp,
+                                    encoded_event.state_key,
+                                ))?;
+                            }
+                        }
+                    }
+
+                    Update::ReplaceItem { at, item: event } => {
+                        let chunk_id = at.chunk_identifier().index();
+                        let index = at.index();
+
+                        trace!("replacing item @ {chunk_id}:{index}");
+
+                        // The event ID should be the same, but just in case it changed…
+                        let Some(event_id) = event.event_id().map(|event_id| event_id.to_owned()) else {
+                            error!("Trying to replace an event with a new one that has no ID");
+                            continue;
+                        };
+
+                        let Some(event_type) = event.kind.event_type() else {
+                            error!("Trying to save an event with no event type");
+                            continue;
+                        };
+
+                        let hashed_event_id = encryption.encode_event_id(keys::EVENTS, &event_id);
+
+                        // Before updating the event in its chunk, we must
+                        // ensure the event exists: either we insert it, or we
+                        // update it. Note that it's possible to replace an
+                        // event by itself (with different encryption info for
+                        // example, or from UTD to decrypted, stuff like that).
+
+                        // Table `events`.
+                        {
+                            let hashed_session_id = event.kind.session_id().map(|s| encryption.encode_key(keys::EVENTS, s));
+                            let hashed_event_type = encryption.encode_key(keys::EVENTS, event_type);
+                            let encoded_event = encryption.encode_event(&event)?;
+
+                            let timestamp = event.timestamp.map(|ts| u64::from(ts.get()));
+                            txn.execute(
+                                "INSERT OR REPLACE INTO chat_event_cache_events(room_id, event_id, event_type, session_id, content, relates_to, rel_type, timestamp, state_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    &hashed_room_id,
+                                    &hashed_event_id,
+                                    hashed_event_type,
+                                    hashed_session_id,
+                                    encoded_event.content,
+                                    encoded_event.relates_to,
+                                    encoded_event.rel_type,
+                                    timestamp,
+                                    encoded_event.state_key,
+                                ),
+                            )?;
+                        }
+
+                        // Table `event_chunks`.
+                        {
+                            // Replace the event at position `index` in chunk `chunk_id` by updating the event ID.
+                            txn.execute(
+                                r#"UPDATE chat_event_cache_event_chunks SET event_id = ? WHERE linked_chunk_id = ? AND chunk_id = ? AND position = ?"#,
+                                (&hashed_event_id, &hashed_linked_chunk_id, chunk_id, index)
+                            )?;
+                        }
+                    }
+
+                    Update::RemoveItem { at } => {
+                        let chunk_id = at.chunk_identifier().index();
+                        let index = at.index();
+
+                        trace!("removing item @ {chunk_id}:{index}");
+
+                        // Remove the entry in the chunk table.
+                        txn.execute("DELETE FROM chat_event_cache_event_chunks WHERE linked_chunk_id = ? AND chunk_id = ? AND position = ?", (&hashed_linked_chunk_id, chunk_id, index))?;
+
+                        // Decrement the index of each item after the one we are
+                        // going to remove.
+                        //
+                        // Imagine we have the following events:
+                        //
+                        // | event_id | linked_chunk_id | chunk_id | position |
+                        // |----------|-----------------|----------|----------|
+                        // | $ev0     | !r0             | 42       | 0        |
+                        // | $ev1     | !r0             | 42       | 1        |
+                        // | $ev2     | !r0             | 42       | 2        |
+                        // | $ev3     | !r0             | 42       | 3        |
+                        // | $ev4     | !r0             | 42       | 4        |
+                        //
+                        // `$ev2` has been removed, then we end up in this
+                        // state:
+                        //
+                        // | event_id | linked_chunk_id    | chunk_id | position |
+                        // |----------|--------------------|----------|----------|
+                        // | $ev0     | !r0                | 42       | 0        |
+                        // | $ev1     | !r0                | 42       | 1        |
+                        // |          |                    |          |          | <- no more `$ev2`
+                        // | $ev3     | !r0                | 42       | 3        |
+                        // | $ev4     | !r0                | 42       | 4        |
+                        //
+                        // We need to shift the `position` of `$ev3` and `$ev4`
+                        // to `position - 1`, like so:
+                        //
+                        // | event_id | linked_chunk_id | chunk_id | position |
+                        // |----------|-----------------|----------|----------|
+                        // | $ev0     | !r0             | 42       | 0        |
+                        // | $ev1     | !r0             | 42       | 1        |
+                        // | $ev3     | !r0             | 42       | 2        |
+                        // | $ev4     | !r0             | 42       | 3        |
+                        //
+                        // Usually, it boils down to run the following query:
+                        //
+                        // ```sql
+                        // UPDATE event_chunks
+                        // SET position = position - 1
+                        // WHERE position > 2 AND …
+                        // ```
+                        //
+                        // Okay. But `UPDATE` runs on rows in no particular
+                        // order. It means that it can update `$ev4` before
+                        // `$ev3` for example. What happens in this particular
+                        // case? The `position` of `$ev4` becomes `3`, however
+                        // `$ev3` already has `position = 3`. Because there is a
+                        // `UNIQUE` constraint on
+                        // `(linked_chunk_id, chunk_id, position)`, it will
+                        // result in a constraint violation.
+                        //
+                        // There is **no way** to control the execution order of
+                        // `UPDATE` in SQLite. To persuade yourself, try:
+                        //
+                        // ```sql
+                        // UPDATE event_chunks
+                        // SET position = position - 1
+                        // FROM (
+                        //     SELECT event_id
+                        //     FROM event_chunks
+                        //     WHERE position > 2 AND …
+                        //     ORDER BY position ASC
+                        // ) as ordered
+                        // WHERE event_chunks.event_id = ordered.event_id
+                        // ```
+                        //
+                        // It will fail the same way.
+                        //
+                        // Thus, we have 2 solutions:
+                        //
+                        // 1. Remove the `UNIQUE` constraint,
+                        // 2. Be creative.
+                        //
+                        // The `UNIQUE` constraint is a safe belt. Normally, we
+                        // have `event_cache::Deduplicator` that is responsible
+                        // to ensure there is no duplicated event. However,
+                        // relying on this is “fragile” in the sense it can
+                        // contain bugs. Relying on the `UNIQUE` constraint from
+                        // SQLite is more robust. It's “braces and belt” as we
+                        // say here.
+                        //
+                        // So. We need to be creative.
+                        //
+                        // Many solutions exist. Amongst the most popular, we
+                        // see _dropping and re-creating the index_, which is
+                        // no-go for us, it's too expensive. I (@hywan) have
+                        // adopted the following one:
+                        //
+                        // - Do `position = position - 1` but in the negative
+                        //   space, so `position = -(position - 1)`. A position
+                        //   cannot be negative; we are sure it is unique!
+                        // - Once all candidate rows are updated, do
+                        //   `position = -position` to move back to the positive
+                        //   space.
+                        //
+                        // 'told you it's gonna be creative.
+                        //
+                        // This solution is a hack, **but** it is a small number
+                        // of operations, and we can keep the `UNIQUE`
+                        // constraint in place.
+                        txn.execute(
+                            r#"
+                                UPDATE chat_event_cache_event_chunks
+                                SET position = -(position - 1)
+                                WHERE linked_chunk_id = ? AND chunk_id = ? AND position > ?
+                            "#,
+                            (&hashed_linked_chunk_id, chunk_id, index)
+                        )?;
+                        txn.execute(
+                            r#"
+                                UPDATE chat_event_cache_event_chunks
+                                SET position = -position
+                                WHERE position < 0 AND linked_chunk_id = ? AND chunk_id = ?
+                            "#,
+                            (&hashed_linked_chunk_id, chunk_id)
+                        )?;
+
+                        // We don't remove the events from `events` purposely
+                        // because they can be used by another `LinkedChunkId`.
+                    }
+
+                    Update::DetachLastItems { at } => {
+                        let chunk_id = at.chunk_identifier().index();
+                        let index = at.index();
+
+                        trace!("truncating items >= {chunk_id}:{index}");
+
+                        // Remove these entries.
+                        txn.execute("DELETE FROM chat_event_cache_event_chunks WHERE linked_chunk_id = ? AND chunk_id = ? AND position >= ?", (&hashed_linked_chunk_id, chunk_id, index))?;
+
+                        // We don't remove the events from `events` purposely
+                        // because they can be used by another `LinkedChunkId`.
+                    }
+
+                    Update::Clear => {
+                        trace!("clearing items");
+
+                        // Remove chunks, and let cascading do its job.
+                        txn.execute(
+                            "DELETE FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ?",
+                            (&hashed_linked_chunk_id,),
+                        )?;
+
+                        // We don't remove the events from `events` purposely
+                        // because they can be used by another `LinkedChunkId`.
+                    }
+
+                    Update::StartReattachItems | Update::EndReattachItems => {
+                        // Nothing.
+                    }
+                }
+            }
+
+            Ok(())
+        })
+        .await?;
+
+        Ok(())
+    }
+
+    async fn load_all_chunks(
+        &self,
+        linked_chunk_id: LinkedChunkId<'_>,
+    ) -> Result<Vec<RawChunk<Event, Gap>>, Self::Error> {
+        let _timer = timer!("method");
+
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let encryption = self.encryption.clone();
+
+        let result = self
+            .read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                let mut items = Vec::new();
+
+                // Use `ORDER BY id` to get a deterministic ordering for testing purposes.
+                for data in txn
+                    .prepare(
+                        "SELECT id, previous, next, type FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ? ORDER BY id",
+                    )?
+                    .query_map((&hashed_linked_chunk_id,), Self::map_row_to_chunk)?
+                {
+                    let (id, previous, next, chunk_type) = data?;
+                    let new = txn.rebuild_chunk(
+                        &encryption,
+                        &hashed_linked_chunk_id,
+                        previous,
+                        id,
+                        next,
+                        chunk_type.as_str(),
+                    )?;
+                    items.push(new);
+                }
+
+                Ok(items)
+            })
+            .await?;
+
+        Ok(result)
+    }
+
+    async fn load_all_chunks_metadata(
+        &self,
+        linked_chunk_id: LinkedChunkId<'_>,
+    ) -> Result<Vec<ChunkMetadata>, Self::Error> {
+        let _timer = timer!("method");
+
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                // We want to collect the metadata about each chunk (id, next,
+                // previous), and for event chunks, the number of events in it.
+                // For gaps, the number of events is 0, by convention.
+                //
+                // We've tried different strategies over time:
+                //
+                // - use a `LEFT JOIN` + `COUNT`, which was extremely
+                //   inefficient because it caused a full table traversal for
+                //   each chunk, including for gaps which don't have any events.
+                //   This happened in
+                //   https://github.com/matrix-org/matrix-rust-sdk/pull/5225.
+                // - use a `CASE` statement on the chunk's type: if it's an
+                //   event chunk, run an additional `SELECT` query. It was an
+                //   immense improvement, but still caused one select query per
+                //   event chunk. This happened in
+                //   https://github.com/matrix-org/matrix-rust-sdk/pull/5411.
+                //
+                // The current solution is to run two queries:
+                //
+                // - one to get each chunk and its number of events, by doing a
+                //   single `SELECT` query over the `event_chunks` table,
+                //   grouping by chunk ids. This gives us a list of `(chunk_id,
+                //   num_events)` pairs, which can be transformed into a
+                //   hashmap.
+                // - one to get each chunk's metadata (id, previous, next, type)
+                //   from the database with a `SELECT`, and then use the hashmap
+                //   to get the number of events.
+                //
+                // This strategy minimizes the number of queries to the
+                // database, and keeps them super simple, while doing a bit more
+                // processing here, which is much faster.
+
+                let num_events_by_chunk_ids = txn
+                    .prepare(
+                        "SELECT ec.chunk_id, COUNT(ec.event_id) \
+                        FROM chat_event_cache_event_chunks as ec \
+                        WHERE ec.linked_chunk_id = ? \
+                        GROUP BY ec.chunk_id",
+                    )?
+                    .query_map((&hashed_linked_chunk_id,), |row| {
+                        Ok((row.get::<_, u64>(0)?, row.get::<_, usize>(1)?))
+                    })?
+                    .collect::<Result<HashMap<_, _>, _>>()?;
+
+                txn.prepare(
+                    "SELECT \
+                        lc.id, \
+                        lc.previous, \
+                        lc.next, \
+                        lc.type \
+                    FROM chat_event_cache_linked_chunks as lc \
+                    WHERE lc.linked_chunk_id = ? \
+                    ORDER BY lc.id",
+                )?
+                .query_map((&hashed_linked_chunk_id,), |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, Option<u64>>(1)?,
+                        row.get::<_, Option<u64>>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .map(|data| -> Result<_> {
+                    let (id, previous, next, chunk_type) = data?;
+
+                    // Note: since a gap has 0 events, an alternative could be
+                    // to _not_ retrieve the chunk type, and just let the
+                    // hashmap lookup fail for gaps. However, benchmarking shows
+                    // that this is slightly slower than matching the chunk type
+                    // (around 1%, so in the realm of noise), so we keep the
+                    // explicit check instead.
+                    let num_items = if chunk_type == CHUNK_TYPE_GAP_TYPE_STRING {
+                        0
+                    } else {
+                        num_events_by_chunk_ids.get(&id).copied().unwrap_or(0)
+                    };
+
+                    Ok(ChunkMetadata {
+                        identifier: ChunkIdentifier::new(id),
+                        previous: previous.map(ChunkIdentifier::new),
+                        next: next.map(ChunkIdentifier::new),
+                        num_items,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .await
+    }
+
+    async fn load_last_chunk(
+        &self,
+        linked_chunk_id: LinkedChunkId<'_>,
+    ) -> Result<(Option<RawChunk<Event, Gap>>, ChunkIdentifierGenerator), Self::Error> {
+        let _timer = timer!("method");
+
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let encryption = self.encryption.clone();
+
+        self
+            .read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                // Find the latest chunk identifier to generate a `ChunkIdentifierGenerator`, and count the number of chunks.
+                let (observed_max_identifier, number_of_chunks) = txn
+                    .prepare(
+                        "SELECT MAX(id), COUNT(*) FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ?"
+                    )?
+                    .query_one(
+                        (&hashed_linked_chunk_id,),
+                        |row| {
+                            Ok((
+                                // Read the `MAX(id)` as an `Option<u64>`
+                                // instead of `u64` in case the `SELECT` returns
+                                // nothing. Indeed, if it returns no line, the
+                                // `MAX(id)` is set to `Null`.
+                                row.get::<_, Option<u64>>(0)?,
+                                row.get::<_, u64>(1)?,
+                            ))
+                        }
+                    )?;
+
+                let chunk_identifier_generator = match observed_max_identifier {
+                    Some(max_observed_identifier) => {
+                        ChunkIdentifierGenerator::new_from_previous_chunk_identifier(
+                            ChunkIdentifier::new(max_observed_identifier)
+                        )
+                    },
+                    None => ChunkIdentifierGenerator::new_from_scratch(),
+                };
+
+                // Find the last chunk.
+                let Some((chunk_identifier, previous_chunk, chunk_type)) = txn
+                    .prepare(
+                        "SELECT id, previous, type FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ? AND next IS NULL"
+                    )?
+                    .query_one(
+                        (&hashed_linked_chunk_id,),
+                        |row| {
+                            Ok((
+                                row.get::<_, u64>(0)?,
+                                row.get::<_, Option<u64>>(1)?,
+                                row.get::<_, String>(2)?,
+                            ))
+                        }
+                    )
+                    .optional()?
+                else {
+                    // Chunk is not found and there are zero chunks for this
+                    // room, this is consistent, all good.
+                    if number_of_chunks == 0 {
+                        return Ok((None, chunk_identifier_generator));
+                    }
+                    // Chunk is not found **but** there are chunks for this
+                    // room, this is inconsistent. The linked chunk is
+                    // malformed.
+                    //
+                    // Returning `Ok((None, _))` would be invalid here: we must
+                    // return an error.
+                    else {
+                        return Err(Error::InvalidData {
+                            details:
+                                "last chunk is not found but chunks exist: the linked chunk contains a cycle"
+                                    .to_owned()
+                            }
+                        )
+                    }
+                };
+
+                // Build the chunk.
+                let last_chunk = txn.rebuild_chunk(
+                    &encryption,
+                    &hashed_linked_chunk_id,
+                    previous_chunk,
+                    chunk_identifier,
+                    None,
+                    &chunk_type
+                )?;
+
+                Ok((Some(last_chunk), chunk_identifier_generator))
+            })
+            .await
+    }
+
+    async fn load_previous_chunk(
+        &self,
+        linked_chunk_id: LinkedChunkId<'_>,
+        before_chunk_identifier: ChunkIdentifier,
+    ) -> Result<Option<RawChunk<Event, Gap>>, Self::Error> {
+        let _timer = timer!("method");
+
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let encryption = self.encryption.clone();
+
+        self
+            .read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                // Find the chunk before the chunk identified by `before_chunk_identifier`.
+                let Some((chunk_identifier, previous_chunk, next_chunk, chunk_type)) = txn
+                    .prepare(
+                        "SELECT id, previous, next, type FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ? AND next = ?"
+                    )?
+                    .query_one(
+                        (&hashed_linked_chunk_id, before_chunk_identifier.index()),
+                        |row| {
+                            Ok((
+                                row.get::<_, u64>(0)?,
+                                row.get::<_, Option<u64>>(1)?,
+                                row.get::<_, Option<u64>>(2)?,
+                                row.get::<_, String>(3)?,
+                            ))
+                        }
+                    )
+                    .optional()?
+                else {
+                    // Chunk is not found.
+                    return Ok(None);
+                };
+
+                // Build the chunk.
+                let last_chunk = txn.rebuild_chunk(
+                    &encryption,
+                    &hashed_linked_chunk_id,
+                    previous_chunk,
+                    chunk_identifier,
+                    next_chunk,
+                    &chunk_type
+                )?;
+
+                Ok(Some(last_chunk))
+            })
+            .await
+    }
+
+    async fn load_thread_info(
+        &self,
+        room_id: &RoomId,
+        thread_id: &EventId,
+        insert_default_if_missing: bool,
+    ) -> Result<Option<ThreadInfo>, Self::Error> {
+        let linked_chunk_id = LinkedChunkId::Thread(room_id, thread_id);
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let encryption = self.encryption.clone();
+
+        // First off, try by selecting the thread info. It's the most common
+        // case.
+        //
+        // We do that with 2 transactions.
+        let maybe_thread_info = self
+            .read()
+            .await?
+            .with_transaction(move |txn| {
+                let maybe_encoded_thread_info = txn
+                    .query_one(
+                        "SELECT info FROM chat_event_cache_threads WHERE linked_chunk_id = ?",
+                        (hashed_linked_chunk_id,),
+                        |row| row.get::<_, Vec<u8>>(0),
+                    )
+                    .optional()?;
+
+                maybe_encoded_thread_info
+                    .map(|encoded_thread_info| {
+                        encryption.decode_thread_info(encoded_thread_info.as_slice())
+                    })
+                    .transpose()
+            })
+            .await?;
+
+        if let Some(thread_info) = maybe_thread_info {
+            return Ok(Some(thread_info));
+        } else if !insert_default_if_missing {
+            // The thread info doesn't exist, but we don't want to create one.
+            return Ok(None);
+        }
+
+        // The thread info doesn't exist, and we want to create it!
+
+        let thread_info = ThreadInfo::default();
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        let hashed_thread_id = self.encryption.encode_thread_id(thread_id)?;
+        let encoded_thread_id = self.encryption.encode_thread_info(&thread_info)?;
+
+        self.write()
+            .await?
+            .with_immediate_transaction(move |txn| {
+                txn.execute(
+                    "INSERT INTO chat_event_cache_threads VALUES (?, ?, ?, ?)",
+                    (
+                        hashed_linked_chunk_id,
+                        hashed_room_id,
+                        hashed_thread_id,
+                        encoded_thread_id,
+                    ),
+                )?;
+
+                Ok::<(), Self::Error>(())
+            })
+            .await?;
+
+        Ok(Some(thread_info))
+    }
+
+    async fn update_thread_info(
+        &self,
+        room_id: &RoomId,
+        thread_id: &EventId,
+        thread_info: &ThreadInfo,
+    ) -> Result<(), Self::Error> {
+        let hashed_linked_chunk_id = self.encryption.encode_linked_chunk(
+            keys::LINKED_CHUNKS,
+            &LinkedChunkId::Thread(room_id, thread_id),
+        );
+        let encoded_thread_info = self.encryption.encode_thread_info(thread_info)?;
+
+        self.write()
+            .await?
+            .with_immediate_transaction(move |txn| {
+                txn.execute(
+                    "UPDATE chat_event_cache_threads SET info = ? WHERE linked_chunk_id = ?",
+                    (encoded_thread_info, hashed_linked_chunk_id),
+                )?;
+
+                Ok(())
+            })
+            .await
+    }
+
+    async fn clear_all_events(&self, room_id: Option<&RoomId>) -> Result<(), Self::Error> {
+        let _timer = timer!("method");
+
+        match room_id {
+            // Clear all events.
+            None => {
+                self.write()
+                    .await?
+                    .with_immediate_transaction(move |txn| {
+                        // Remove all the chunks, and let cascading do its job.
+                        txn.execute("DELETE FROM chat_event_cache_linked_chunks", ())?;
+
+                        // Also clear all the events' contents, and let
+                        // cascading do its job.
+                        txn.execute("DELETE FROM chat_event_cache_events", ())?;
+
+                        Ok(())
+                    })
+                    .await
+            }
+
+            // Clear events for specific room.
+            Some(room_id) => {
+                let encryption = self.encryption.clone();
+                let room_id = room_id.to_owned();
+
+                self.write()
+                    .await?
+                    .with_immediate_transaction(move |txn| {
+                        // Delete linked chunks for the room and pinned-events caches.
+                        {
+                            let mut delete =
+                                txn.prepare("DELETE FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ?")?;
+
+                            for linked_chunk_id in
+                                [LinkedChunkId::Room(&room_id), LinkedChunkId::PinnedEvents(&room_id)]
+                            {
+                                let linked_chunk_id = encryption.encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+
+                                // Remove all the chunks about the current
+                                // `LinkedChunkId`, and let cascading do its
+                                // job.
+                                delete.execute((&linked_chunk_id,))?;
+                            }
+                        }
+
+                        let encoded_room_id = encryption.encode_room_id(keys::EVENTS, &room_id);
+
+                        // Delete linked chunks for the thread caches.
+                        {
+                            txn.execute(
+                                "DELETE FROM chat_event_cache_linked_chunks WHERE linked_chunk_id IN (SELECT linked_chunk_id FROM chat_event_cache_threads WHERE room_id = ?)",
+                                (&encoded_room_id,),
+                            )?;
+                        }
+
+                        // Also clear all the events' contents.
+                        txn.execute(
+                            "DELETE FROM chat_event_cache_events WHERE room_id = ?",
+                            (encoded_room_id,),
+                        )?;
+
+                        Ok(())
+                    })
+                    .await
+            }
+        }
+    }
+
+    async fn filter_duplicated_events(
+        &self,
+        linked_chunk_id: LinkedChunkId<'_>,
+        event_ids: Vec<OwnedEventId>,
+    ) -> Result<Vec<(OwnedEventId, Position)>, Self::Error> {
+        let _timer = timer!("method");
+
+        // If there's no events for which we want to check duplicates, we can
+        // return early. It's not only an optimization to do so: it's required,
+        // otherwise the `host_parameters` call below will panic.
+        if event_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Select all events that exist in the store, i.e. the duplicates.
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &linked_chunk_id);
+        let event_ids_and_hashed_event_ids = event_ids
+            .into_iter()
+            .map(|event_id| {
+                let hashed_event_id = self.encryption.encode_event_id(
+                    // For the event ID, we need a stable hash between the
+                    // `events` and `event_chunks` tables. That's why we use
+                    // `keys::EVENTS` even if `hashed_event_id` is only used in
+                    // `events_chunks`.
+                    keys::EVENTS,
+                    &event_id,
+                );
+
+                (event_id, hashed_event_id)
+            })
+            .collect::<Vec<_>>();
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                txn.chunk_large_query_over(
+                    event_ids_and_hashed_event_ids,
+                    None,
+                    move |txn, event_ids_and_hashed_event_ids| {
+                        let query = format!(
+                            "SELECT event_id, chunk_id, position \
+                            FROM chat_event_cache_event_chunks \
+                            WHERE linked_chunk_id = ? AND event_id IN ({}) \
+                            ORDER BY chunk_id ASC, position ASC",
+                            event_ids_and_hashed_event_ids.host_parameters(),
+                        );
+
+                        let parameters = params_from_iter(
+                            // parameter for `linked_chunk_id = ?`
+                            once(
+                                hashed_linked_chunk_id
+                                    .to_sql()
+                                    // SAFETY: it cannot fail since `Key::to_sql` never fails
+                                    .unwrap(),
+                            )
+                            // parameters for `event_id IN (…)`
+                            .chain(
+                                event_ids_and_hashed_event_ids.iter().map(
+                                    |(_event_id, hashed_event_id)| {
+                                        hashed_event_id
+                                            .to_sql()
+                                            // SAFETY: it cannot fail since
+                                            // `Vec::<u8>::to_sql` never fails
+                                            .unwrap()
+                                    },
+                                ),
+                            ),
+                        );
+
+                        let mut duplicated_events = Vec::new();
+
+                        for duplicated_event in
+                            txn.prepare(&query)?.query_map(parameters, |row| {
+                                Ok((
+                                    row.get::<_, Vec<u8>>(0)?,
+                                    row.get::<_, u64>(1)?,
+                                    row.get::<_, usize>(2)?,
+                                ))
+                            })?
+                        {
+                            let (duplicated_hashed_event_id, chunk_identifier, index) =
+                                duplicated_event?;
+
+                            // The event ID is encoded in the database. We can't
+                            // decode it. However, we can find the original
+                            // event ID with the `event_ids` parameter of this
+                            // method by comparing the encoded event ID!
+                            let Some(duplicated_event_id) = event_ids_and_hashed_event_ids
+                                .iter()
+                                .find_map(|(event_id, hashed_event_id)| {
+                                    (hashed_event_id.deref() == duplicated_hashed_event_id)
+                                        .then_some(event_id.clone())
+                                })
+                            else {
+                                error!(
+                                    "Unreachable: found a duplicated event that was not requested"
+                                );
+                                continue;
+                            };
+
+                            duplicated_events.push((
+                                duplicated_event_id,
+                                Position::new(ChunkIdentifier::new(chunk_identifier), index),
+                            ));
+                        }
+
+                        Ok(duplicated_events)
+                    },
+                )
+            })
+            .await
+    }
+
+    async fn find_event(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+    ) -> Result<Option<Event>, Self::Error> {
+        let _timer = timer!("method");
+
+        let encryption = self.encryption.clone();
+
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        let hashed_event_id = self.encryption.encode_event_id(keys::EVENTS, event_id);
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                let Some(event) = txn
+                    .prepare("SELECT content FROM chat_event_cache_events WHERE event_id = ? AND room_id = ?")?
+                    .query_one((hashed_event_id, hashed_room_id), |row| row.get::<_, Vec<u8>>(0))
+                    .optional()?
+                else {
+                    // Event is not found.
+                    return Ok(None);
+                };
+
+                Ok(Some(encryption.decode_event(&event)?))
+            })
+            .await
+    }
+
+    async fn find_event_relations(
+        &self,
+        room_id: &RoomId,
+        event_id: &EventId,
+        filters: Option<&[RelationType]>,
+    ) -> Result<Vec<(Event, Option<Position>)>, Self::Error> {
+        let _timer = timer!("method");
+
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        let hashed_linked_chunk_id = self
+            .encryption
+            .encode_linked_chunk(keys::LINKED_CHUNKS, &LinkedChunkId::Room(room_id));
+        let hashed_event_id = self.encryption.encode_event_id(keys::EVENTS, event_id);
+
+        let filters = filters.map(ToOwned::to_owned);
+        let encryption = self.encryption.clone();
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                find_event_relations_transaction(
+                    &encryption,
+                    hashed_room_id,
+                    hashed_linked_chunk_id,
+                    hashed_event_id,
+                    filters,
+                    txn,
+                )
+            })
+            .await
+    }
+
+    async fn find_events_before_timestamp(
+        &self,
+        room_id: &RoomId,
+        cutoff_ms: u64,
+    ) -> Result<Vec<Event>, Self::Error> {
+        let _timer = timer!("method");
+
+        let encryption = self.encryption.clone();
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                let mut results = Vec::new();
+                let mut statement = txn.prepare(
+                    "SELECT content \
+                    FROM chat_event_cache_events \
+                    WHERE room_id = ? AND timestamp < ? \
+                    ORDER BY timestamp ASC",
+                )?;
+                let rows = statement
+                    .query_map((&hashed_room_id, cutoff_ms), |row| row.get::<_, Vec<u8>>(0))?;
+
+                for row in rows {
+                    let event = encryption.decode_event(&row?)?;
+                    results.push(event);
+                }
+
+                Ok(results)
+            })
+            .await
+    }
+
+    async fn find_events_with_state_key_before_timestamp(
+        &self,
+        room_id: &RoomId,
+        state_key: Option<String>,
+        cutoff_ms: u64,
+    ) -> Result<Vec<Event>, Self::Error> {
+        let _timer = timer!(
+            tracing::Level::TRACE,
+            "find_events_with_state_key_before_timestamp"
+        );
+
+        let encryption = self.encryption.clone();
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        // Encoded the same way as when saving the events, see `encode_event`.
+        let hashed_state_key =
+            state_key.map(|state_key| self.encryption.encode_key(keys::EVENTS, state_key));
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                // `state_key IS ?` behaves like `state_key = ?` when the
+                // parameter is non-`NULL`, and like `state_key IS NULL` (i.e.
+                // non-state events) when it's `NULL`. Either way, the query
+                // uses the `events_state_key_timestamp_idx` index.
+                let mut statement = txn.prepare(
+                    "SELECT content \
+                    FROM chat_event_cache_events \
+                    WHERE room_id = ? AND state_key IS ? AND timestamp < ? \
+                    ORDER BY timestamp ASC",
+                )?;
+                let rows = statement
+                    .query_map((&hashed_room_id, &hashed_state_key, cutoff_ms), |row| {
+                        row.get::<_, Vec<u8>>(0)
+                    })?;
+
+                let mut results = Vec::new();
+                for row in rows {
+                    results.push(encryption.decode_event(&row?)?);
+                }
+
+                Ok(results)
+            })
+            .await
+    }
+
+    async fn get_room_events(
+        &self,
+        room_id: &RoomId,
+        event_type: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<Vec<Event>, Self::Error> {
+        let _timer = timer!("method");
+
+        let encryption = self.encryption.clone();
+
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        let hashed_event_type = event_type.map(|e| self.encryption.encode_key(keys::EVENTS, e));
+        let hashed_session_id = session_id.map(|s| self.encryption.encode_key(keys::EVENTS, s));
+
+        self.read()
+            .await?
+            .with_transaction(move |txn| -> Result<_> {
+                // I'm not sure why clippy claims that the clones aren't
+                // required. The compiler tells us that the lifetimes aren't
+                // long enough if we remove them. Doesn't matter much so let's
+                // silence things.
+                #[allow(clippy::redundant_clone)]
+                let (query, keys) = match (hashed_event_type, hashed_session_id) {
+                    (None, None) => {
+                        ("SELECT content FROM chat_event_cache_events WHERE room_id = ?", params![hashed_room_id])
+                    }
+                    (None, Some(session_id)) => (
+                        "SELECT content FROM chat_event_cache_events WHERE room_id = ?1 AND session_id = ?2",
+                        params![hashed_room_id, session_id.to_owned()],
+                    ),
+                    (Some(event_type), None) => (
+                        "SELECT content FROM chat_event_cache_events WHERE room_id = ? AND event_type = ?",
+                        params![hashed_room_id, event_type.to_owned()]
+                    ),
+                    (Some(event_type), Some(session_id)) => (
+                        "SELECT content FROM chat_event_cache_events WHERE room_id = ?1 AND event_type = ?2 AND session_id = ?3",
+                        params![hashed_room_id, event_type.to_owned(), session_id.to_owned()],
+                    ),
+                };
+
+                let mut statement = txn.prepare(query)?;
+
+                statement
+                    .query_map(keys, |row| row.get::<_, Vec<u8>>(0))?
+                    .map(|maybe_encoded_event| {
+                        encryption.decode_event(&maybe_encoded_event?)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await
+    }
+
+    async fn save_event(&self, room_id: &RoomId, event: Event) -> Result<(), Self::Error> {
+        let _timer = timer!("method");
+
+        let Some(event_id) = event.event_id() else {
+            error!("Trying to save an event with no ID");
+            return Ok(());
+        };
+
+        let Some(event_type) = event.kind.event_type() else {
+            error!("Trying to save an event with no event type");
+            return Ok(());
+        };
+
+        let hashed_event_type = self.encryption.encode_key(keys::EVENTS, event_type);
+        let hashed_session_id = event
+            .kind
+            .session_id()
+            .map(|s| self.encryption.encode_key(keys::EVENTS, s));
+
+        let hashed_room_id = self.encryption.encode_room_id(keys::EVENTS, room_id);
+        let hashed_event_id = self.encryption.encode_event_id(keys::EVENTS, event_id);
+        let encoded_event = self.encryption.encode_event(&event)?;
+
+        self.write()
+            .await?
+            .with_immediate_transaction(move |txn| -> Result<_> {
+                let timestamp = event.timestamp.map(|ts| u64::from(ts.get()));
+                txn.execute(
+                    "INSERT OR REPLACE INTO chat_event_cache_events(room_id, event_id, event_type, session_id, content, relates_to, rel_type, timestamp, state_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        &hashed_room_id,
+                        hashed_event_id,
+                        hashed_event_type,
+                        hashed_session_id,
+                        encoded_event.content,
+                        encoded_event.relates_to,
+                        encoded_event.rel_type,
+                        timestamp,
+                        encoded_event.state_key,
+                    )
+                )?;
+
+                Ok(())
+            })
+            .await
+    }
+
+    async fn close(&self) -> Result<(), Self::Error> {
+        self.db.close().await;
+        Ok(())
+    }
+
+    async fn reopen(&self) -> Result<(), Self::Error> {
+        self.db.reopen();
+        Ok(())
+    }
+
+    async fn get_size(&self) -> Result<Option<usize>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Der Tresor verwaltet seine Datei selbst; freie Seiten nutzt er weiter.
+    async fn optimize(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn find_event_relations_transaction(
+    encryption: &Encryption,
+    hashed_room_id: Key,
+    hashed_linked_chunk_id: Key,
+    hashed_event_id: Key,
+    filters: Option<Vec<RelationType>>,
+    txn: &Transaction<'_>,
+) -> Result<Vec<(Event, Option<Position>)>> {
+    let get_rows = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Option<u64>>(1)?,
+            row.get::<_, Option<usize>>(2)?,
+        ))
+    };
+
+    // Collect related events.
+    let collect_results = |transaction| {
+        let mut related = Vec::new();
+
+        for result in transaction {
+            let (event, chunk_id, index): (Vec<u8>, Option<u64>, _) = result?;
+            let event = encryption.decode_event(&event)?;
+
+            // Only build the position if both the chunk_id and position were
+            // present; in theory, they should either be present at the same
+            // time, or not at all.
+            let pos = chunk_id
+                .zip(index)
+                .map(|(chunk_id, index)| Position::new(ChunkIdentifier::new(chunk_id), index));
+
+            related.push((event, pos));
+        }
+
+        Ok(related)
+    };
+
+    if let Some(filters) = filters
+        && filters.is_empty().not()
+    {
+        let query = format!(
+            "SELECT chat_event_cache_events.content, chat_event_cache_event_chunks.chunk_id, chat_event_cache_event_chunks.position \
+            FROM chat_event_cache_events \
+            LEFT JOIN chat_event_cache_event_chunks ON chat_event_cache_events.event_id = chat_event_cache_event_chunks.event_id AND chat_event_cache_event_chunks.linked_chunk_id = ? \
+            WHERE chat_event_cache_events.relates_to = ? AND chat_event_cache_events.room_id = ? AND chat_event_cache_events.rel_type IN ({})",
+            host_parameters(filters.len())
+        );
+
+        // First the filters need to be stringified; because `.to_sql()` will
+        // borrow from them, they also need to be stringified onto the stack, so
+        // as to get a stable address (to avoid returning a temporary reference
+        // in the map closure below).
+        let filter_strings: Vec<_> = filters.iter().map(|f| f.to_string()).collect();
+        let filters_params: Vec<_> = filter_strings
+            .iter()
+            .map(|f| f.to_sql().expect("converting a string to SQL should work"))
+            .collect();
+
+        let parameters = params_from_iter(
+            [
+                hashed_linked_chunk_id.to_sql().expect(
+                    "We should be able to convert a hashed linked chunk ID to a SQLite value",
+                ),
+                hashed_event_id
+                    .to_sql()
+                    .expect("We should be able to convert an event ID to a SQLite value"),
+                hashed_room_id
+                    .to_sql()
+                    .expect("We should be able to convert a room ID to a SQLite value"),
+            ]
+            .into_iter()
+            .chain(filters_params),
+        );
+
+        let mut transaction = txn.prepare(&query)?;
+        let transaction = transaction.query_map(parameters, get_rows)?;
+
+        collect_results(transaction)
+    } else {
+        let query = "SELECT chat_event_cache_events.content, chat_event_cache_event_chunks.chunk_id, chat_event_cache_event_chunks.position \
+            FROM chat_event_cache_events \
+            LEFT JOIN chat_event_cache_event_chunks ON chat_event_cache_events.event_id = chat_event_cache_event_chunks.event_id AND chat_event_cache_event_chunks.linked_chunk_id = ? \
+            WHERE chat_event_cache_events.relates_to = ? AND chat_event_cache_events.room_id = ?";
+        let parameters = (hashed_linked_chunk_id, hashed_event_id, hashed_room_id);
+
+        let mut transaction = txn.prepare(query)?;
+        let transaction = transaction.query_map(parameters, get_rows)?;
+
+        collect_results(transaction)
+    }
+}
+
+fn insert_chunk(
+    txn: &Transaction<'_>,
+    linked_chunk_id: &Key,
+    previous: Option<u64>,
+    new: u64,
+    next: Option<u64>,
+    type_str: &str,
+) -> rusqlite::Result<()> {
+    // First, insert the new chunk.
+    txn.execute(
+        r#"
+            INSERT INTO chat_event_cache_linked_chunks(id, linked_chunk_id, previous, next, type)
+            VALUES (?, ?, ?, ?, ?)
+        "#,
+        (new, linked_chunk_id, previous, next, type_str),
+    )?;
+
+    // If this chunk has a previous one, update its `next` field.
+    if let Some(previous) = previous {
+        let updated = txn.execute(
+            r#"
+                UPDATE chat_event_cache_linked_chunks
+                SET next = ?
+                WHERE id = ? AND linked_chunk_id = ?
+            "#,
+            (new, previous, linked_chunk_id),
+        )?;
+        if updated < 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        if updated > 1 {
+            return Err(rusqlite::Error::QueryReturnedMoreThanOneRow);
+        }
+    }
+
+    // If this chunk has a next one, update its `previous` field.
+    if let Some(next) = next {
+        let updated = txn.execute(
+            r#"
+                UPDATE chat_event_cache_linked_chunks
+                SET previous = ?
+                WHERE id = ? AND linked_chunk_id = ?
+            "#,
+            (new, next, linked_chunk_id),
+        )?;
+        if updated < 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        if updated > 1 {
+            return Err(rusqlite::Error::QueryReturnedMoreThanOneRow);
+        }
+    }
+
+    Ok(())
+}

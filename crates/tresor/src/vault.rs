@@ -33,7 +33,7 @@ use crate::kdf::{self, KEY_LEN, KdfParams};
 pub const DB_FILE: &str = "daten.db";
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 const SETTING_AUTO_LOCK: &str = "auto_lock_minutes";
 /// Generation des Datenschlüssels in der Datenbank (#176).
 const SETTING_GENERATION: &str = "vault_generation";
@@ -1107,6 +1107,9 @@ const MIGRATIONS: &[&str] = &[
          rev         INTEGER NOT NULL DEFAULT 0,
          uploads     TEXT NOT NULL DEFAULT ''
      );",
+    // 27: Matrix-Chat (#215): Zustand, Verlauf, Medien und Schlüssel des
+    // Matrix-SDK. Genutzt von `crates/chatspeicher`.
+    include_str!("chat_schema.sql"),
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {
