@@ -12,8 +12,14 @@ use telefon::audio::{Audio, CallAudio, Tone};
 use telefon::codec::Codec;
 use telefon::media::Queue;
 use telefon::rtp;
-use telefon::{Account, CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot};
-use tokio::net::UdpSocket;
+use telefon::srtp::{Crypto, Key, Protect, Unprotect};
+use telefon::{
+    Account, CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot, Transport,
+};
+use testserver::TestCa;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -110,6 +116,8 @@ impl Server {
         Account {
             server: "127.0.0.1".into(),
             port: self.sock.local_addr().unwrap().port(),
+            transport: Transport::Udp,
+            srtp: false,
             domain: Some("example.org".into()),
             username: "alice".into(),
             auth_username: None,
@@ -328,10 +336,12 @@ impl Audio for FakeAudio {
 }
 
 #[derive(Default)]
-struct Log(Mutex<Vec<CallRecord>>);
+struct Log(Mutex<Vec<CallRecord>>, Mutex<Vec<Registration>>);
 
 impl Observer for Log {
-    fn changed(&self, _: &Snapshot) {}
+    fn changed(&self, s: &Snapshot) {
+        self.1.lock().unwrap().push(s.registration.clone());
+    }
     fn ended(&self, r: &CallRecord) {
         self.0.lock().unwrap().push(r.clone());
     }
@@ -359,11 +369,16 @@ async fn wait(phone: &Phone, f: impl Fn(&Snapshot) -> bool) -> Snapshot {
 }
 
 async fn rig() -> Rig {
-    let mut server = Server::new().await;
+    let server = Server::new().await;
+    let account = server.account();
+    rig_with(server, account).await
+}
+
+async fn rig_with(mut server: Server, account: Account) -> Rig {
     let audio = Arc::new(FakeAudio::default());
     let log = Arc::new(Log::default());
     let sound: Arc<dyn Audio> = Arc::clone(&audio) as _;
-    let phone = Arc::new(Phone::start(server.account(), sound, Arc::clone(&log) as _));
+    let phone = Arc::new(Phone::start(account, sound, Arc::clone(&log) as _));
     let s = server
         .during(wait(&phone, |s| {
             s.registration != Registration::Connecting && s.registration != Registration::Off
@@ -846,4 +861,477 @@ async fn unbrauchbare_anfragen() {
         .send(&r.server.invite("x5", FROM, &offer(me, "sendrecv")))
         .await;
     r.phase(Phase::Incoming).await;
+}
+
+// ---------------------------------------------------- TCP, TLS und SRTP
+
+/// Nimmt TCP bzw. TLS an und reicht jede Nachricht an den nachgebildeten
+/// Server weiter.
+struct Front {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+    /// Jede Änderung trennt alle Verbindungen.
+    cut: watch::Sender<u32>,
+}
+
+impl Front {
+    async fn new(server: &Server, tls: Option<Arc<rustls::ServerConfig>>) -> Front {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (cut, cut_rx) = watch::channel(0);
+        let (to, log) = (server.sock.local_addr().unwrap(), Arc::clone(&seen));
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let (log, mut cut, tls) = (Arc::clone(&log), cut_rx.clone(), tls.clone());
+                cut.borrow_and_update();
+                tokio::spawn(async move {
+                    let work = async {
+                        match tls {
+                            None => bridge(s, "TCP", to, &log).await,
+                            Some(c) => {
+                                if let Ok(s) = tokio_rustls::TlsAcceptor::from(c).accept(s).await {
+                                    bridge(s, "TLS", to, &log).await;
+                                }
+                            }
+                        }
+                    };
+                    tokio::select! {
+                        () = work => {}
+                        _ = cut.changed() => {}
+                    }
+                });
+            }
+        });
+        Front { port, seen, cut }
+    }
+
+    fn cut(&self) {
+        self.cut.send_modify(|n| *n += 1);
+    }
+
+    fn count(&self, method: &str) -> usize {
+        let v = self.seen.lock().unwrap();
+        v.iter().filter(|m| m.starts_with(method)).count()
+    }
+}
+
+async fn bridge(
+    s: impl AsyncRead + AsyncWrite,
+    name: &str,
+    to: SocketAddr,
+    log: &Mutex<Vec<String>>,
+) {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (mut rd, mut wr) = tokio::io::split(s);
+    let (mut acc, mut a, mut b) = (Vec::new(), vec![0u8; 65_536], vec![0u8; 65_536]);
+    loop {
+        tokio::select! {
+            r = rd.read(&mut a) => {
+                let Ok(n @ 1..) = r else { return };
+                acc.extend_from_slice(&a[..n]);
+                while let Some(len) = message(&mut acc) {
+                    let m: Vec<u8> = acc.drain(..len).collect();
+                    log.lock().unwrap().push(String::from_utf8(m.clone()).unwrap());
+                    udp.send_to(&m, to).await.unwrap();
+                }
+            }
+            r = udp.recv(&mut b) => {
+                let text = String::from_utf8(b[..r.unwrap()].to_vec()).unwrap();
+                let text = text.replace("SIP/2.0/UDP", &format!("SIP/2.0/{name}"));
+                if wr.write_all(text.as_bytes()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Länge der ersten vollständigen Nachricht; Lebenszeichen fallen weg.
+fn message(acc: &mut Vec<u8>) -> Option<usize> {
+    while acc.starts_with(b"\r\n") {
+        acc.drain(..2);
+    }
+    let head = acc.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let text = std::str::from_utf8(&acc[..head]).unwrap().to_lowercase();
+    let len: usize = text
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length:"))
+        .map_or(0, |v| v.trim().parse().unwrap());
+    (acc.len() >= head + len).then_some(head + len)
+}
+
+fn trust(ca: &TestCa) -> Transport {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.root()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Transport::Tls(Arc::new(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ))
+}
+
+async fn tls_rig(srtp: bool) -> (Rig, Front) {
+    let ca = TestCa::new("SIP Test-CA");
+    let server = Server::new().await;
+    let front = Front::new(&server, Some(ca.server_config(&["localhost"]))).await;
+    let account = Account {
+        server: "localhost".into(),
+        port: front.port,
+        transport: trust(&ca),
+        srtp,
+        ..server.account()
+    };
+    (rig_with(server, account).await, front)
+}
+
+async fn tcp_rig() -> (Rig, Front) {
+    let server = Server::new().await;
+    let front = Front::new(&server, None).await;
+    let account = Account {
+        port: front.port,
+        transport: Transport::Tcp,
+        ..server.account()
+    };
+    (rig_with(server, account).await, front)
+}
+
+#[tokio::test]
+async fn telefonieren_ueber_tcp_und_tls() {
+    for (name, (mut r, front)) in [("TCP", tcp_rig().await), ("TLS", tls_rig(false).await)] {
+        // Anmeldung und Via nennen die Verbindungsart, sonst käme der Anruf
+        // über UDP zurück.
+        {
+            let v = front.seen.lock().unwrap();
+            let reg = v.iter().find(|m| m.starts_with("REGISTER")).unwrap();
+            assert!(reg.contains(&format!("Via: SIP/2.0/{name} ")), "{reg}");
+            let c = reg.lines().find(|l| l.starts_with("Contact:")).unwrap();
+            let param = format!("transport={name}").to_lowercase();
+            assert!(c.to_lowercase().contains(&param), "{c}");
+        }
+        let m = media().await;
+        let (t, port) = r.talk("in", &m).await;
+        audio_flows(&r, &m, port).await;
+        let me = r.server.sock.local_addr().unwrap();
+        r.server
+            .send(&request("BYE", me, "in", &t, FROM, 5, ""))
+            .await;
+        r.server.until(|m| m.status() == 200).await;
+        r.idle().await;
+
+        let inv = r.dial("+4930999").await;
+        let body = offer(m.local_addr().unwrap(), "sendrecv");
+        let extra = format!("Contact: <sip:x@127.0.0.1:{}>\r\n", front.port);
+        r.server
+            .respond(&inv, "200 OK", "peer", &extra, &body)
+            .await;
+        r.server.until(|m| m.is("ACK")).await;
+        let call = r.phase(Phase::Active).await;
+        assert!(!call.encrypted);
+        r.phone.hangup(call.id);
+        let bye = r.server.until(|m| m.is("BYE")).await;
+        r.server.respond(&bye, "200 OK", "", "", "").await;
+        r.idle().await;
+        assert_eq!(r.last().outcome, Outcome::Answered);
+        let p = Arc::clone(&r.phone);
+        r.server.during(async move { p.stop().await }).await;
+        assert_eq!(r.server.logouts, 1);
+    }
+}
+
+/// Ohne gültiges Zertifikat geht nichts hinaus: keine Anmeldung, auch nicht
+/// ersatzweise unverschlüsselt.
+#[tokio::test]
+async fn falsches_zertifikat() {
+    let (ca, other) = (TestCa::new("SIP Test-CA"), TestCa::new("Fremde CA"));
+    for (config, trusted) in [
+        (ca.server_config(&["sip.example.org"]), &ca),
+        (other.server_config(&["localhost"]), &ca),
+    ] {
+        let mut server = Server::new().await;
+        let front = Front::new(&server, Some(config)).await;
+        let account = Account {
+            server: "localhost".into(),
+            port: front.port,
+            transport: trust(trusted),
+            ..server.account()
+        };
+        let phone = Phone::start(
+            account,
+            Arc::new(FakeAudio::default()),
+            Arc::new(Log::default()),
+        );
+        let failed = |s: &Snapshot| matches!(s.registration, Registration::Failed { .. });
+        let s = server.during(wait(&phone, failed)).await;
+        let Registration::Failed { rejected, reason } = s.registration else {
+            unreachable!()
+        };
+        assert!(!rejected && reason.contains("Zertifikat"), "{reason}");
+        server
+            .during(tokio::time::sleep(Duration::from_millis(3_000)))
+            .await;
+        assert_eq!(server.registers, 0);
+        assert!(front.seen.lock().unwrap().is_empty());
+        assert!(phone.dial("1").await.is_err());
+    }
+}
+
+/// Spricht der Server kein TLS, wird nicht auf TCP oder UDP ausgewichen.
+#[tokio::test]
+async fn kein_ausweichen_ohne_tls() {
+    let mut server = Server::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let account = Account {
+        server: "localhost".into(),
+        port: listener.local_addr().unwrap().port(),
+        transport: trust(&TestCa::new("SIP Test-CA")),
+        ..server.account()
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut b = [0u8; 4096];
+            let n = s.read(&mut b).await.unwrap_or(0);
+            log.lock().unwrap().extend_from_slice(&b[..n]);
+            let _ = s.write_all(b"SIP/2.0 400 Bad Request\r\n\r\n").await;
+        }
+    });
+    let phone = Phone::start(
+        account,
+        Arc::new(FakeAudio::default()),
+        Arc::new(Log::default()),
+    );
+    let failed = |s: &Snapshot| matches!(s.registration, Registration::Failed { .. });
+    server.during(wait(&phone, failed)).await;
+    server
+        .during(tokio::time::sleep(Duration::from_millis(2_500)))
+        .await;
+    assert_eq!(server.registers, 0);
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty() && !seen.windows(8).any(|w| w == b"REGISTER"));
+}
+
+#[tokio::test]
+async fn abriss_der_verbindung() {
+    let (mut r, front) = tls_rig(false).await;
+    // Ohne Gespräch: als Fehler sichtbar, dann von selbst wieder da.
+    // Der Zustand kann kürzer bestehen als eine Abfrage dauert: aus den
+    // Meldungen lesen statt abfragen.
+    let log = Arc::clone(&r.log);
+    let failed = async || {
+        let seen = async {
+            loop {
+                let v = std::mem::take(&mut *log.1.lock().unwrap());
+                if v.iter().any(|r| matches!(r, Registration::Failed { .. })) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, seen).await.expect("kein Abriss");
+    };
+    front.cut();
+    r.server.during(failed()).await;
+    let online = |s: &Snapshot| s.registration == Registration::Online;
+    let p = Arc::clone(&r.phone);
+    r.server.during(wait(&p, online)).await;
+
+    // Im Gespräch: Ton läuft weiter, Auflegen kommt über die neue Verbindung an.
+    let m = media().await;
+    let (_, port) = r.talk("in", &m).await;
+    front.cut();
+    r.server.during(failed()).await;
+    r.server.during(wait(&p, online)).await;
+    let c = r.phase(Phase::Active).await;
+    audio_flows(&r, &m, port).await;
+    r.phone.hangup(c.id);
+    let bye = r.server.until(|m| m.is("BYE")).await;
+    r.server.respond(&bye, "200 OK", "", "", "").await;
+    r.idle().await;
+    // Danach gilt die neue Verbindung weiter, ohne erneuten Aufbau.
+    let before = front.count("REGISTER");
+    r.server
+        .during(tokio::time::sleep(Duration::from_millis(2_500)))
+        .await;
+    assert_eq!(front.count("REGISTER"), before);
+    assert_eq!(p.snapshot().registration, Registration::Online);
+}
+
+/// Lehnt der Server das Passwort ab und trennt sofort, wird es nicht als
+/// Netzfehler wiederholt versucht.
+#[tokio::test]
+async fn ablehnung_mit_trennung() {
+    let mut server = Server::new().await;
+    let front = Front::new(&server, None).await;
+    let account = Account {
+        port: front.port,
+        transport: Transport::Tcp,
+        password: Zeroizing::new(random()),
+        ..server.account()
+    };
+    let phone = Phone::start(
+        account,
+        Arc::new(FakeAudio::default()),
+        Arc::new(Log::default()),
+    );
+    let rejected =
+        |s: &Snapshot| matches!(s.registration, Registration::Failed { rejected: true, .. });
+    server.during(wait(&phone, rejected)).await;
+    front.cut();
+    let before = server.registers;
+    server
+        .during(tokio::time::sleep(Duration::from_secs(4)))
+        .await;
+    assert_eq!(server.registers, before);
+}
+
+fn srtp_offer(at: SocketAddr, tag: u32, key: Key) -> String {
+    offer(at, "sendrecv").replace("RTP/AVP", "RTP/SAVP")
+        + &format!("a=crypto:{}\r\n", Crypto { tag, key }.line())
+}
+
+fn crypto(body: &str) -> Crypto {
+    let l = body.lines().find_map(|l| l.strip_prefix("a=crypto:"));
+    Crypto::parse(l.expect("kein Schlüssel")).unwrap()
+}
+
+/// Wie [`audio_flows`], verschlüsselt mit den vereinbarten Schlüsseln.
+async fn secure_audio(rig: &Rig, media: &UdpSocket, port: u16, phone: Key, peer: Key) {
+    let mut rx = Unprotect::new(phone);
+    let mut buf = [0u8; 2048];
+    let loud = async {
+        loop {
+            let (n, _) = media.recv_from(&mut buf).await.unwrap();
+            let clear = rx.packet(&buf[..n]).expect("nicht verschlüsselt");
+            let p = rtp::parse(&clear).unwrap();
+            if Codec::Pcma.decode(p.payload).iter().any(|s| *s > 7_000) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, loud).await.expect("kein Ton");
+    let speaker = rig
+        .audio
+        .open
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .speaker
+        .clone();
+    let mut tx = Protect::new(&peer).unwrap();
+    let mut s = rtp::Sender::new();
+    for _ in 0..12 {
+        let p = s.packet(8, false, 0, &Codec::Pcma.encode(&[8_000; 160]));
+        let p = tx.packet(&p).unwrap();
+        media.send_to(&p, ("127.0.0.1", port)).await.unwrap();
+    }
+    let heard = async {
+        while !speaker.take(160).iter().any(|s| *s > 7_000) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, heard)
+        .await
+        .expect("kein Ton gehört");
+}
+
+#[tokio::test]
+async fn verschluesseltes_gespraech() {
+    let (mut r, _front) = tls_rig(true).await;
+    let m = media().await;
+    let at = m.local_addr().unwrap();
+    let me = r.server.sock.local_addr().unwrap();
+
+    // Ausgehend.
+    let inv = r.dial("+4930999").await;
+    assert!(inv.body.contains(" RTP/SAVP ") && !inv.body.contains("RTP/AVP"));
+    let peer = Key::random().unwrap();
+    let body = srtp_offer(at, crypto(&inv.body).tag, peer);
+    let extra = "Contact: <sip:x@127.0.0.1>\r\n";
+    r.server.respond(&inv, "200 OK", "peer", extra, &body).await;
+    r.server.until(|m| m.is("ACK")).await;
+    let call = r.phase(Phase::Active).await;
+    assert!(call.encrypted);
+    let own = crypto(&inv.body).key;
+    secure_audio(&r, &m, sdp_port(&inv.body), own, peer).await;
+    r.phone.hangup(call.id);
+    let bye = r.server.until(|m| m.is("BYE")).await;
+    r.server.respond(&bye, "200 OK", "", "", "").await;
+    r.idle().await;
+
+    // Eingehend; jedes Gespräch hat einen neuen Schlüssel.
+    let m = media().await;
+    let at = m.local_addr().unwrap();
+    let peer = Key::random().unwrap();
+    r.server
+        .send(&r.server.invite("s1", FROM, &srtp_offer(at, 4, peer)))
+        .await;
+    let c = r.phase(Phase::Incoming).await;
+    r.phone.answer(c.id).await.unwrap();
+    let ok = r.server.until(|m| m.status() == 200).await;
+    let mine = crypto(&ok.body);
+    assert_eq!(mine.tag, 4);
+    assert!(mine.key != own && mine.key != peer);
+    let t = tag(&ok, "to");
+    let ack = |n| request("ACK", me, "s1", &format!("={t}"), FROM, n, "");
+    r.server.send(&ack(1)).await;
+    secure_audio(&r, &m, sdp_port(&ok.body), mine.key, peer).await;
+
+    // Ein laufendes Gespräch lässt sich nicht auf unverschlüsselt umstellen.
+    let plain = offer(at, "sendrecv");
+    r.server
+        .send(&request("INVITE", me, "s1", &t, FROM, 2, &plain))
+        .await;
+    assert_eq!(r.server.until(|m| m.status() >= 200).await.status(), 488);
+    let peer = Key::random().unwrap();
+    r.server
+        .send(&request(
+            "INVITE",
+            me,
+            "s1",
+            &t,
+            FROM,
+            3,
+            &srtp_offer(at, 1, peer),
+        ))
+        .await;
+    let ok = r
+        .server
+        .until(|m| m.status() == 200 && m.get("cseq").starts_with('3'))
+        .await;
+    r.server.send(&ack(3)).await;
+    assert_eq!(crypto(&ok.body).key, mine.key);
+    r.phase(Phase::Active).await;
+    secure_audio(&r, &m, sdp_port(&ok.body), mine.key, peer).await;
+}
+
+/// Verlangt der Nutzer Verschlüsselung, kommt ohne sie kein Gespräch zustande.
+#[tokio::test]
+async fn unverschluesseltes_gespraech_wird_abgelehnt() {
+    let (mut r, _front) = tls_rig(true).await;
+    let me = r.server.sock.local_addr().unwrap();
+    let plain = offer(me, "sendrecv");
+    r.server.send(&r.server.invite("p1", FROM, &plain)).await;
+    let no = r.server.until(|m| m.status() >= 200).await;
+    assert_eq!(no.status(), 488);
+    r.server
+        .send(&request("ACK", me, "p1", &tag(&no, "to"), FROM, 1, ""))
+        .await;
+    assert!(r.phone.snapshot().call.is_none());
+    assert_eq!((r.last().outcome, r.last().seconds), (Outcome::Missed, 0));
+
+    let inv = r.dial("123").await;
+    let extra = "Contact: <sip:x@127.0.0.1>\r\n";
+    r.server
+        .respond(&inv, "200 OK", "peer", extra, &plain)
+        .await;
+    let bye = r.server.until(|m| m.is("BYE")).await;
+    r.server.respond(&bye, "200 OK", "", "", "").await;
+    r.idle().await;
+    assert_eq!(r.last().outcome, Outcome::Failed);
 }

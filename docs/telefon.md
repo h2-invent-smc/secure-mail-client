@@ -5,6 +5,9 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 ## Einrichten
 
 1. Einstellungen → Telefon: Server, Benutzername oder Rufnummer und Passwort eintragen. Weicht der Benutzername der Anmeldung oder die SIP-Domain ab, stehen die Felder unter „Weitere Angaben“.
+   - **Verbindung:** UDP (Standard, Port 5060), TCP (5060) oder TLS (5061). Welche der Anbieter bietet und unter welchem Servernamen, steht in seiner Anleitung.
+   - **Gespräche verschlüsseln (SRTP):** nur mit TLS. Manche Anbieter verlangen mit TLS auch SRTP; ohne scheitern dann die Anrufe.
+   - Nach einem Wechsel von Server, Port oder zwischen TLS und einer anderen Verbindung ist das Passwort neu einzugeben.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
 3. In der Fußzeile des Telefons, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
    - grüner Punkt „SIP verbunden“: Der Anbieter hat die Anmeldung bestätigt.
@@ -51,15 +54,20 @@ Schutz:
 
 ## Verbindung und Schutz
 
-- **Direkt über UDP:** Anmeldung und Gespräche laufen nie durch den Relay, auch wenn er eingeschaltet ist. Anbieter und Netz sehen die IP-Adresse des Geräts.
-- **Nicht verschlüsselt:** SIP über UDP und RTP lassen sich auf dem Weg zum Anbieter mitlesen: wer mit wem telefoniert und das Gespräch selbst. Das Passwort wird nicht übertragen, nur eine MD5-Antwort (Digest). Wer sie mitliest, kann schwache Passwörter erraten; deshalb ein langes, eigenes Passwort verwenden.
+- **Direkt:** Anmeldung und Gespräche laufen nie durch den Relay, auch wenn er eingeschaltet ist. Anbieter und Netz sehen die IP-Adresse des Geräts.
+- **TLS** verschlüsselt Anmeldung und Rufnummern bis zum Anbieter. Zertifikat und Servername werden immer geprüft ([tls-profil.md](tls-profil.md)). Schlägt die Prüfung fehl, geht nichts hinaus, und der Status nennt den Grund.
+- **SRTP** (RFC 3711, `AES_CM_128_HMAC_SHA1_80`) verschlüsselt das Gespräch bis zum Anbieter und schützt es vor Veränderung und Wiederholung. Jedes Gespräch hat einen neuen Schlüssel. Er steht im SIP (SDES, RFC 4568), deshalb gibt es SRTP nur mit TLS. Im Gespräch steht „bis zum Anbieter verschlüsselt“.
+- **Nicht bis zur Gegenstelle:** Der Anbieter kann mithören; ob der weitere Weg verschlüsselt ist, weiß die App nicht.
+- **Kein Ausweichen:** Die App wechselt nie von selbst auf eine unverschlüsselte Verbindung. Mit SRTP werden unverschlüsselte Anrufe abgelehnt; eingehende stehen als verpasst in der Anrufliste, ausgehende als fehlgeschlagen.
+- **Ohne TLS und SRTP nicht verschlüsselt:** Über UDP oder TCP lassen sich SIP und Ton auf dem Weg zum Anbieter mitlesen: wer mit wem telefoniert und das Gespräch selbst. Das Passwort wird nicht übertragen, nur eine MD5-Antwort (Digest). Wer sie mitliest, kann schwache Passwörter erraten; deshalb ein langes, eigenes Passwort verwenden.
+- **Reißt eine TCP- oder TLS-Verbindung ab**, baut die App sie neu auf. Ein laufendes Gespräch bleibt bestehen, denn der Ton läuft getrennt über UDP.
 - **Nur der eingetragene Server:** SIP-Pakete von anderen Adressen werden verworfen, Anfragen gehen nur an ihn, Umleitungen und Weiterleitungen werden nicht befolgt. Ton wird nur von der vereinbarten Adresse angenommen.
 - **Mikrofon** nur im Gespräch: Beim Klingeln ist es aus, stummgeschaltet wird Stille gesendet.
 - **Falsches Passwort:** Nach einer Ablehnung versucht es die App nicht von selbst erneut, damit der Anbieter den Zugang nicht sperrt.
 - **Speicherorte:** Zugang und Anrufliste (höchstens 200 Einträge) im Tresor, Passwort im Schlüsselbund. Beides ist nicht in der Sicherungsdatei.
 - **Codecs:** G.711 (A-law, µ-law), Tasten nach RFC 4733.
 
-Firewall: ausgehend UDP zum SIP-Port des Anbieters (meist 5060) und zu den von ihm genannten RTP-Ports. Feste eingehende Ports braucht die App nicht. Hinter NAT muss der Anbieter den Ton an die Absenderadresse zurückschicken, wie es bei den meisten üblich ist; STUN gibt es nicht.
+Firewall: ausgehend der SIP-Port des Anbieters (meist 5060 über UDP oder TCP, bei TLS 5061 über TCP) und UDP zu den von ihm genannten RTP-Ports. Feste eingehende Ports braucht die App nicht. Hinter NAT muss der Anbieter den Ton an die Absenderadresse zurückschicken, wie es bei den meisten üblich ist; STUN gibt es nicht.
 
 ## Vorgabe durch den Relay
 
@@ -83,13 +91,14 @@ Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern 
 ```
 
 - Pflicht sind `server`, `username` und `password`. Version 6 enthält alles aus Version 5, also auch `meetling`.
+- Verbindung und Verschlüsselung gibt es ab `smc-config.v7` (Version 6 plus zwei Felder in `sip`): `"transport": "udp" | "tcp" | "tls"` (Standard `"udp"`) und `"srtp": true` (nur mit `"tls"`). Ohne `port` gilt 5060, bei TLS 5061.
 - Nach dem Anwenden ist der Zugang schreibgeschützt; das setzt der Kern durch. Ein selbst eingetragener Zugang wird ersetzt. Tongeräte und das Verhalten bei Sperre bleiben wählbar.
 - Fehlt `sip` beim nächsten Anwenden, bleibt der Zugang erhalten und ist wieder bearbeitbar.
 - Remote-Wipe „bereitgestellte Konten“ entfernt auch diesen Zugang.
-- Ältere Clients lehnen Version 6 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
+- Ältere Clients lehnen Version 6 bzw. 7 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
 
 ## Grenzen
 
-Kein SIP über TLS, kein SRTP, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
+Kein Schlüsselaustausch über DTLS oder ZRTP und damit keine Ende-zu-Ende-Verschlüsselung, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
 
 Für signierte macOS-Builds mit Hardened Runtime wird zusätzlich das Recht `com.apple.security.device.audio-input` nötig.

@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::account::{NewAccount, Security, Server};
 use crate::error::{Error, Result};
-use crate::sip::SipAccount;
+use crate::sip::{SipAccount, SipTransport};
 
 /// Schema-Version.
 pub const VERSION: u32 = 1;
@@ -35,6 +35,9 @@ pub const MEETLING_VERSION: u32 = 5;
 /// Schema-Version mit SIP-Zugang (`smc-config.v6`): wie Version 5 plus
 /// optionales Objekt `sip`. In älteren Versionen ist `sip` ein Fehler.
 pub const SIP_VERSION: u32 = 6;
+/// Schema-Version mit Verbindungsart (`smc-config.v7`): wie Version 6 plus
+/// `transport` und `srtp` in `sip`. In Version 6 sind beide ein Fehler.
+pub const SIP_TRANSPORT_VERSION: u32 = 7;
 const MAX_ENTRIES: usize = 20;
 const MAX_PASSWORD: usize = 1024;
 const MANAGED_KEY: &str = "relay_managed";
@@ -94,6 +97,10 @@ struct RawSip {
     server: String,
     #[serde(default)]
     port: Option<u16>,
+    #[serde(default)]
+    transport: Option<SipTransport>,
+    #[serde(default)]
+    srtp: Option<bool>,
     #[serde(default)]
     domain: Option<String>,
     username: String,
@@ -212,8 +219,10 @@ fn check_aliases(
         return Ok(Vec::new());
     };
     let bad = || Error::InvalidInput("Relay-Konfiguration: ungültige Aliase");
-    if !matches!(version, ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION)
-        || raw.len() > crate::aliases::MAX_ALIASES
+    if !matches!(
+        version,
+        ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION | SIP_TRANSPORT_VERSION
+    ) || raw.len() > crate::aliases::MAX_ALIASES
     {
         return Err(bad());
     }
@@ -244,7 +253,7 @@ fn server(s: RawServer) -> Result<Server> {
 fn is_config(version: u32) -> bool {
     matches!(
         version,
-        VERSION | ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION
+        VERSION | ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION | SIP_TRANSPORT_VERSION
     )
 }
 
@@ -319,11 +328,22 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
                 "Relay-Konfiguration: sip gibt es erst ab Version 6",
             ));
         }
+        Some(s)
+            if raw.version < SIP_TRANSPORT_VERSION
+                && (s.transport.is_some() || s.srtp.is_some()) =>
+        {
+            return Err(Error::InvalidInput(
+                "Relay-Konfiguration: sip.transport und sip.srtp gibt es erst ab Version 7",
+            ));
+        }
         Some(s) => {
             check_password(&s.password.0)?;
+            let transport = s.transport.unwrap_or_default();
             let account = SipAccount {
                 server: s.server,
-                port: s.port.unwrap_or(crate::sip::DEFAULT_PORT),
+                port: s.port.unwrap_or(transport.default_port()),
+                transport,
+                srtp: s.srtp.unwrap_or(false),
                 domain: s.domain,
                 username: s.username,
                 auth_username: s.auth_username,
@@ -935,6 +955,8 @@ pub struct PreviewDav {
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSip {
     pub server: String,
+    pub transport: SipTransport,
+    pub srtp: bool,
     pub username: String,
     pub exists: bool,
 }
@@ -992,6 +1014,8 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
             .collect(),
         sip: cfg.sip.as_ref().map(|s| PreviewSip {
             server: format!("{}:{}", s.account.server, s.account.port),
+            transport: s.account.transport,
+            srtp: s.account.srtp,
             username: s.account.username.clone(),
             exists: m.sip,
         }),
@@ -1052,6 +1076,54 @@ mod tests {
     }
 
     #[test]
+    fn sip_verbindung_ab_version_7() {
+        let v7 = |extra: &str| {
+            let s = format!(
+                r#"{{"version":7,"sip":{{"server":"sip.example.org",{extra}"username":"200","password":"pw-3"}}}}"#
+            );
+            parse(s.as_bytes()).map(|c| c.sip.unwrap().account)
+        };
+        for (extra, transport, srtp, port) in [
+            ("", SipTransport::Udp, false, 5060),
+            (r#""transport":"tcp","#, SipTransport::Tcp, false, 5060),
+            (r#""transport":"tls","#, SipTransport::Tls, false, 5061),
+            (
+                r#""transport":"tls","srtp":true,"#,
+                SipTransport::Tls,
+                true,
+                5061,
+            ),
+            (
+                r#""transport":"tls","port":443,"#,
+                SipTransport::Tls,
+                false,
+                443,
+            ),
+        ] {
+            let a = v7(extra).unwrap();
+            assert_eq!((a.transport, a.srtp, a.port), (transport, srtp, port));
+        }
+        for extra in [
+            r#""srtp":true,"#,
+            r#""transport":"tcp","srtp":true,"#,
+            r#""transport":"TLS","#,
+            r#""transport":"ws","#,
+            r#""srtp":"ja","#,
+            r#""verify":false,"#,
+        ] {
+            assert!(v7(extra).is_err(), "{extra}");
+        }
+        // Aliase und Meetling bleiben in Version 7 möglich.
+        let c = json("").replacen("\"version\":1", "\"version\":7", 1);
+        let c = c.replacen(
+            "\"username\"",
+            r#""aliases":[{"email":"info@example.org"}],"username""#,
+            1,
+        );
+        assert_eq!(parse(c.as_bytes()).unwrap().accounts[0].aliases.len(), 1);
+    }
+
+    #[test]
     fn sip_ab_version_6() {
         let sip = r#"{"version":6,"sip":{"server":"sip.example.org","username":"200","password":"pw-3"}}"#;
         let c = parse(sip.as_bytes()).unwrap();
@@ -1070,7 +1142,9 @@ mod tests {
         );
         for (alt, neu) in [
             ("\"version\":6", "\"version\":3"),
-            ("\"version\":6", "\"version\":7"),
+            ("\"version\":6", "\"version\":8"),
+            ("\"username\"", "\"transport\":\"tls\",\"username\""),
+            ("\"username\"", "\"srtp\":false,\"username\""),
             ("\"200\"", "\"200@evil.test\""),
             ("\"pw-3\"", "\"\""),
             ("\"username\"", "\"port\":0,\"username\""),

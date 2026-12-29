@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::account::{Account, Server};
 use crate::error::{Error, Result};
+use crate::sip::{SipAccount, SipTransport};
 
 const SERVICE: &str = "secure-mail-client";
 
@@ -69,9 +70,16 @@ impl CredentialKey {
 
     /// Passwort des SIP-Zugangs, gebunden an Server, Port, Domain und
     /// Benutzer: Es dient nie der Anmeldung an einem anderen Server.
-    pub fn sip(a: &crate::sip::SipAccount) -> CredentialKey {
+    /// TLS und SRTP gehören dazu: Wer die Angaben außerhalb des Tresors
+    /// ändert, bekommt damit keine unverschlüsselte Anmeldung oder Gespräche.
+    pub fn sip(a: &SipAccount) -> CredentialKey {
+        let kind = match (a.transport, a.srtp) {
+            (SipTransport::Udp | SipTransport::Tcp, _) => "sip",
+            (SipTransport::Tls, false) => "sips",
+            (SipTransport::Tls, true) => "sips+srtp",
+        };
         CredentialKey(format!(
-            "sip/{}:{}/{}/{}/{}",
+            "{kind}/{}:{}/{}/{}/{}",
             a.server,
             a.port,
             a.domain.as_deref().unwrap_or_default(),

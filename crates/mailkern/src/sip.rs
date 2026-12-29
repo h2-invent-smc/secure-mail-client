@@ -16,13 +16,35 @@ const KEY: &str = "sip.account";
 const HISTORY_KEY: &str = "sip.history";
 /// Höchstzahl der Einträge in der Anrufliste.
 pub const HISTORY_MAX: usize = 200;
-/// Standardport für SIP über UDP.
+/// Standardport für SIP über UDP und TCP.
 pub const DEFAULT_PORT: u16 = 5060;
+/// Standardport für SIP über TLS.
+pub const TLS_PORT: u16 = 5061;
 /// Landesvorwahl für Nummern, die mit einer 0 beginnen.
 const COUNTRY: &str = "49";
 const MAX_NUMBER: usize = 40;
 
 // ------------------------------------------------------------------ Zugang
+
+/// Verbindung zum SIP-Server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SipTransport {
+    #[default]
+    Udp,
+    Tcp,
+    /// Verschlüsselt, mit Zertifikatsprüfung.
+    Tls,
+}
+
+impl SipTransport {
+    pub fn default_port(self) -> u16 {
+        match self {
+            SipTransport::Tls => TLS_PORT,
+            SipTransport::Udp | SipTransport::Tcp => DEFAULT_PORT,
+        }
+    }
+}
 
 /// Zugang beim SIP-Anbieter, ohne Passwort.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +52,12 @@ const MAX_NUMBER: usize = 40;
 pub struct SipAccount {
     pub server: String,
     pub port: u16,
+    #[serde(default)]
+    pub transport: SipTransport,
+    /// Nur verschlüsselte Gespräche (SRTP); setzt TLS voraus, weil der
+    /// Schlüssel über die SIP-Verbindung ausgetauscht wird.
+    #[serde(default)]
+    pub srtp: bool,
     /// SIP-Domain, falls sie vom Server abweicht.
     #[serde(default)]
     pub domain: Option<String>,
@@ -68,6 +96,11 @@ impl SipAccount {
         }
         if self.port == 0 {
             return Err(Error::InvalidInput("Port ist ungültig"));
+        }
+        if self.srtp && self.transport != SipTransport::Tls {
+            return Err(Error::InvalidInput(
+                "Verschlüsselte Gespräche (SRTP) gehen nur mit der Verbindungsart TLS",
+            ));
         }
         if !valid_user(&self.username) {
             return Err(Error::InvalidInput(
@@ -291,6 +324,8 @@ mod tests {
         SipAccount {
             server: " SIP.example.org ".into(),
             port: 5060,
+            transport: SipTransport::Udp,
+            srtp: false,
             domain: Some("sip.example.org".into()),
             username: "+4930123".into(),
             auth_username: Some(" ".into()),
@@ -304,7 +339,9 @@ mod tests {
         assert_eq!(a.server, "sip.example.org");
         assert_eq!((a.domain, a.auth_username), (None, None));
         type Change = fn(&mut SipAccount);
-        let bad: [Change; 8] = [
+        let bad: [Change; 10] = [
+            |a| a.srtp = true,
+            |a| (a.srtp, a.transport) = (true, SipTransport::Tcp),
             |a| a.server = String::new(),
             |a| a.server = "sip.example.org;x".into(),
             |a| a.port = 0,
@@ -319,6 +356,15 @@ mod tests {
             f(&mut a);
             assert!(a.validate().is_err(), "Fall {i}");
         }
+        let mut a = acc();
+        (a.srtp, a.transport) = (true, SipTransport::Tls);
+        assert!(a.validate().is_ok());
+        // Vor dieser Fassung gespeicherte Zugänge bleiben bei UDP.
+        let old = r#"{"server":"sip.example.org","port":5060,"username":"200"}"#;
+        let a: SipAccount = serde_json::from_str(old).unwrap();
+        assert_eq!((a.transport, a.srtp), (SipTransport::Udp, false));
+        let bad = old.replace("\"port\"", "\"transport\":\"ws\",\"port\"");
+        assert!(serde_json::from_str::<SipAccount>(&bad).is_err());
         assert!(check_password("").is_err() && check_password("a\nb").is_err());
     }
 

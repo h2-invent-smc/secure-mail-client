@@ -70,7 +70,7 @@
         <p class="sr-only" role={ringing ? "alert" : "status"}>{ringing ? `Eingehender Anruf: ${who}` : ""}</p>
         <p class="name" data-testid="anruf-wer">{who}</p>
         <p class="sub">
-          {#if call.name && call.number}{call.number}&nbsp;·&nbsp;{/if}{#if !call.name && call.remoteName}laut Netz „{call.remoteName}“&nbsp;·&nbsp;{/if}<span data-testid="anruf-status">{status}</span>{#if call.muted}&nbsp;· Mikrofon aus{/if}
+          {#if call.name && call.number}{call.number}&nbsp;·&nbsp;{/if}{#if !call.name && call.remoteName}laut Netz „{call.remoteName}“&nbsp;·&nbsp;{/if}<span data-testid="anruf-status">{status}</span>{#if call.muted}&nbsp;· Mikrofon aus{/if}{#if talking && call.encrypted}<span data-testid="anruf-verschluesselt">&nbsp;· bis zum Anbieter verschlüsselt</span>{/if}
         </p>
       </div>
     </div>
