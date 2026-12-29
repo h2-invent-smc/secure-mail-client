@@ -15,7 +15,7 @@ const MAX_VERSION = 15.1;
 const groups = read("messages.json")
   .groups.filter((g) => g.key !== "component")
   .map((g) => ({
-    name: g.message.replace("&", "und"),
+    name: g.message.replaceAll("&", "und"),
     emojis: read("data.json")
       .filter((e) => e.group === g.order && e.version <= MAX_VERSION)
       .sort((a, b) => a.order - b.order)
