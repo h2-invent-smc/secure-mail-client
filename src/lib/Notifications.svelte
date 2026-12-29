@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Einstellungen → Mitteilungen: neue E-Mails und Terminerinnerungen,
+  // Einstellungen → Mitteilungen: neue E-Mails, Chat und Terminerinnerungen,
   // jeweils auch im gesperrten Zustand (nur Konto- bzw. Kalendername).
   import { onMount } from "svelte";
   import * as api from "./api";
@@ -44,6 +44,22 @@
         Im gesperrten Zustand meldet sie sich dafür mit dem Passwort aus dem Schlüsselbund an, öffnet den
         Posteingang nur lesend und lädt nichts. Kontoname, Server und Benutzername liegen dafür außerhalb
         des Tresors in der App-Konfiguration.
+      </p>
+    </section>
+
+    <section class="card" aria-labelledby="n-chat">
+      <h3 id="n-chat">Neue Chat-Nachrichten</h3>
+      <label class="check">
+        <input type="checkbox" checked={prefs.chat} onchange={(e) => save({ chat: e.currentTarget.checked })} data-testid="n-chat" />
+        Mitteilung mit Name und Text
+      </label>
+      <label class="check">
+        <input type="checkbox" checked={prefs.chatLocked} onchange={(e) => save({ chatLocked: e.currentTarget.checked })} data-testid="n-chat-gesperrt" />
+        Auch im gesperrten Zustand: „Neue Chat-Nachricht“
+      </label>
+      <p class="hint">
+        Welche Nachrichten zählen, bestimmen die Mitteilungsregeln deines Matrix-Kontos. Im gesperrten Zustand
+        fragt die App einmal je Minute, ob es etwas Neues gibt, und zeigt weder Raum noch Absender noch Text.
       </p>
     </section>
 

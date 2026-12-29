@@ -1,13 +1,15 @@
 <script lang="ts">
   // Ein Raum: Kopf, Verlauf und Eingabe. Nachrichten sind fremder Text und
   // erscheinen nur als Text, nie als HTML.
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import * as api from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
   import ChatContent from "./ChatContent.svelte";
   import ChatForward from "./ChatForward.svelte";
+  import ChatMentions from "./ChatMentions.svelte";
   import { messageMarkdown } from "./chatMarkdown";
   import ChatPerson from "./ChatPerson.svelte";
+  import ChatReport from "./ChatReport.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
   import { copyText } from "./clipboard";
   import EmojiPicker from "./EmojiPicker.svelte";
@@ -21,6 +23,8 @@
   const EDGE = 80;
   /** Nachrichten derselben Person in dieser Zeit stehen zusammen. */
   const GROUP = 5 * 60_000;
+  /** So oft lädt der Sprung zur ersten ungelesenen Nachricht höchstens nach. */
+  const MAX_JUMP = 25;
 
   let scroller = $state<HTMLElement | null>(null);
   let field = $state<HTMLTextAreaElement | null>(null);
@@ -36,6 +40,14 @@
   let link = $state<{ key: string; n: number; href: string } | null>(null);
   let forward = $state<api.ChatMessage | null>(null);
   let person = $state<api.ChatPerson | null>(null);
+  let report = $state<api.ChatMessage | null>(null);
+  let caret = $state(0);
+  let mentions = $state<ReturnType<typeof ChatMentions> | null>(null);
+  /** Gewählter Namensvorschlag. */
+  let option = $state<string | null>(null);
+  /** Beim Öffnen ungelesen; 0, sobald die Stelle zu sehen war. */
+  let missed = $state(untrack(() => room.unread));
+  let jumping = $state(false);
 
   const items = $derived(store.items);
   const started = $derived(items.some((i) => i.kind === "start"));
@@ -73,6 +85,7 @@
       else if (first?.el.isConnected) el.scrollTop += first.el.getBoundingClientRect().top - first.y;
       else if (top < EDGE) el.scrollTop = el.scrollHeight - fromEnd;
       seen();
+      checkMissed();
       fill();
     });
   });
@@ -86,10 +99,43 @@
     return null;
   }
 
+  /** Marke „Neu“ oder, wenn der Server keine kennt, die erste der `missed`
+   * letzten fremden Nachrichten. `null`: noch nicht geladen. */
+  function firstUnread(): HTMLElement | null {
+    const mark = scroller?.querySelector<HTMLElement>(".new");
+    if (mark) return mark;
+    if (!started && !ended) return null;
+    const all = scroller?.querySelectorAll<HTMLElement>(".msg:not(.own)") ?? [];
+    return all[Math.max(0, all.length - missed)] ?? null;
+  }
+  function checkMissed() {
+    if (!missed || jumping || !scroller) return;
+    const top = scroller.querySelector(".new")?.getBoundingClientRect().top;
+    if (top !== undefined && top >= scroller.getBoundingClientRect().top) missed = 0;
+  }
+  /** Springt zur ersten ungelesenen Nachricht und lädt bis dorthin nach. */
+  async function jump() {
+    jumping = true;
+    below = false;
+    for (let n = 0; n < MAX_JUMP && !firstUnread(); n++) {
+      if (older) await new Promise((r) => setTimeout(r, 100));
+      else if (!(await more(false))) break;
+    }
+    await tick();
+    const el = firstUnread() ?? scroller?.querySelector<HTMLElement>("[data-key]");
+    if (el && scroller) {
+      scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - EDGE;
+      scroller.focus();
+    }
+    missed = 0;
+    jumping = false;
+  }
+
   function onscroll() {
     if (!scroller) return;
     below = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < EDGE;
     seen();
+    checkMissed();
     fill();
   }
 
@@ -99,12 +145,13 @@
     if (scroller.scrollTop < EDGE * 3) void more();
   }
 
-  async function more() {
+  async function more(again = true): Promise<boolean> {
     older = true;
     const ok = await store.act(async (r) => (ended = await api.chatRoomOlder(r)));
     await tick();
     older = false;
-    if (ok) fill();
+    if (ok && again) fill();
+    return ok;
   }
 
   // Gelesen ist nur, was wirklich zu sehen war: Fenster vorn, Verlauf unten.
@@ -122,9 +169,20 @@
     untrack(seen);
   });
 
+  // Entwürfe liegen im Tresor; geladen wird, sobald der Raum offen ist.
+  let restored = $state(untrack(() => store.drafts.has(room.id)));
   $effect(() => {
-    store.drafts.set(id, text);
+    if (restored || store.loading) return;
+    restored = true;
+    void store.loadDraft(id).then((d) => {
+      if (!text) text = d;
+    });
   });
+  $effect(() => {
+    const t = text;
+    if (t || untrack(() => store.drafts.get(id))) store.setDraft(id, t);
+  });
+  onDestroy(() => store.saveDraft(id));
   $effect(() => field?.focus());
   // Das Feld wächst mit dem Text bis zur Grenze in CSS.
   $effect(() => {
@@ -142,6 +200,10 @@
     if (await store.act((r) => api.chatSend(r, t))) if (text === t) text = "";
     sending = false;
   }
+  async function declineAndBlock() {
+    const who = room.inviter?.id;
+    if (!who || (await store.act(() => api.chatBlock(who, true)))) await store.decline();
+  }
   async function openLink() {
     const l = link;
     link = null;
@@ -150,7 +212,16 @@
   function outside(e: PointerEvent) {
     if (picker && !(e.target as Element).closest?.(".pop, [data-testid=emoji]")) picker = false;
   }
+  const moved = () => (caret = field?.selectionStart ?? 0);
+  async function mention(from: number, to: number, label: string) {
+    text = `${text.slice(0, from)}${label} ${text.slice(to)}`;
+    await tick();
+    field?.focus();
+    field?.setSelectionRange(from + label.length + 1, from + label.length + 1);
+    moved();
+  }
   function onkeydown(e: KeyboardEvent) {
+    if (mentions?.key(e)) return;
     // Während einer Zeichenauswahl (IME) gehört Enter dieser.
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
@@ -189,6 +260,7 @@
       {#if store.error}<p class="error" role="alert">{store.error}</p>{/if}
       <div class="btns">
         <button type="button" class="secondary" onclick={() => store.decline()}>Ablehnen</button>
+        <button type="button" class="secondary" onclick={declineAndBlock}>Ablehnen und blockieren</button>
         <button type="button" class="primary" onclick={() => store.accept()}>Annehmen</button>
       </div>
     </div>
@@ -200,7 +272,7 @@
         {#if i.kind === "message"}
           {@const head = !joined(items[n - 1], i)}
           {@const foot = !joined(i, items[n + 1])}
-          <div class="msg" class:own={i.own} class:head data-key={i.key}>
+          <div class="msg" class:own={i.own} class:mentioned={i.mentioned} class:head data-key={i.key}>
             {#if !i.own}
               <span class="who">{#if head}<button type="button" class="face" tabindex="-1" aria-hidden="true" onclick={() => (person = i.sender)}><ChatAvatar {store} id={i.sender.id} name={i.sender.name} uri={i.sender.avatar} size="s" /></button>{/if}</span>
             {/if}
@@ -220,6 +292,7 @@
                   <LinkConfirm href={link.href} pending onask={() => {}} onconfirm={openLink} oncancel={() => (link = null)} askTestid="chat-link-oeffnen" confirmTestid="chat-link-ja" />
                 </div>
               {/if}
+              {#if i.mentioned}<span class="sr-only">Du wurdest erwähnt</span>{/if}
               {#if i.warning}<span class="meta warn"><Icon name="warning" size="s" /> {i.warning}</span>{/if}
               {#if i.delivery === "failed"}
                 <div class="meta bad" role="alert">
@@ -235,6 +308,7 @@
               <div class="acts">
                 <button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(i), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>
                 <button type="button" class="iconbtn" title="Weiterleiten" aria-label="Weiterleiten" onclick={() => (forward = i)} data-testid="nachricht-weiter"><Icon name="forward" size="s" /></button>
+                {#if !i.own}<button type="button" class="iconbtn" title="Melden" aria-label="Melden" onclick={() => (report = i)} data-testid="nachricht-melden"><Icon name="flag" size="s" /></button>{/if}
               </div>
             {/if}
           </div>
@@ -249,6 +323,11 @@
         {/if}
       {/each}
     </div>
+    {#if missed > 0}
+      <button type="button" class="jump" disabled={jumping} onclick={jump} data-testid="chat-sprung">
+        <Icon name="chevronUp" size="s" /> {jumping ? "Wird geladen …" : missed === 1 ? "1 ungelesene Nachricht" : `${missed} ungelesene Nachrichten`}
+      </button>
+    {/if}
     {#if !below}
       <button type="button" class="down" title="Zum Ende" aria-label="Zum Ende" onclick={() => scroller?.scrollTo({ top: scroller.scrollHeight })}>
         <Icon name="chevronDown" />
@@ -262,6 +341,7 @@
     {/if}
     <div class="compose">
       {#if picker}<div class="pop"><EmojiPicker onpick={insert} onclose={() => ((picker = false), field?.focus())} /></div>{/if}
+      <ChatMentions bind:this={mentions} bind:active={option} {store} room={room.id} {text} {caret} onpick={mention} />
       <div class="field">
         <button type="button" class="iconbtn" aria-disabled="true" title="Datei anhängen (folgt)" aria-label="Datei anhängen (folgt)"><Icon name="plus" /></button>
         <textarea
@@ -269,6 +349,11 @@
           bind:this={field}
           bind:value={text}
           {onkeydown}
+          oninput={moved}
+          onkeyup={moved}
+          onclick={moved}
+          aria-controls={option ? "erwaehnungen" : undefined}
+          aria-activedescendant={option ?? undefined}
           placeholder={`Nachricht an ${room.name}`}
           aria-label={`Nachricht an ${room.name}`}
           data-testid="chat-eingabe"
@@ -284,6 +369,7 @@
 </section>
 
 {#if forward}<ChatForward {store} {room} message={forward} onclose={() => (forward = null)} />{/if}
+{#if report}<ChatReport {room} message={report} onclose={() => (report = null)} />{/if}
 {#if person}<ChatPerson {store} {person} onclose={() => (person = null)} />{/if}
 
 <style>
@@ -410,6 +496,9 @@
     border-radius: var(--radius-l);
     background: var(--bg-subtle);
   }
+  .mentioned .bubble {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
   .own .bubble {
     background: var(--sel-bg);
     color: var(--on-accent);
@@ -505,6 +594,16 @@
     flex: 1;
     height: 1px;
     background: var(--accent);
+  }
+  .jump {
+    position: absolute;
+    top: calc(var(--titlebar-h) + var(--sp-2));
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    border-radius: var(--radius-pill);
   }
   .down {
     position: absolute;

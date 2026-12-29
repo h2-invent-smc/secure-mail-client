@@ -1,6 +1,6 @@
 # Matrix-Chat
 
-Stand: Räume und Nachrichten (Schritt 3 von #215, erster Teil). Mitteilungen, Suche, Dateien und die Bestätigung von Geräten folgen.
+Stand: Räume und Nachrichten (Schritt 3 von #215, ohne Suche und Speichergrenze). Dateien und die Bestätigung von Geräten folgen.
 
 ![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
 
@@ -16,16 +16,20 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 
 ## Räume
 
-- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen und Name.
+- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen, Erwähnungen und Name.
 - Kann der Server Sliding Sync, kommen die neuesten Räume zuerst, sonst gleicht die App klassisch ab.
-- Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen.
+- Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen. „Ablehnen und blockieren“ blendet die Person zugleich aus.
 
 ## Nachrichten
 
 - Beim Öffnen lädt die App das Ende des Verlaufs, weiter oben jeweils 40 ältere Nachrichten.
 - Als gelesen meldet sie einen Raum nur, wenn das Fenster vorn ist und das Ende des Verlaufs zu sehen ist.
-- Enter sendet, Umschalt + Enter beginnt eine neue Zeile. Angefangene Texte bleiben je Raum stehen, solange der Bereich Chat offen ist.
+- Die Linie „Neu“ steht über der ersten ungelesenen Nachricht und bleibt, bis man den Raum verlässt. Der Knopf „… ungelesene Nachrichten“ springt dorthin und lädt den Verlauf dafür bei Bedarf nach.
+- Enter sendet, Umschalt + Enter beginnt eine neue Zeile. Angefangene Texte speichert die App je Raum verschlüsselt in `chat.db`; sie bleiben auch nach Sperre und Neustart erhalten.
 - Ohne Verbindung wartet eine Nachricht und geht nach dem Verbinden hinaus. Scheitert sie endgültig, stehen Grund, „Erneut senden“ und „Verwerfen“ darunter.
+- **Erwähnen:** `@` öffnet die Liste der Mitglieder. Erwähnt wird beim Senden, wer mit `@Name` oder `@name:server` im Text steht; `@room` erwähnt alle, wenn der Raum es erlaubt. Heißen mehrere Mitglieder gleich, zählt nur die Matrix-Adresse. In Code und Links wird niemand erwähnt.
+- **Melden:** Eine Nachricht lässt sich mit Begründung an den eigenen Homeserver melden. Er erhält Kennung der Nachricht und Begründung, nicht den entschlüsselten Text.
+- **Blockieren:** Nachrichten blockierter Personen blendet die App aus, Einladungen von ihnen auch. Die Liste liegt beim Matrix-Konto und gilt auf allen Geräten; aufheben unter Einstellungen → Chat.
 - **Markdown:** Überschriften, Listen, Tabellen, Zitate, Code und Hervorhebungen gehen formatiert hinaus. HTML in eigenen Nachrichten bleibt Text.
 - **Kopieren:** Eine Nachricht kommt als Markdown in die Zwischenablage, ein Codeblock unverändert. Kopiert wird, was zu sehen ist, nicht der mitgesendete Rohtext.
 - **Weiterleiten:** an andere Räume, Direktchats und Kontakte mit Matrix-Adresse. Weitergegeben wird der Text ohne Absender und Zitat. Gibt es mit einem Kontakt noch keinen Direktchat, legt die App einen verschlüsselten an und lädt die Person ein. Vor einem unverschlüsselten Ziel warnt sie. Einen unverschlüsselten Direktchat nimmt sie für einen Kontakt nie von selbst. Solange das Gerät nicht bestätigt ist, lehnt sie das Weiterleiten in verschlüsselte Räume ab und lädt niemanden ein.
@@ -35,11 +39,19 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 
 ![Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird](bilder/chat-markdown.png)
 
+![Liste der Mitglieder nach dem Tippen von „@“ im Eingabefeld, oben der Knopf „5 ungelesene Nachrichten“](bilder/chat-erwaehnung.png)
+
 ![Dialog „Nachricht weiterleiten“ mit Chats, Kontakten und dem Hinweis auf ein nicht verschlüsseltes Ziel](bilder/chat-weiterleiten.png)
 
 ![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
 
 Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
+
+## Mitteilungen
+
+- Die App meldet, was die Push-Regeln des Matrix-Kontos vorsehen, mit Absender, Raum und Textanfang. Einladungen und nicht lesbare Nachrichten meldet sie ohne Text.
+- Der Raum, der gerade im Vordergrund offen ist, meldet nichts. Beim Start holt die App alte Nachrichten nicht als Mitteilung nach.
+- Abschaltbar unter Einstellungen → Mitteilungen → Chat, für den gesperrten Zustand getrennt.
 
 ## Status
 
@@ -47,10 +59,11 @@ Punkt am Reiter, links unten im Chat, in den Einstellungen und auf dem Sperrbild
 
 ## Gesperrter Zustand
 
-- Der Chat bleibt verbunden: Die App fragt den Homeserver jede Minute, ob die Sitzung noch gilt (`/account/whoami`), und erneuert bei Bedarf das Token. Nachrichten und Schlüssel ruft sie nicht ab.
+- Der Chat bleibt verbunden: Die App fragt den Homeserver jede Minute, ob die Sitzung noch gilt (`/account/whoami`), und erneuert bei Bedarf das Token.
 - Dafür liegen Homeserver, Matrix-Adresse und Gerätekennung unverschlüsselt in `chat.json` im Konfigurationsordner, Token nie.
 - Abschaltbar unter Einstellungen → Chat → „Verbunden bleiben“. Dann entfernt die App das Konto aus `chat.json` und trennt beim Sperren.
-- Hinweise auf neue Nachrichten gibt es gesperrt noch nicht.
+- Für Mitteilungen fragt sie im selben Takt die letzten drei Einträge von `/notifications` ab. Daraus wertet sie nur Zeit und Gelesen-Status aus und zeigt „Neue Chat-Nachricht“ ohne Absender, Raum und Text. Die Antwort kann Nachrichten aus unverschlüsselten Räumen enthalten; die App speichert davon nichts. Schlüssel ruft sie nicht ab.
+- Ist die Mitteilung für den gesperrten Zustand aus, entfällt diese Abfrage.
 
 ## Vorgabe durch den Relay
 
@@ -84,7 +97,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 
 ## Aufbau
 
-- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf und Formatierung (`format.rs`)
+- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
 - `crates/bild`: Bilder in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
 - `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche

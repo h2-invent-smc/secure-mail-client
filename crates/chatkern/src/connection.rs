@@ -2,9 +2,11 @@
 //! als Prüfung der Sitzung.
 //!
 //! Gesperrt (Entscheidung des Inhabers) gibt es keinen Speicher. Die App fragt
-//! dann nur nach, ob der Homeserver die Sitzung kennt (`whoami`). Sie ruft
-//! keine Nachrichten und keine Nachrichtenschlüssel ab und bestätigt keinen
-//! Stand; der Server hält alles bis zum Entsperren bereit.
+//! dann nur nach, ob der Homeserver die Sitzung kennt (`whoami`) und, wenn
+//! gewünscht, wann er zuletzt eine Mitteilung vorgemerkt hat
+//! (`notifications`). Aus dieser Antwort liest sie nur Zeit und Gelesen-Marke;
+//! den Rest verwirft sie. Sie ruft keine Nachrichtenschlüssel ab und bestätigt
+//! keinen Stand; der Server hält alles bis zum Entsperren bereit.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,7 +31,7 @@ use crate::{Chat, Error, Result, Session, Tokens, http};
 /// Wartezeit des Servers je Abgleich, wenn nichts Neues vorliegt.
 const POLL: Duration = Duration::from_secs(30);
 /// Prüftakt im gesperrten Zustand.
-const LOCKED_TICK: Duration = Duration::from_secs(60);
+pub const LOCKED_TICK: Duration = Duration::from_secs(60);
 /// Pausen nach Fehlern; die letzte gilt weiter.
 const BACKOFF: [u64; 5] = [2, 5, 10, 30, 60];
 /// Mindestabstand zweier Abgleiche, falls der Server nicht wartet.
@@ -280,16 +282,22 @@ pub trait TokenStore: Send + Sync {
 
 /// Hält die Verbindung im gesperrten Zustand. Ein laufendes Erneuern der Token
 /// wird auch bei `stop` zu Ende geführt, sonst ginge die Sitzung verloren.
+/// `news` erfährt nur, dass seit Beginn etwas Neues da ist; ohne `news` fragt
+/// die App nicht danach.
 pub async fn run_locked(
     s: &Session,
     tls: rustls::ClientConfig,
     store: &dyn TokenStore,
     mut stop: watch::Receiver<bool>,
     on: impl Fn(Status),
+    tick: Duration,
+    news: Option<&(dyn Fn() + Sync)>,
 ) -> Result<End> {
     let c = http::client(tls, 0)?;
     let mut tokens = s.tokens.clone();
     let mut failures = 0;
+    // Zeit der neuesten Mitteilung; `None`: noch nicht gefragt.
+    let mut newest: Option<u64> = None;
     on(Status::Connecting);
     loop {
         let r = tokio::select! {
@@ -320,7 +328,22 @@ pub async fn run_locked(
             Ok(Answer::Ours) => {
                 failures = 0;
                 on(Status::Online);
-                LOCKED_TICK
+                if let Some(news) = news {
+                    let r = tokio::select! {
+                        biased;
+                        _ = stop.wait_for(|s| *s) => return Ok(End::Stopped),
+                        r = latest_unread(&c, s, &tokens) => r,
+                    };
+                    // Fehlt die Funktion oder scheitert die Anfrage, bleibt es
+                    // beim Status.
+                    if let Ok(Some(at)) = r {
+                        if newest.is_some_and(|n| at > n) {
+                            news();
+                        }
+                        newest = Some(newest.unwrap_or(0).max(at));
+                    }
+                }
+                tick
             }
             Ok(Answer::Unknown) => {
                 on(Status::Failed(Reason::SignedOut));
@@ -365,6 +388,31 @@ async fn whoami(c: &reqwest::Client, s: &Session, t: &Tokens) -> Result<Answer> 
         401 => Ok(Answer::Unknown),
         _ => Err(Error::Connect),
     }
+}
+
+/// Zeit der neuesten ungelesenen Mitteilung, 0 ohne eine. `None`: Der Server
+/// kann das nicht beantworten.
+async fn latest_unread(c: &reqwest::Client, s: &Session, t: &Tokens) -> Result<Option<u64>> {
+    #[derive(Deserialize)]
+    struct List {
+        notifications: Vec<One>,
+    }
+    // Raum, Absender und Inhalt stehen auch in der Antwort. Sie werden nicht
+    // gelesen.
+    #[derive(Deserialize)]
+    struct One {
+        read: bool,
+        ts: u64,
+    }
+    let mut url = http::endpoint(&s.homeserver, "/_matrix/client/v3/notifications")?;
+    url.query_pairs_mut().append_pair("limit", "3");
+    let (status, body) = http::send(c.get(url).bearer_auth(t.access.as_str())).await?;
+    if status != 200 {
+        return Ok(None);
+    }
+    let l: List = serde_json::from_slice(&body).map_err(|_| Error::Connect)?;
+    let times = l.notifications.iter().filter(|n| !n.read).map(|n| n.ts);
+    Ok(Some(times.max().unwrap_or(0)))
 }
 
 /// Erneuert die Token (OAuth 2.0). `None`: abgelehnt oder nicht vorgesehen.

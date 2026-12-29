@@ -18,7 +18,7 @@
     onlock = () => {},
   }: { onmode: (m: Mode) => void; onsettings?: (tab?: "chat") => void; onlock?: () => void } = $props();
 
-  type Kind = "all" | "unread" | "direct" | "group";
+  type Kind = "all" | "unread" | "direct" | "group" | "mention";
   const KINDS: [Kind, string][] = [
     ["all", "Alle"],
     ["unread", "Ungelesen"],
@@ -44,6 +44,7 @@
   const joined = $derived(store.list.filter((r) => !r.invited));
   const count = (rooms: { unread: number }[]) => rooms.reduce((n, r) => n + r.unread, 0);
   const total = $derived(count(joined));
+  const mentions = $derived(joined.filter((r) => r.mentioned).length);
   const direct = $derived(count(joined.filter((r) => r.direct)));
 
   const matching = $derived.by(() => {
@@ -51,6 +52,7 @@
     return store.list.filter((r) => {
       if (q && !r.name.toLowerCase().includes(q)) return false;
       if (r.invited || kind === "all") return true;
+      if (kind === "mention") return r.mentioned || r.id === store.id;
       if (kind === "unread") return r.unread > 0 || r.mentioned || r.id === store.id;
       return r.direct === (kind === "direct");
     });
@@ -115,13 +117,15 @@
     <ModeSwitch mode="chat" {onmode} />
     <nav aria-label="Chat">
       {#if chat.view.account}
-        <button type="button" class="item" aria-current={kind !== "direct" ? "true" : undefined} onclick={() => choose("all")}>
+        <button type="button" class="item" aria-current={kind !== "direct" && kind !== "mention" ? "true" : undefined} onclick={() => choose("all")}>
           <Icon name="chat" /> Alle Chats {#if total}<span class="n">{badge(total)}</span>{/if}
         </button>
         <button type="button" class="item" aria-current={kind === "direct" ? "true" : undefined} onclick={() => choose("direct")}>
           <Icon name="user" /> Direkt {#if direct}<span class="n">{badge(direct)}</span>{/if}
         </button>
-        <button type="button" class="item off" aria-disabled="true" title="Erwähnungen folgen"><Icon name="bell" /> Erwähnungen <span class="n">folgt</span></button>
+        <button type="button" class="item" aria-current={kind === "mention" ? "true" : undefined} onclick={() => choose("mention")} data-testid="chat-erwaehnungen">
+          <Icon name="bell" /> Erwähnungen {#if mentions}<span class="n">{badge(mentions)}</span>{/if}
+        </button>
         <button type="button" class="item off" aria-disabled="true" title="Spaces folgen"><Icon name="users" /> Spaces <span class="n">folgt</span></button>
       {/if}
     </nav>
@@ -139,7 +143,7 @@
     <section class="list" aria-label="Räume">
       <div class="head" data-tauri-drag-region>
         <div class="t">
-          <h2>{kind === "direct" ? "Direkt" : "Alle Chats"}</h2>
+          <h2>{kind === "direct" ? "Direkt" : kind === "mention" ? "Erwähnungen" : "Alle Chats"}</h2>
           <span>{joined.length === 1 ? "1 Raum" : `${joined.length} Räume`}</span>
         </div>
         <label class="search">
@@ -163,7 +167,7 @@
         {#if rooms.length > limit}
           <button type="button" class="more" onclick={() => (limit += PAGE)}>Weitere anzeigen</button>
         {:else if !rooms.length && !invites.length}
-          <p class="hint">{filter || kind !== "all" ? "Keine Treffer." : "Noch keine Räume."}</p>
+          <p class="hint">{kind === "mention" && !filter ? "Keine ungelesenen Erwähnungen." : filter || kind !== "all" ? "Keine Treffer." : "Noch keine Räume."}</p>
         {/if}
       </div>
     </section>

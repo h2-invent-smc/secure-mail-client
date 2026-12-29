@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UserId};
+use matrix_sdk::store::{ComposerDraft, ComposerDraftType};
 use matrix_sdk::{RoomDisplayName, RoomState};
 use matrix_sdk_ui::timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt};
 use serde::Serialize;
@@ -14,6 +16,9 @@ use crate::{Chat, Error, Result, text};
 
 /// So lange sammelt die Liste Änderungen, bevor sie sich meldet.
 const GATHER: Duration = Duration::from_millis(150);
+/// Längster Entwurf. Er darf länger sein als eine Nachricht, damit beim Kürzen
+/// nichts verloren geht.
+const MAX_DRAFT: usize = 200_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,4 +284,52 @@ fn invitation(chat: &Chat, id: &str) -> Result<matrix_sdk::Room> {
 pub(crate) fn find(chat: &Chat, id: &str) -> Result<matrix_sdk::Room> {
     let id = RoomId::parse(id).map_err(|_| Error::NoRoom)?;
     chat.client()?.get_room(&id).ok_or(Error::NoRoom)
+}
+
+/// Blockierte Personen: Der Server schickt ihre Nachrichten und Einladungen
+/// nicht mehr. Die Liste gilt für das Konto, also auf allen Geräten.
+pub async fn blocked(chat: &Chat) -> Result<Vec<String>> {
+    let list = chat
+        .client()?
+        .account()
+        .account_data::<IgnoredUserListEventContent>()
+        .await;
+    let list = list.map_err(|_| Error::Store)?;
+    chat.check()?;
+    Ok(list
+        .and_then(|l| l.deserialize().ok())
+        .map(|l| l.ignored_users.keys().map(|u| u.to_string()).collect())
+        .unwrap_or_default())
+}
+
+pub async fn block(chat: &Chat, person: &str, on: bool) -> Result<()> {
+    let account = chat.client()?.account();
+    let id = UserId::parse(person).map_err(|_| Error::BadAddress)?;
+    let r = match on {
+        true => account.ignore_user(&id).await,
+        false => account.unignore_user(&id).await,
+    };
+    r.map_err(|_| Error::Block)?;
+    chat.check()
+}
+
+/// Merkt sich eine angefangene Nachricht im Tresor; leer löscht sie.
+pub async fn set_draft(chat: &Chat, room: &str, body: &str) -> Result<()> {
+    let room = joined(chat, room)?;
+    if body.len() > MAX_DRAFT {
+        return Err(Error::TooLong);
+    }
+    let r = match body.trim().is_empty() {
+        true => room.clear_composer_draft(None).await,
+        false => {
+            let draft = ComposerDraft {
+                plain_text: body.to_owned(),
+                html_text: None,
+                draft_type: ComposerDraftType::NewMessage,
+                attachments: Vec::new(),
+            };
+            room.save_composer_draft(draft, None).await
+        }
+    };
+    r.map_err(|_| Error::Store)
 }

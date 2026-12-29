@@ -6,7 +6,9 @@
 //! Markdown.
 
 use matrix_sdk::ruma::html::{Children, Html, NodeData};
-use pulldown_cmark::{Event, Options, Parser, html::push_html};
+use matrix_sdk::ruma::{MatrixToUri, OwnedUserId, matrix_uri::MatrixId};
+use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{TextMergeStream, html::push_html};
 use serde::Serialize;
 use url::Url;
 
@@ -44,6 +46,10 @@ pub struct Element {
     pub href: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub n: Option<usize>,
+    /// Erwähnung: Matrix-Adresse der Person. Der angezeigte Name ist fremder
+    /// Text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Erste Nummer einer Liste.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<u32>,
@@ -53,7 +59,7 @@ impl Element {
     fn block(&self) -> bool {
         !matches!(
             self.t,
-            "strong" | "em" | "s" | "u" | "code" | "a" | "br" | "sub" | "sup"
+            "strong" | "em" | "s" | "u" | "code" | "a" | "mention" | "br" | "sub" | "sup"
         )
     }
 }
@@ -151,11 +157,24 @@ impl Reader {
                             self.text(text::name(&alt), &mut out)?;
                         }
                         "a" => {
-                            let href = attr("href").and_then(|h| web(&h));
+                            let href = attr("href");
+                            let user = href.as_deref().and_then(mentioned);
+                            let href = href.and_then(|h| web(&h));
                             let find = std::mem::replace(&mut self.find_links, false);
                             let c = self.children(n.children(), depth + 1)?;
                             self.find_links = find;
                             match href {
+                                Some(_) if user.is_some() => {
+                                    out.push(Node::Element(Element {
+                                        t: "mention",
+                                        c: match c.is_empty() {
+                                            true => user.iter().cloned().map(Node::Text).collect(),
+                                            false => c,
+                                        },
+                                        id: user,
+                                        ..Element::default()
+                                    }));
+                                }
                                 Some(href) if !c.is_empty() => out.push(self.link(href, c)),
                                 _ => out.extend(c),
                             }
@@ -336,6 +355,14 @@ fn web(s: &str) -> Option<String> {
     ok.then(|| u.to_string())
 }
 
+/// Person hinter einem `matrix.to`-Link, wie ihn Matrix für Erwähnungen nutzt.
+fn mentioned(href: &str) -> Option<String> {
+    match MatrixToUri::parse(href).ok()?.id() {
+        MatrixId::User(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
 /// Hat der Text mehr als Absätze und Zeilen?
 fn formatted(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| match n {
@@ -371,24 +398,106 @@ pub(crate) fn link(nodes: &[Node], n: usize) -> Option<&str> {
     })
 }
 
-/// HTML zu Markdown. `None`: Der Text enthält keine Formatierung. HTML im
-/// Text bleibt Text.
-pub(crate) fn markdown(s: &str) -> Option<String> {
-    let events = Parser::new_ext(s, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).map(
-        |e| match e {
-            Event::SoftBreak => Event::HardBreak,
-            Event::Html(t) | Event::InlineHtml(t) => Event::Text(t),
-            e => e,
-        },
-    );
-    let mut out = String::new();
-    push_html(&mut out, events);
-    formatted(&read(&out, false)?).then_some(out)
+/// Wen eine Nachricht erwähnen kann: Schreibweise im Text (`@Name` oder die
+/// Adresse) und die Person. `None` steht für alle im Raum.
+pub(crate) type Names = [(String, Option<OwnedUserId>)];
+
+/// Eigene Nachricht, wie sie hinausgeht.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Outgoing {
+    /// `None`: Der Text enthält keine Formatierung.
+    pub html: Option<String>,
+    pub users: Vec<OwnedUserId>,
+    pub room: bool,
+}
+
+/// Nächste Erwähnung in `t`: Beginn, Ende und Person. Bei mehreren passenden
+/// Namen gilt der längste.
+fn find<'a>(t: &str, names: &'a Names) -> Option<(usize, usize, &'a Option<OwnedUserId>)> {
+    t.match_indices('@').find_map(|(at, _)| {
+        // `erika@example.org` ist keine Erwähnung.
+        if t[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+        {
+            return None;
+        }
+        names
+            .iter()
+            .filter(|(n, _)| {
+                t[at..]
+                    .strip_prefix(n.as_str())
+                    .is_some_and(|r| !r.starts_with(char::is_alphanumeric))
+            })
+            .max_by_key(|(n, _)| n.len())
+            .map(|(n, who)| (at, at + n.len(), who))
+    })
+}
+
+/// Markdown zu HTML, dazu die Erwähnungen außerhalb von Code und Links. HTML
+/// im Text bleibt Text.
+pub(crate) fn markdown(s: &str, names: &Names) -> Option<Outgoing> {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let events = Parser::new_ext(s, options).map(|e| match e {
+        Event::SoftBreak => Event::HardBreak,
+        Event::Html(t) | Event::InlineHtml(t) => Event::Text(t),
+        e => e,
+    });
+    let mut out = Outgoing::default();
+    let mut list: Vec<Event<'_>> = Vec::new();
+    // In Codeblöcken und Links wird nicht gesucht.
+    let mut inside = 0_usize;
+    for e in TextMergeStream::new(events) {
+        match &e {
+            Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) => inside += 1,
+            Event::End(TagEnd::CodeBlock | TagEnd::Link | TagEnd::Image) => inside -= 1,
+            Event::Text(t) if inside == 0 => {
+                let mut rest: &str = t;
+                while let Some((from, to, who)) = find(rest, names) {
+                    let name = CowStr::from(rest[from..to].to_owned());
+                    list.push(Event::Text(rest[..from].to_owned().into()));
+                    match who {
+                        Some(id) => {
+                            list.push(Event::Start(Tag::Link {
+                                link_type: LinkType::Inline,
+                                dest_url: id.matrix_to_uri().to_string().into(),
+                                title: "".into(),
+                                id: "".into(),
+                            }));
+                            list.push(Event::Text(name));
+                            list.push(Event::End(TagEnd::Link));
+                            if !out.users.contains(id) {
+                                out.users.push(id.clone());
+                            }
+                        }
+                        None => {
+                            list.push(Event::Text(name));
+                            out.room = true;
+                        }
+                    }
+                    rest = &rest[to..];
+                }
+                list.push(Event::Text(rest.to_owned().into()));
+                continue;
+            }
+            _ => {}
+        }
+        list.push(e);
+    }
+    let mut html = String::new();
+    push_html(&mut html, list.into_iter());
+    out.html = formatted(&read(&html, false)?).then_some(html);
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn html_of(s: &str) -> Option<String> {
+        markdown(s, &[]).and_then(|o| o.html)
+    }
 
     fn json(html: &str) -> String {
         serde_json::to_string(&read(html, true).unwrap()).unwrap()
@@ -396,12 +505,12 @@ mod tests {
 
     #[test]
     fn markdown_wird_zu_bekannten_elementen() {
-        let html = markdown("# Titel\n\nEin **fetter** Satz\n\n```rust\nfn a() {\n    1 < 2\n}\n```\n\n1. eins\n2. zwei").unwrap();
+        let html = html_of("# Titel\n\nEin **fetter** Satz\n\n```rust\nfn a() {\n    1 < 2\n}\n```\n\n1. eins\n2. zwei").unwrap();
         assert_eq!(
             json(&html),
             r#"[{"t":"h1","c":["Titel"]},{"t":"p","c":["Ein ",{"t":"strong","c":["fetter"]}," Satz"]},{"t":"pre","code":"fn a() {\n    1 < 2\n}","lang":"rust"},{"t":"ol","c":[{"t":"li","c":["eins"]},{"t":"li","c":["zwei"]}]}]"#
         );
-        let table = markdown("|a|b|\n|-|-|\n|1||").unwrap();
+        let table = html_of("|a|b|\n|-|-|\n|1||").unwrap();
         assert!(json(&table).contains(r#""td""#));
     }
 
@@ -415,11 +524,57 @@ mod tests {
             "<script>x</script>",
             "https://example.org/a_b_c",
         ] {
-            assert_eq!(markdown(s), None, "{s}");
+            assert_eq!(html_of(s), None, "{s}");
         }
         assert_eq!(content("Hallo\nWelt", Some("<p>Hallo<br>Welt</p>")), None);
         // HTML in Markdown wird nicht mitgesendet.
-        assert!(!markdown("**a** <img src=x>").unwrap().contains("<img"));
+        assert!(!html_of("**a** <img src=x>").unwrap().contains("<img"));
+    }
+
+    #[test]
+    fn erwaehnungen() {
+        let id = |s: &str| OwnedUserId::try_from(s).unwrap();
+        let (ben, benno) = (id("@ben:example.org"), id("@benno:example.org"));
+        let names = [
+            ("@Ben".to_owned(), Some(ben.clone())),
+            ("@Ben Schulz".to_owned(), Some(benno.clone())),
+            ("@ben:example.org".to_owned(), Some(ben.clone())),
+            ("@room".to_owned(), None),
+        ];
+        let m = |s: &str| markdown(s, &names).unwrap();
+
+        // Der längste Name gewinnt; die Adresse steht nur im Link.
+        let o = m("Hallo @Ben Schulz, *siehe* @Ben!");
+        assert_eq!(o.users, [benno.clone(), ben.clone()]);
+        let j = json(&o.html.unwrap());
+        assert!(
+            j.contains(r#"{"t":"mention","c":["@Ben Schulz"],"id":"@benno:example.org"}"#),
+            "{j}"
+        );
+        assert!(!j.contains("href"), "{j}");
+        assert_eq!(m("@ben:example.org").users, [ben]);
+
+        // Alle im Raum: ohne Link.
+        let o = m("@room Achtung");
+        assert!(o.room && o.users.is_empty() && o.html.is_none());
+
+        // Kein Name, Teil einer E-Mail-Adresse, Code oder Link.
+        for s in [
+            "@Bender",
+            "x@Ben",
+            "`@Ben`",
+            "```\n@Ben @room\n```",
+            "[@Ben](https://example.org)",
+        ] {
+            let o = m(s);
+            assert!(o.users.is_empty() && !o.room, "{s}");
+        }
+        // Nur Personen, keine Räume; ein leerer Name zeigt die Adresse.
+        assert_eq!(
+            json(r#"<a href="https://matrix.to/#/@x:example.org"></a>"#),
+            r#"[{"t":"mention","c":["@x:example.org"],"id":"@x:example.org"}]"#
+        );
+        assert!(json(r#"<a href="https://matrix.to/#/!r:example.org">r</a>"#).contains("href"));
     }
 
     #[test]
@@ -551,7 +706,7 @@ mod tests {
             }
             seed = seed.wrapping_add(1);
             check(&content(&s, Some(&s)).unwrap_or_default(), 0);
-            if let Some(html) = markdown(&s) {
+            if let Some(html) = html_of(&s) {
                 check(&content(&s, Some(&html)).unwrap_or_default(), 0);
             }
         }

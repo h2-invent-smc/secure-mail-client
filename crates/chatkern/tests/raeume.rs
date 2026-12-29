@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chatkern::alerts::{self, Alert, What};
 use chatkern::connection::{self, Status};
 use chatkern::rooms::{self, Room};
 use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
@@ -197,6 +198,11 @@ async fn zwei_nutzer_schreiben_sich() {
     let anna = User::new(&ca, &tls_front(&ca, up_rx).await, "Anna").await;
     let bernd = User::new(&ca, &tls_front(&ca, always).await, "Bernd").await;
 
+    let alerts: Arc<Mutex<Vec<Alert>>> = Arc::default();
+    let l = alerts.clone();
+    let on = move |a| l.lock().unwrap().push(a);
+    alerts::watch(&bernd.chat, on).await.unwrap();
+
     // Anna lädt Bernd in einen verschlüsselten Direktchat ein.
     let mut create = CreateRoom::new();
     create.invite = vec![bernd.id.as_str().try_into().unwrap()];
@@ -270,6 +276,35 @@ async fn zwei_nutzer_schreiben_sich() {
     let href = b.t.link(&bernd.chat, &m.key, 1).await.unwrap();
     assert_eq!(href, "https://example.org/a");
     assert!(b.t.link(&bernd.chat, &m.key, 2).await.is_err());
+
+    // Erwähnen: Bernd sieht es hervorgehoben und bekommt eine Meldung.
+    let members = a.t.people(&anna.chat).await.unwrap();
+    assert_eq!(members.people.len(), 1);
+    assert!(members.everyone);
+    a.t.send(&anna.chat, "Schau mal, @Bernd!").await.unwrap();
+    let named = b.message("Erwähnung", |m| m.text.contains("Schau")).await;
+    assert!(named.mentioned);
+    let json = serde_json::to_string(&named.content).unwrap();
+    assert!(json.contains(&format!(r#""id":"{}""#, bernd.id)), "{json}");
+    let find = || {
+        let l = alerts.lock().unwrap();
+        l.iter()
+            .find(|a| a.what == What::Text("Schau mal, @Bernd!".into()))
+            .cloned()
+    };
+    let alert = wait("Meldung", find, || format!("{:?}", alerts.lock().unwrap())).await;
+    assert_eq!((alert.sender.as_str(), alert.place), ("Anna", None));
+
+    // Entwürfe überstehen das Schließen des Raums.
+    rooms::set_draft(&anna.chat, &id, "halb fert")
+        .await
+        .unwrap();
+    assert_eq!(a.t.draft(&anna.chat).await.unwrap(), "halb fert");
+    rooms::set_draft(&anna.chat, &id, " ").await.unwrap();
+    assert_eq!(a.t.draft(&anna.chat).await.unwrap(), "");
+
+    // Melden.
+    b.t.report(&bernd.chat, &named.key, "Test").await.unwrap();
 
     // Weiterleiten: Ein Kontakt führt zum vorhandenen Direktchat. Ohne einen
     // entsteht ein verschlüsselter, und die Nachricht geht dorthin.
@@ -388,6 +423,77 @@ async fn zwei_nutzer_schreiben_sich() {
     assert!(texts.ends_with(&lines), "{texts:?}");
     let start = || matches!(a.items.lock().unwrap()[0], Item::Start { .. }).then_some(());
     wait("Anfang des Raums", start, String::new).await;
+
+    // Ohne Marke beginnt alles neu; nach dem Verlassen steht sie hinter der
+    // letzten gelesenen Nachricht.
+    a.t.read(&anna.chat).await.unwrap();
+    a.t.leave().await;
+    b.t.send(&bernd.chat, "nach der Marke").await.unwrap();
+    let marked = || {
+        let l = a.items.lock().unwrap();
+        let at = l.iter().position(|i| matches!(i, Item::Unread { .. }))?;
+        let next = l[at..].iter().find_map(|i| match i {
+            Item::Message(m) => Some(m.text.clone()),
+            _ => None,
+        });
+        (next.as_deref() == Some("nach der Marke")).then_some(())
+    };
+    wait("Marke", marked, || {
+        format!("{:?}", a.items.lock().unwrap().last())
+    })
+    .await;
+
+    // Blockiert: Von Bernd kommt nichts mehr, danach wieder.
+    rooms::block(&anna.chat, &bernd.id, true).await.unwrap();
+    for _ in 0..200 {
+        if rooms::blocked(&anna.chat).await.unwrap() == [bernd.id.clone()] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        rooms::blocked(&anna.chat).await.unwrap(),
+        std::slice::from_ref(&bernd.id)
+    );
+    b.t.send(&bernd.chat, "ungehört").await.unwrap();
+    b.message("gesendet", |m| {
+        m.text == "ungehört" && m.delivery == Delivery::Sent
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(a.messages().iter().all(|m| m.text != "ungehört"));
+    rooms::block(&anna.chat, &bernd.id, false).await.unwrap();
+
+    // Gesperrt: nur die Nachricht, dass es etwas Neues gibt.
+    let session = bernd.chat.session().unwrap();
+    let news = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (stop, rx) = tokio::sync::watch::channel(false);
+    let (n, c) = (news.clone(), tls(&ca));
+    let locked = tokio::spawn(async move {
+        struct None_;
+        impl connection::TokenStore for None_ {
+            fn load(&self) -> Option<chatkern::Tokens> {
+                None
+            }
+            fn save(&self, _: &chatkern::Tokens) -> bool {
+                true
+            }
+        }
+        let on = || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let tick = Duration::from_millis(200);
+        connection::run_locked(&session, c, &None_, rx, |_| {}, tick, Some(&on)).await
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let count = || news.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(count(), 0);
+    a.t.send(&anna.chat, "für den Sperrbildschirm")
+        .await
+        .unwrap();
+    wait("Hinweis", || (count() > 0).then_some(()), String::new).await;
+    stop.send(true).unwrap();
+    locked.await.unwrap().unwrap();
 
     // Nach der Sperre ändert sich nichts mehr.
     anna.vault.lock();

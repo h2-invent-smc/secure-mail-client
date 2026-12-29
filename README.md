@@ -90,16 +90,23 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 <td width="50%"><img src="docs/bilder/chat-markdown.png" alt="Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird"></td>
 <td width="50%"><img src="docs/bilder/chat-weiterleiten.png" alt="Dialog „Nachricht weiterleiten“ mit Chats, Kontakten und dem Hinweis auf ein nicht verschlüsseltes Ziel"></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-erwaehnung.png" alt="Liste der Mitglieder nach dem Tippen von „@“ im Eingabefeld, oben der Knopf „5 ungelesene Nachrichten“"></td>
+<td width="50%"></td>
+</tr>
 </table>
 
 - **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter.
 - **Räume und Direktnachrichten:** lesen, schreiben, Einladungen annehmen oder ablehnen, mit Profilbildern und Emojis (deutsche Suche). Eine Nachricht, die nicht hinausging, lässt sich erneut senden oder verwerfen.
 - **Markdown:** Texte mit Markdown erscheinen formatiert. Ganze Nachrichten lassen sich als Markdown kopieren, Codeblöcke einzeln.
 - **Weiterleiten und Kontakte:** Nachrichten gehen an andere Chats oder an Kontakte mit Matrix-Adresse. Personen aus dem Chat lassen sich im Adressbuch speichern.
+- **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.
+- **Ungelesen und Entwürfe:** Ein Knopf springt zur ersten ungelesenen Nachricht. Angefangene Texte bleiben je Raum verschlüsselt gespeichert.
+- **Melden und blockieren:** Nachrichten lassen sich an den Homeserver melden, Personen blockieren.
 - **Links wie bei E-Mails:** Der Browser öffnet sich erst, nachdem die vollständige Adresse bestätigt ist.
-- **Noch nicht enthalten:** Mitteilungen, Suche, Dateien, Reaktionen und die Bestätigung von Geräten. In verschlüsselten Räumen kann die App deshalb noch nicht senden, und manche Nachrichten bleiben unlesbar.
+- **Noch nicht enthalten:** Suche, Dateien, Reaktionen und die Bestätigung von Geräten. In verschlüsselten Räumen kann die App deshalb noch nicht senden, und manche Nachrichten bleiben unlesbar.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
-- **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, ruft dann aber keine Nachrichten ab ([docs/chat.md](docs/chat.md)).
+- **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 
 ### Tresor, Sperre und Schlüssel
 

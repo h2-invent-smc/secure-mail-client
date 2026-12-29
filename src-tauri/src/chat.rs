@@ -7,7 +7,8 @@
 //! - Konto und Nachrichten liegen im Tresor, die Token der Sitzung im
 //!   Schlüsselbund, das Passwort nirgends.
 //! - Gesperrt (Entscheidung des Inhabers): Die Verbindung besteht weiter,
-//!   prüft aber nur die Sitzung. Nachrichten und Schlüssel ruft sie nicht ab.
+//!   prüft aber nur die Sitzung und, wenn gewünscht, ob es etwas Neues gibt
+//!   („Neue Chat-Nachricht“). Schlüssel ruft sie nicht ab.
 //!   Dafür liegen in `chat.json` im Konfigurationsordner (nur vom Kern
 //!   geschrieben) Homeserver, Matrix-Adresse und Gerätekennung, keine Token.
 //!   Ein geänderter Homeserver bekommt kein Token: Der Eintrag im
@@ -391,11 +392,22 @@ fn start(
     let task = tauri::async_runtime::spawn(async move {
         match mode {
             Mode::Locked => {
+                let news = || crate::notify::chat_while_locked(&app);
+                let ask = crate::notify::wants_locked_chat(&st);
                 if let Ok(tls) = tls(&st) {
-                    let _ = connection::run_locked(&session, tls, &ring, stopped, report).await;
+                    let _ = connection::run_locked(
+                        &session,
+                        tls,
+                        &ring,
+                        stopped,
+                        report,
+                        connection::LOCKED_TICK,
+                        ask.then_some(&news as &(dyn Fn() + Sync)),
+                    )
+                    .await;
                 }
             }
-            Mode::Open(_) => {
+            Mode::Open(session_id) => {
                 let run = async {
                     let chat = match chat {
                         Some(c) => c,
@@ -405,6 +417,11 @@ fn start(
                         },
                     };
                     *slot2.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&chat));
+                    let a = app.clone();
+                    let on = move |x| crate::chat_rooms::announce(&a, session_id, x);
+                    if chatkern::alerts::watch(&chat, on).await.is_err() {
+                        return;
+                    }
                     // Läuft, solange die Verbindung besteht.
                     let list = async {
                         crate::chat_rooms::watch(&app, &chat).await;

@@ -379,7 +379,16 @@ async fn passwort_verbinden_sperren_abmelden() {
     let (stop, rx) = watch::channel(false);
     let (l, s2, c) = (locked.clone(), s.clone(), tls(&ca));
     let task = tokio::spawn(async move {
-        connection::run_locked(&s2, c, &Ring::default(), rx, |s| l.push(s)).await
+        connection::run_locked(
+            &s2,
+            c,
+            &Ring::default(),
+            rx,
+            |s| l.push(s),
+            connection::LOCKED_TICK,
+            None,
+        )
+        .await
     });
     locked.until(Status::Online).await;
     stop.send(true).unwrap();
@@ -484,10 +493,18 @@ async fn browser_anmelden_und_token_erneuern() {
         let (t, ring, c) = (Trace::default(), Arc::clone(&ring), tls(&ca));
         let (stop, rx) = watch::channel(false);
         let t2 = t.clone();
-        let task =
-            tokio::spawn(
-                async move { connection::run_locked(&s, c, &*ring, rx, |s| t2.push(s)).await },
-            );
+        let task = tokio::spawn(async move {
+            connection::run_locked(
+                &s,
+                c,
+                &*ring,
+                rx,
+                |s| t2.push(s),
+                connection::LOCKED_TICK,
+                None,
+            )
+            .await
+        });
         (t, stop, task)
     };
     let (t, stop, task) = locked(s.clone());
@@ -600,7 +617,16 @@ async fn anmeldung_an_einem_homeserver() {
     let (stop, rx) = watch::channel(false);
     let (l, s2, c) = (locked.clone(), s.clone(), tls(&ca));
     let task = tokio::spawn(async move {
-        connection::run_locked(&s2, c, &Ring::default(), rx, |s| l.push(s)).await
+        connection::run_locked(
+            &s2,
+            c,
+            &Ring::default(),
+            rx,
+            |s| l.push(s),
+            connection::LOCKED_TICK,
+            None,
+        )
+        .await
     });
     locked.until(Status::Online).await;
     stop.send(true).unwrap();

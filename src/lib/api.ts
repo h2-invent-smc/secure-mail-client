@@ -820,13 +820,15 @@ export interface ChatRoom {
 /** Element einer formatierten Nachricht, vom Kern aus fremdem HTML übersetzt. */
 export interface ChatElement {
   t:
-    | "p" | "strong" | "em" | "s" | "u" | "code" | "sub" | "sup" | "a" | "br" | "hr" | "pre" | "blockquote"
+    | "p" | "strong" | "em" | "s" | "u" | "code" | "sub" | "sup" | "a" | "mention" | "br" | "hr" | "pre" | "blockquote"
     | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
     | "table" | "thead" | "tbody" | "tr" | "th" | "td";
   c?: ChatNode[];
   /** Codeblock. */
   code?: string;
   lang?: string;
+  /** Erwähnung: Matrix-Adresse der Person. */
+  id?: string;
   /** Link: geprüfte Web-Adresse und Nummer für `chatOpenLink`. */
   href?: string;
   n?: number;
@@ -850,6 +852,8 @@ export interface ChatMessage {
   delivery: "sent" | "sending" | "failed";
   error: string | null;
   seen: boolean;
+  /** Erwähnt mich. */
+  mentioned: boolean;
   warning: string | null;
 }
 export type ChatItem =
@@ -883,6 +887,14 @@ export const chatInviteDecline = (room: string) => invoke<void>("chat_invite_dec
 export const chatForward = (room: string, key: string, to: string) => invoke<void>("chat_forward", { room, key, to });
 /** Nur nach Rückfrage aufrufen. */
 export const chatOpenLink = (room: string, key: string, link: number) => invoke<void>("chat_open_link", { room, key, link });
+/** Wen eine Nachricht erwähnen kann; `everyone`: auch `@room`. */
+export const chatMembers = (room: string) => invoke<{ people: ChatPerson[]; everyone: boolean }>("chat_members", { room });
+export const chatDraft = (room: string) => invoke<string>("chat_draft", { room });
+export const chatDraftSet = (room: string, text: string) => invoke<void>("chat_draft_set", { room, text });
+export const chatReport = (room: string, key: string, reason: string) => invoke<void>("chat_report", { room, key, reason });
+/** Matrix-Adressen der blockierten Personen. */
+export const chatBlocked = () => invoke<string[]>("chat_blocked");
+export const chatBlock = (person: string, on: boolean) => invoke<void>("chat_block", { person, on });
 /** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
 export const chatContacts = () => invoke<{ id: string; name: string }[]>("chat_contacts");
 /** Profilbild als Bildpunkte: 96 × 96, RGBA. */
@@ -1567,6 +1579,10 @@ export interface NotifyPrefs {
   reminders: boolean;
   /** Gesperrt: „Termin im Kalender … findet in x Minuten statt“. */
   remindersLocked: boolean;
+  /** Neue Chat-Nachrichten (entsperrt mit Name und Text). */
+  chat: boolean;
+  /** Gesperrt: „Neue Chat-Nachricht“. */
+  chatLocked: boolean;
   /** Standard-Erinnerung in Minuten oder null (keine). */
   defaultAlarm: number | null;
 }

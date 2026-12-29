@@ -26,6 +26,12 @@ vi.mock("./api", async (orig) => ({
   chatForward: vi.fn(async () => {}),
   chatOpenLink: vi.fn(async () => {}),
   chatContacts: vi.fn(async () => []),
+  chatMembers: vi.fn(async () => ({ people: [], everyone: false })),
+  chatDraft: vi.fn(async () => ""),
+  chatDraftSet: vi.fn(async () => {}),
+  chatReport: vi.fn(async () => {}),
+  chatBlocked: vi.fn(async () => []),
+  chatBlock: vi.fn(async () => {}),
   davListCollections: vi.fn(async () => [{ id: 7, kind: "addressbook", name: "Privat", enabled: true, readonly: false }]),
   davContacts: vi.fn(async () => []),
   davSaveContact: vi.fn(async () => ({ id: 1, outcome: "saved" })),
@@ -67,6 +73,7 @@ const msg = (key: string, text: string, more: Partial<api.ChatMessage> = {}): ap
   delivery: "sent",
   error: null,
   seen: false,
+  mentioned: false,
   warning: null,
   ...more,
 });
@@ -148,9 +155,9 @@ describe("Raumliste", () => {
     vi.mocked(api.chatInviteDecline).mockRejectedValueOnce("Der Matrix-Server ist nicht erreichbar.");
     await open();
     await click(/Projekt/);
-    await click(/^Ablehnen/);
+    await click(/^Ablehnen$/);
     expect((await screen.findByRole("alert")).textContent).toContain("nicht erreichbar");
-    await click(/^Ablehnen/);
+    await click(/^Ablehnen$/);
     expect(await screen.findByText("Wähle links einen Raum.")).toBeTruthy();
   });
 
@@ -351,5 +358,128 @@ describe("Weiterleiten und Kontakte", () => {
     expect(((await screen.findByTestId("kontakt-matrix")) as HTMLInputElement).value).toBe(erika.id);
     await fireEvent.click(screen.getByTestId("kontakt-anlegen"));
     expect(api.davSaveContact).toHaveBeenCalledWith(7, null, expect.objectContaining({ given: "Erika", family: "Muster", chats: [erika.id] }));
+  });
+});
+
+describe("Erwähnungen und Entwürfe", () => {
+  const max = { id: "@max:example.org", name: "Max Muster", avatar: null };
+  const zwei = { id: "@max2:example.org", name: "Max (@max2:example.org)", avatar: null };
+  async function type(value: string) {
+    const f = eingabe();
+    f.value = value;
+    f.setSelectionRange(value.length, value.length);
+    await fireEvent.input(f);
+  }
+
+  it("schlägt Personen vor; mehrdeutige Namen fügen die Adresse ein", async () => {
+    vi.mocked(api.chatMembers).mockResolvedValue({ people: [max, zwei], everyone: true });
+    await openTeam();
+    await type("a@ma");
+    expect(api.chatMembers).not.toHaveBeenCalled();
+    await type("Hallo @ma");
+    const list = await screen.findByRole("listbox");
+    expect(within(list).getAllByRole("option")).toHaveLength(2);
+    expect(eingabe().getAttribute("aria-activedescendant")).toBe("erwaehnung-0");
+    await fireEvent.keyDown(eingabe(), { key: "Enter" });
+    expect(eingabe().value).toBe("Hallo @Max Muster ");
+    expect(api.chatSend).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    await type("@max");
+    await screen.findByRole("listbox");
+    await fireEvent.keyDown(eingabe(), { key: "ArrowDown" });
+    await fireEvent.keyDown(eingabe(), { key: "Tab" });
+    expect(eingabe().value).toBe("@max2:example.org ");
+
+    // Esc schließt nur die Vorschläge; danach sendet Enter wieder.
+    await type("@roo");
+    expect((await screen.findByRole("option")).textContent).toContain("alle im Raum");
+    await fireEvent.keyDown(eingabe(), { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await fireEvent.keyDown(eingabe(), { key: "Enter" });
+    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "@roo");
+  });
+
+  it("Erwähnung im Verlauf ist kein Link; Filter zeigt Räume mit Erwähnung", async () => {
+    await openTeam([{ kind: "start", key: "s" }]);
+    onItems!([{ op: "splice", at: 1, remove: 0, items: [msg("1", "x", { mentioned: true, content: [{ t: "mention", id: "@ich:example.org", c: ["Ich"] }, " schau"] })] }]);
+    const m = await screen.findByTitle("@ich:example.org");
+    expect(m.textContent).toBe("Ich");
+    expect(screen.queryByTestId("chat-link")).toBeNull();
+    expect(screen.getByText("Du wurdest erwähnt")).toBeTruthy();
+    onRooms!([TEAM, room("!a:example.org", "Andere"), room("!e:example.org", "Erwähnt", { mentioned: true })]);
+    await fireEvent.click(screen.getByTestId("chat-erwaehnungen"));
+    expect(names()).toEqual(["Team", "Erwähnt"]);
+  });
+
+  it("Entwurf kommt aus dem Tresor und wird beim Verlassen sofort gespeichert", async () => {
+    vi.mocked(api.chatDraft).mockResolvedValueOnce("halb fert");
+    await openTeam();
+    await waitFor(() => expect(eingabe().value).toBe("halb fert"));
+    expect(api.chatDraftSet).not.toHaveBeenCalled();
+    await type("halb fertig");
+    await fireEvent.click(screen.getAllByTestId("chat-raum")[2]!);
+    await waitFor(() => expect(api.chatDraftSet).toHaveBeenCalledWith(TEAM.id, "halb fertig"));
+    expect(api.chatDraftSet).toHaveBeenCalledTimes(1);
+  });
+
+  it("Senden löscht den Entwurf", async () => {
+    await openTeam();
+    await type("weg damit");
+    await fireEvent.keyDown(eingabe(), { key: "Enter" });
+    await waitFor(() => expect(eingabe().value).toBe(""));
+    await fireEvent.click(screen.getAllByTestId("chat-raum")[2]!);
+    await waitFor(() => expect(api.chatDraftSet).toHaveBeenLastCalledWith(TEAM.id, ""));
+  });
+});
+
+describe("Ungelesen, melden, blockieren", () => {
+  it("Sprung lädt nach, bis die Marke da ist", async () => {
+    let pages = 0;
+    vi.mocked(api.chatRoomOlder).mockImplementation(async () => {
+      if (++pages === 3) onItems!([{ op: "splice", at: 0, remove: 0, items: [msg("0", "Alt"), { kind: "unread", key: "u" }] }]);
+      // Ohne Layout steht der Verlauf hier immer oben und lädt bis zum Anfang.
+      return pages > 4;
+    });
+    await openTeam([msg("1", "Hallo")]);
+    await fireEvent.click(await screen.findByTestId("chat-sprung"));
+    await waitFor(() => expect(screen.queryByTestId("chat-sprung")).toBeNull());
+    expect(screen.getByText("Neu")).toBeTruthy();
+  });
+
+  it("meldet eine Nachricht nur einmal, auch wenn das Blockieren scheitert", async () => {
+    vi.mocked(api.chatBlock).mockRejectedValueOnce("Keine Verbindung.");
+    await openTeam();
+    await fireEvent.click(screen.getByTestId("nachricht-melden"));
+    const d = within(screen.getByTestId("melden"));
+    // Esc wirkt nur mit dem Fokus im Dialog.
+    expect(document.activeElement).toBe(d.getByRole("textbox"));
+    await fireEvent.input(d.getByRole("textbox"), { target: { value: "Spam" } });
+    await fireEvent.click(d.getByRole("checkbox"));
+    await fireEvent.click(d.getByTestId("melden-ja"));
+    expect((await d.findByRole("alert")).textContent).toContain("Gemeldet, aber nicht blockiert");
+    await fireEvent.click(d.getByTestId("melden-ja"));
+    await waitFor(() => expect(screen.queryByTestId("melden")).toBeNull());
+    expect(api.chatReport).toHaveBeenCalledTimes(1);
+    expect(api.chatReport).toHaveBeenCalledWith(TEAM.id, "1", "Spam");
+    expect(api.chatBlock).toHaveBeenLastCalledWith(erika.id, true);
+  });
+
+  it("blockiert erst nach Rückfrage und hebt es wieder auf", async () => {
+    await openTeam();
+    await fireEvent.click(screen.getByTestId("chat-absender"));
+    await fireEvent.click(await screen.findByTestId("person-blockieren"));
+    expect(api.chatBlock).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("person-blockieren-ja"));
+    await fireEvent.click(await screen.findByTestId("person-freigeben"));
+    expect(vi.mocked(api.chatBlock).mock.calls).toEqual([[erika.id, true], [erika.id, false]]);
+  });
+
+  it("Einladung ablehnen und blockieren", async () => {
+    await open();
+    await click(/Projekt/);
+    await click(/^Ablehnen und blockieren/);
+    await waitFor(() => expect(api.chatInviteDecline).toHaveBeenCalledWith(EINLADUNG.id));
+    expect(api.chatBlock).toHaveBeenCalledWith(erika.id, true);
   });
 });

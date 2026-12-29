@@ -27,6 +27,7 @@
     </figure>
   {:else if e.t === "a"}
     <button type="button" class="lnk" title={e.href} onclick={() => onlink(e)} data-testid="chat-link">{@render list(e.c ?? [])}</button>
+  {:else if e.t === "mention"}<span class="mention" title={e.id}>{@render list(e.c ?? [])}</span>
   {:else if e.t === "br"}<br />
   {:else if e.t === "hr"}<hr />
   {:else if e.t === "ol"}<ol start={e.start ?? 1}>{@render list(e.c ?? [])}</ol>
@@ -90,6 +91,9 @@
     white-space: inherit;
     overflow-wrap: anywhere;
     cursor: pointer;
+  }
+  .mention {
+    font-weight: 600;
   }
   .code {
     white-space: normal;

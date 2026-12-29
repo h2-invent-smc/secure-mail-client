@@ -15,6 +15,7 @@
 // Tief geschachtelte Futures des SDK.
 #![recursion_limit = "256"]
 
+pub mod alerts;
 pub mod avatar;
 pub mod connection;
 pub mod format;
@@ -104,6 +105,10 @@ pub enum Error {
         "Dieses Gerät ist noch nicht bestätigt. In verschlüsselten Räumen kann es deshalb nicht senden."
     )]
     Unconfirmed,
+    #[error("Die Nachricht lässt sich gerade nicht melden.")]
+    Report,
+    #[error("Die Liste der blockierten Personen lässt sich gerade nicht ändern.")]
+    Block,
     #[error(
         "Der Direktchat mit dieser Person ist nicht verschlüsselt. Bitte den Raum unter „Chats“ auswählen."
     )]

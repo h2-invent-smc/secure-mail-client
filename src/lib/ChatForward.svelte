@@ -3,6 +3,7 @@
   // Matrix-Adresse. Weitergegeben wird der Text, nicht der Absender.
   import { onMount } from "svelte";
   import * as api from "./api";
+  import { focusNow } from "./focus";
   import ChatAvatar from "./ChatAvatar.svelte";
   import { messageMarkdown } from "./chatMarkdown";
   import type { RoomStore } from "./chatRooms.svelte";
@@ -68,8 +69,7 @@
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="weiter-titel" tabindex="-1" onkeydown={key} data-testid="weiterleiten">
     <h2 id="weiter-titel">Nachricht weiterleiten</h2>
     <p class="preview">{messageMarkdown(message)}</p>
-    <!-- svelte-ignore a11y_autofocus -->
-    <label>Chat oder Kontakt suchen <input type="search" bind:value={query} autofocus /></label>
+    <label>Chat oder Kontakt suchen <input type="search" bind:value={query} use:focusNow /></label>
     <div class="list">
       {#if shownRooms.length}
         <h3>Chats</h3>

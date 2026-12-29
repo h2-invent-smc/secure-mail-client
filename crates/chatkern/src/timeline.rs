@@ -3,16 +3,19 @@
 //! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Bilder und Dateien
 //! nennt sie bisher nur mit Namen (#215, Schritt 5).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
-use matrix_sdk::ruma::UserId;
+use matrix_sdk::RoomMemberships;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+use matrix_sdk::ruma::events::Mentions;
+use matrix_sdk::ruma::events::receipt::ReceiptThread;
 use matrix_sdk::ruma::events::room::message::{
     FormattedBody, MessageFormat, MessageType, RoomMessageEventContent,
 };
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
+use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk::store::QueueWedgeError;
 use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
 use matrix_sdk_ui::timeline::{
@@ -31,6 +34,8 @@ const PAGE: u16 = 40;
 /// Längste Nachricht, die sich senden lässt; ein Ereignis darf 64 KiB haben,
 /// verschlüsselt also etwas weniger.
 pub const MAX_SEND: usize = 40_000;
+/// Zeichen der Begründung einer Meldung.
+const MAX_REASON: usize = 1_000;
 
 /// Wer etwas getan hat. Der Name ist frei wählbar; nur die Adresse ist
 /// eindeutig.
@@ -126,6 +131,8 @@ pub struct Message {
     pub error: Option<String>,
     /// Jemand anderes hat sie gelesen (nur eigene Nachrichten).
     pub seen: bool,
+    /// Erwähnt mich.
+    pub mentioned: bool,
     /// Hinweis zur Verschlüsselung oder Echtheit.
     pub warning: Option<String>,
 }
@@ -165,10 +172,20 @@ pub enum Change {
     },
 }
 
+/// Wen eine Nachricht in diesem Raum erwähnen kann.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Members {
+    pub people: Vec<Person>,
+    /// `@room` benachrichtigt alle; dazu braucht es ein Recht.
+    pub everyone: bool,
+}
+
 /// Geöffneter Raum.
 pub struct Timeline {
     inner: ui::Timeline,
     room: matrix_sdk::Room,
+    /// Neueste gelesene Nachricht, bis [`Timeline::leave`] sie festhält.
+    seen: Mutex<Option<OwnedEventId>>,
 }
 
 impl Timeline {
@@ -182,7 +199,11 @@ impl Timeline {
         let inner = build.await.map_err(|_| Error::Store)?;
         chat.check()?;
         chat.focus.send_replace(Some(room.room_id().to_owned()));
-        Ok(Timeline { inner, room })
+        Ok(Timeline {
+            inner,
+            room,
+            seen: Mutex::default(),
+        })
     }
 
     /// Meldet den geladenen Verlauf und danach jede Änderung, bis der Tresor
@@ -229,14 +250,27 @@ impl Timeline {
         if body.trim().is_empty() {
             return Ok(());
         }
-        let html = format::markdown(body);
-        if body.len() + html.as_ref().map_or(0, String::len) > MAX_SEND {
+        // Erst messen: Die Suche nach Namen kostet Zeit je Zeichen.
+        if body.len() > MAX_SEND {
             return Err(Error::TooLong);
         }
-        let content = match html {
+        let names = match body.contains('@') {
+            true => self.names().await?,
+            false => Vec::new(),
+        };
+        let out = format::markdown(body, &names).unwrap_or_default();
+        if body.len() + out.html.as_ref().map_or(0, String::len) > MAX_SEND {
+            return Err(Error::TooLong);
+        }
+        let content = match out.html {
             Some(html) => RoomMessageEventContent::text_html(body, html),
             None => RoomMessageEventContent::text_plain(body),
         };
+        // Immer angeben, auch leer: Sonst suchen ältere Regeln nach Namen im
+        // Text.
+        let mut mentions = Mentions::with_user_ids(out.users);
+        mentions.room = out.room;
+        let content = content.add_mentions(mentions);
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
         send.await.map_err(|_| Error::Send)?;
         chat.check()
@@ -314,9 +348,90 @@ impl Timeline {
         Some(e.identifier())
     }
 
+    /// Mitglieder für die Namensvorschläge, ohne mich.
+    pub async fn people(&self, chat: &Chat) -> Result<Members> {
+        chat.check()?;
+        let me = self.room.own_user_id();
+        let list = self.room.members_no_sync(RoomMemberships::ACTIVE).await;
+        let list = list.map_err(|_| Error::Store)?;
+        chat.check()?;
+        let mut people: Vec<Person> = list
+            .iter()
+            .filter(|m| m.user_id() != me)
+            .map(|m| {
+                let avatar = m.avatar_url().map(|u| u.to_string());
+                Person::new(m.user_id(), m.display_name(), m.name_ambiguous(), avatar)
+            })
+            .collect();
+        people.sort_by_cached_key(|p| p.name.to_lowercase());
+        Ok(Members {
+            people,
+            everyone: list
+                .iter()
+                .any(|m| m.user_id() == me && m.can_trigger_room_notification()),
+        })
+    }
+
+    /// Schreibweisen, die als Erwähnung gelten. Mehrdeutige Namen zählen nicht,
+    /// nur ihre Adresse.
+    async fn names(&self) -> Result<Vec<(String, Option<OwnedUserId>)>> {
+        let list = self.room.members_no_sync(RoomMemberships::ACTIVE).await;
+        let list = list.map_err(|_| Error::Store)?;
+        let me = self.room.own_user_id();
+        let mut names = Vec::new();
+        for m in &list {
+            let id = m.user_id();
+            if id == me {
+                if m.can_trigger_room_notification() {
+                    names.push(("@room".to_owned(), None));
+                }
+                continue;
+            }
+            names.push((id.to_string(), Some(id.to_owned())));
+            let name = m.display_name().map(text::name).unwrap_or_default();
+            if !name.is_empty() && !m.name_ambiguous() && name != "room" {
+                names.push((format!("@{name}"), Some(id.to_owned())));
+            }
+        }
+        Ok(names)
+    }
+
+    /// Angefangene Nachricht dieses Raums; sie liegt im Tresor.
+    pub async fn draft(&self, chat: &Chat) -> Result<String> {
+        let d = self.room.load_composer_draft(None).await;
+        chat.check()?;
+        Ok(d.map_err(|_| Error::Store)?
+            .map(|d| d.plain_text)
+            .unwrap_or_default())
+    }
+
+    /// Meldet eine fremde Nachricht dem Betreiber des eigenen Servers.
+    pub async fn report(&self, chat: &Chat, key: &str, reason: &str) -> Result<()> {
+        chat.check()?;
+        let e = self.event(key).await?;
+        let id = e.event_id().ok_or(Error::NoMessage)?.to_owned();
+        let reason: String = reason.trim().chars().take(MAX_REASON).collect();
+        let reason = Some(reason).filter(|r| !r.is_empty());
+        let r = self.room.report_content(id, reason).await;
+        r.map(|_| ()).map_err(|_| Error::Report)
+    }
+
+    /// Beim Verlassen des Raums: Bis hierher ist alles gelesen. Erst jetzt,
+    /// damit die Marke „Neu“ beim Lesen stehen bleibt.
+    pub async fn leave(&self) {
+        let id = self.seen.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(id) = id {
+            let (kind, all) = (ReceiptType::FullyRead, ReceiptThread::Unthreaded);
+            let _ = self.room.send_single_receipt(kind, all, id).await;
+        }
+    }
+
     /// Alles gelesen. Die anderen im Raum sehen das.
     pub async fn read(&self, chat: &Chat) -> Result<()> {
         chat.check()?;
+        if let Some(id) = self.inner.latest_event_id().await {
+            *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+        }
         let r = self.inner.mark_as_read(ReceiptType::Read).await;
         r.map_err(|_| Error::Connect)?;
         if self.room.is_marked_unread() {
@@ -406,6 +521,7 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
         delivery,
         error,
         seen: own && e.read_receipts().keys().any(|u| u != e.sender()),
+        mentioned: !own && e.is_highlighted(),
         warning: warning(e),
         sender: who,
     }))
@@ -430,31 +546,39 @@ fn formatted(k: &MsgLikeKind) -> Option<Vec<Node>> {
     format::content(body, html.as_deref())
 }
 
+fn hint(s: impl Into<String>) -> (Style, String) {
+    (Style::Placeholder, s.into())
+}
+
+fn file(what: &str, name: &str) -> (Style, String) {
+    hint(format!("{what}: {}", text::name(name)))
+}
+
+pub(crate) fn body(t: &MessageType) -> (Style, String) {
+    match t {
+        MessageType::Text(t) => (Style::Text, t.body.clone()),
+        MessageType::Emote(t) => (Style::Emote, t.body.clone()),
+        MessageType::Notice(t) => (Style::Notice, t.body.clone()),
+        MessageType::ServerNotice(t) => (Style::Notice, t.body.clone()),
+        MessageType::Image(f) => file("Bild", f.filename()),
+        MessageType::Video(f) => file("Video", f.filename()),
+        MessageType::Audio(f) => file("Ton", f.filename()),
+        MessageType::File(f) => file("Datei", f.filename()),
+        MessageType::Location(_) => hint("Standort"),
+        MessageType::VerificationRequest(_) => hint("Anfrage zur Bestätigung"),
+        _ => hint("Nachricht, die diese Version nicht anzeigen kann"),
+    }
+}
+
 /// Text einer Nachricht. `None`: nichts, was sich anzeigen ließe.
 fn message(k: &MsgLikeKind) -> Option<(Style, String)> {
-    let hint = |s: String| (Style::Placeholder, s);
-    let file = |what: &str, name: &str| hint(format!("{what}: {}", text::name(name)));
     Some(match k {
-        MsgLikeKind::Message(m) => match m.msgtype() {
-            MessageType::Text(t) => (Style::Text, t.body.clone()),
-            MessageType::Emote(t) => (Style::Emote, t.body.clone()),
-            MessageType::Notice(t) => (Style::Notice, t.body.clone()),
-            MessageType::ServerNotice(t) => (Style::Notice, t.body.clone()),
-            MessageType::Image(f) => file("Bild", f.filename()),
-            MessageType::Video(f) => file("Video", f.filename()),
-            MessageType::Audio(f) => file("Ton", f.filename()),
-            MessageType::File(f) => file("Datei", f.filename()),
-            MessageType::Location(_) => hint("Standort".into()),
-            MessageType::VerificationRequest(_) => hint("Anfrage zur Bestätigung".into()),
-            _ => hint("Nachricht, die diese Version nicht anzeigen kann".into()),
-        },
+        MsgLikeKind::Message(m) => body(m.msgtype()),
         MsgLikeKind::Sticker(s) => file("Sticker", &s.content().body),
         MsgLikeKind::Poll(p) => file("Umfrage", &p.fallback_text().unwrap_or_default()),
-        MsgLikeKind::Redacted => hint("Nachricht gelöscht".into()),
-        MsgLikeKind::UnableToDecrypt(_) => {
-            hint("Nicht lesbar: Diesem Gerät fehlt der Schlüssel.".into())
-        }
-        MsgLikeKind::LiveLocation(_) => hint("Standort".into()),
+        MsgLikeKind::Redacted => hint("Nachricht gelöscht"),
+        MsgLikeKind::UnableToDecrypt(_) => hint("Nicht lesbar: Diesem Gerät fehlt der Schlüssel."),
+        MsgLikeKind::LiveLocation(_) => hint("Standort"),
         MsgLikeKind::Other(_) => return None,
     })
 }
