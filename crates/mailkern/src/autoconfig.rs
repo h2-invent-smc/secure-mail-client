@@ -1326,6 +1326,17 @@ mod tests {
         let alt: Managed = serde_json::from_str("{}").unwrap();
         assert!(alt.phone.is_none() && alt.chat.is_none());
 
+        // Vorgegeben ist der Schalter fest, nach der Freigabe wieder frei.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        ensure_not_managed_phone(&conn).unwrap();
+        save_managed(&conn, &m).unwrap();
+        assert!(ensure_not_managed_phone(&conn).is_err());
+        release_switches(&conn).unwrap();
+        ensure_not_managed_phone(&conn).unwrap();
+        assert_eq!(managed(&conn).unwrap(), Managed::default());
+
         // Einzeln und ohne Homeserver gültig.
         assert!(
             mit(8, r#""chat":{"enabled":true}"#)
