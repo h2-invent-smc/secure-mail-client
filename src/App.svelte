@@ -7,7 +7,7 @@
   import Contacts from "./lib/Contacts.svelte";
   import Chat from "./lib/Chat.svelte";
   import ChatStatus from "./lib/ChatStatus.svelte";
-  import { chat } from "./lib/chat.svelte";
+  import { chat } from "./lib/chatStore.svelte";
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
   import PhoneStatus from "./lib/PhoneStatus.svelte";

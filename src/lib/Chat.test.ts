@@ -38,7 +38,7 @@ import App from "../App.svelte";
 import Chat from "./Chat.svelte";
 import ChatSettings from "./ChatSettings.svelte";
 import ModeSwitch from "./ModeSwitch.svelte";
-import { chat, chatState } from "./chat.svelte";
+import { chat, chatState } from "./chatStore.svelte";
 
 const AN: api.ChatView = { enabled: true, account: true, connection: { state: "online" } };
 const AUS: api.ChatView = { enabled: false, account: false, connection: { state: "connecting" } };

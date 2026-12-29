@@ -1,7 +1,7 @@
 <script lang="ts">
   // Bereich Chat (Matrix). Bisher Konto und Verbindung; Räume und Nachrichten
   // folgen (#215).
-  import { chat } from "./chat.svelte";
+  import { chat } from "./chatStore.svelte";
   import ChatStatus from "./ChatStatus.svelte";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";

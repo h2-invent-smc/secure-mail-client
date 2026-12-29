@@ -2,7 +2,7 @@
   // Zustand der Verbindung zum Matrix-Server, aufgebaut wie `PhoneStatus`:
   // „line“ (Punkt, Text, Kreispfeil) für die Fußzeile, „reason“ (Grund)
   // darüber. Gesperrt ohne Kreispfeil.
-  import { chat, chatState } from "./chat.svelte";
+  import { chat, chatState } from "./chatStore.svelte";
   import Icon from "./Icon.svelte";
   import StatusDot from "./StatusDot.svelte";
 

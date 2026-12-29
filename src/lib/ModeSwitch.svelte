@@ -2,7 +2,7 @@
   // Umschalter Mail / Kalender / Kontakte / Telefon / Chat oben in der
   // Seitenleiste. Tastatur: Pfeiltasten im Umschalter, global Strg/⌘ + 1 bis 5.
   // An Telefon und Chat zeigt ein Punkt den Zustand der Verbindung.
-  import { chat, chatState } from "./chat.svelte";
+  import { chat, chatState } from "./chatStore.svelte";
   import Icon from "./Icon.svelte";
   import StatusDot from "./StatusDot.svelte";
   import { phone, registrationStatus } from "./telephony.svelte";
