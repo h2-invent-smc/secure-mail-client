@@ -1,0 +1,531 @@
+<script lang="ts">
+  // Ein Raum: Kopf, Verlauf und Eingabe. Nachrichten sind fremder Text und
+  // erscheinen nur als Text, nie als HTML.
+  import { tick, untrack } from "svelte";
+  import * as api from "./api";
+  import ChatAvatar from "./ChatAvatar.svelte";
+  import type { RoomStore } from "./chatRooms.svelte";
+  import EmojiPicker from "./EmojiPicker.svelte";
+  import Icon from "./Icon.svelte";
+  import Loading from "./Loading.svelte";
+
+  let { store, room }: { store: RoomStore; room: api.ChatRoom } = $props();
+
+  /** So nah am Rand gilt als „ganz unten“ bzw. „ganz oben“. */
+  const EDGE = 80;
+  /** Nachrichten derselben Person in dieser Zeit stehen zusammen. */
+  const GROUP = 5 * 60_000;
+
+  let scroller = $state<HTMLElement | null>(null);
+  let field = $state<HTMLTextAreaElement | null>(null);
+  // Der Raum wechselt nur mit der ganzen Komponente ({#key}).
+  const id = untrack(() => room.id);
+  let text = $state(untrack(() => store.drafts.get(room.id) ?? ""));
+  let picker = $state(false);
+  let older = $state(false);
+  let ended = $state(false);
+  let below = $state(true);
+  let sending = false;
+
+  const items = $derived(store.items);
+  const started = $derived(items.some((i) => i.kind === "start"));
+
+  const day = (t: number) => {
+    const d = new Date(t);
+    const now = new Date();
+    const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86_400_000);
+    if (days === 0) return "Heute";
+    if (days === 1) return "Gestern";
+    return d.toLocaleDateString("de-DE", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+    });
+  };
+  const time = (t: number) => new Date(t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+
+  const joined = (a: api.ChatItem | undefined, b: api.ChatItem | undefined) =>
+    a?.kind === "message" && b?.kind === "message" && a.sender.id === b.sender.id && Math.abs(b.time - a.time) < GROUP;
+  const delivery = (m: api.ChatMessage) => (m.delivery === "sending" ? "wird gesendet …" : m.seen ? "gelesen" : "");
+
+  // Wer unten steht, bleibt unten. Wer weiter oben liest, behält die Stelle,
+  // auch wenn darüber Älteres erscheint.
+  $effect.pre(() => {
+    void items;
+    const el = scroller;
+    if (!el) return;
+    const fromEnd = el.scrollHeight - el.scrollTop;
+    const top = el.scrollTop;
+    const first = untrack(() => firstVisible(el));
+    void tick().then(() => {
+      if (untrack(() => below)) el.scrollTop = el.scrollHeight;
+      else if (first?.el.isConnected) el.scrollTop += first.el.getBoundingClientRect().top - first.y;
+      else if (top < EDGE) el.scrollTop = el.scrollHeight - fromEnd;
+      seen();
+      fill();
+    });
+  });
+
+  function firstVisible(el: HTMLElement) {
+    const top = el.getBoundingClientRect().top;
+    for (const c of el.querySelectorAll<HTMLElement>("[data-key]")) {
+      const r = c.getBoundingClientRect();
+      if (r.bottom > top) return { el: c, y: r.top };
+    }
+    return null;
+  }
+
+  function onscroll() {
+    if (!scroller) return;
+    below = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < EDGE;
+    seen();
+    fill();
+  }
+
+  /** Lädt Älteres, solange der Anfang sichtbar ist. */
+  function fill() {
+    if (!scroller || older || ended || started || store.loading || store.error) return;
+    if (scroller.scrollTop < EDGE * 3) void more();
+  }
+
+  async function more() {
+    older = true;
+    const ok = await store.act(async (r) => (ended = await api.chatRoomOlder(r)));
+    await tick();
+    older = false;
+    if (ok) fill();
+  }
+
+  // Gelesen ist nur, was wirklich zu sehen war: Fenster vorn, Verlauf unten.
+  let reading = false;
+  function seen() {
+    if (reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
+    reading = true;
+    void api
+      .chatRoomRead(id)
+      .catch(() => {})
+      .finally(() => (reading = false));
+  }
+  $effect(() => {
+    void room.unread;
+    untrack(seen);
+  });
+
+  $effect(() => {
+    store.drafts.set(id, text);
+  });
+  $effect(() => field?.focus());
+  // Das Feld wächst mit dem Text bis zur Grenze in CSS.
+  $effect(() => {
+    void text;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  });
+
+  async function send() {
+    const t = text;
+    if (sending || !t.trim()) return;
+    sending = true;
+    below = true;
+    if (await store.act((r) => api.chatSend(r, t))) if (text === t) text = "";
+    sending = false;
+  }
+  function outside(e: PointerEvent) {
+    if (picker && !(e.target as Element).closest?.(".pop, [data-testid=emoji]")) picker = false;
+  }
+  function onkeydown(e: KeyboardEvent) {
+    // Während einer Zeichenauswahl (IME) gehört Enter dieser.
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    void send();
+  }
+  async function insert(emoji: string) {
+    const at = field?.selectionStart ?? text.length;
+    text = text.slice(0, at) + emoji + text.slice(field?.selectionEnd ?? at);
+    picker = false;
+    await tick();
+    field?.focus();
+    field?.setSelectionRange(at + emoji.length, at + emoji.length);
+  }
+</script>
+
+<svelte:window onfocus={seen} onpointerdown={outside} />
+
+<section class="room" aria-label={room.name}>
+  <header data-tauri-drag-region>
+    <ChatAvatar {store} id={room.id} name={room.name} uri={room.avatar} />
+    <div class="t">
+      <h2>{room.name}</h2>
+      {#if room.encrypted}
+        <span class="enc ok"><Icon name="lock" size="s" /> Ende-zu-Ende verschlüsselt</span>
+      {:else if !room.invited}
+        <span class="enc"><Icon name="unlock" size="s" /> Nicht verschlüsselt</span>
+      {/if}
+    </div>
+  </header>
+
+  {#if room.invited}
+    <div class="invite">
+      <h3>Einladung</h3>
+      <p>{room.inviter ? `${room.inviter.name} (${room.inviter.id}) lädt dich ein.` : "Du bist eingeladen."}</p>
+      <p class="hint">Namen sind frei wählbar. Prüfe die Adresse, wenn du die Person nicht erwartest.</p>
+      {#if store.error}<p class="error" role="alert">{store.error}</p>{/if}
+      <div class="btns">
+        <button type="button" class="secondary" onclick={() => store.decline()}>Ablehnen</button>
+        <button type="button" class="primary" onclick={() => store.accept()}>Annehmen</button>
+      </div>
+    </div>
+  {:else}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="scroll" bind:this={scroller} {onscroll} tabindex="0" role="log" aria-label="Verlauf" data-testid="chat-verlauf">
+      {#if store.loading || older}<div class="older"><Loading text="Ältere Nachrichten werden geladen …" /></div>{/if}
+      {#each items as i, n (i.key)}
+        {#if i.kind === "message"}
+          {@const head = !joined(items[n - 1], i)}
+          {@const foot = !joined(i, items[n + 1])}
+          <div class="msg" class:own={i.own} class:head data-key={i.key}>
+            {#if !i.own}
+              <span class="who">{#if head}<ChatAvatar {store} id={i.sender.id} name={i.sender.name} uri={i.sender.avatar} size="s" />{/if}</span>
+            {/if}
+            <div class="body">
+              {#if head && !i.own}<span class="name" title={i.sender.id}>{i.sender.name}</span>{/if}
+              <div class="bubble {i.style}" class:big={i.big} class:failed={i.delivery === "failed"}>
+                {#if i.reply}<span class="reply"><b>{i.reply[0]}</b><span>{i.reply[1]}</span></span>{/if}
+                <span class="text">{#if i.style === "emote"}{i.own ? "Du" : i.sender.name}&nbsp;{/if}{i.text}</span>
+              </div>
+              {#if i.warning}<span class="meta warn"><Icon name="warning" size="s" /> {i.warning}</span>{/if}
+              {#if i.delivery === "failed"}
+                <div class="meta bad" role="alert">
+                  <span>Nicht gesendet. {i.error}</span>
+                  <button type="button" class="link" onclick={() => store.act((r) => api.chatSendRetry(r, i.key))}>Erneut senden</button>
+                  <button type="button" class="link" onclick={() => store.act((r) => api.chatSendDiscard(r, i.key))}>Verwerfen</button>
+                </div>
+              {:else if foot || i.edited || i.delivery === "sending"}
+                <span class="meta">{[time(i.time), i.edited ? "bearbeitet" : "", delivery(i)].filter(Boolean).join(" · ")}</span>
+              {/if}
+            </div>
+          </div>
+        {:else if i.kind === "day"}
+          <div class="day" data-key={i.key}><span>{day(i.time)}</span></div>
+        {:else if i.kind === "info"}
+          <p class="info" data-key={i.key} title={time(i.time)}>{i.text}</p>
+        {:else if i.kind === "unread"}
+          <div class="new" data-key={i.key}><span>Neu</span></div>
+        {:else if i.kind === "start"}
+          <p class="info" data-key={i.key}>Anfang des Raums</p>
+        {/if}
+      {/each}
+    </div>
+    {#if !below}
+      <button type="button" class="down" title="Zum Ende" aria-label="Zum Ende" onclick={() => scroller?.scrollTo({ top: scroller.scrollHeight })}>
+        <Icon name="chevronDown" />
+      </button>
+    {/if}
+    {#if store.error}
+      <p class="error" role="alert">
+        {store.error}
+        <button type="button" class="link" onclick={() => ((store.error = ""), fill())}>Erneut versuchen</button>
+      </p>
+    {/if}
+    <div class="compose">
+      {#if picker}<div class="pop"><EmojiPicker onpick={insert} onclose={() => ((picker = false), field?.focus())} /></div>{/if}
+      <div class="field">
+        <button type="button" class="iconbtn" aria-disabled="true" title="Datei anhängen (folgt)" aria-label="Datei anhängen (folgt)"><Icon name="plus" /></button>
+        <textarea
+          rows="1"
+          bind:this={field}
+          bind:value={text}
+          {onkeydown}
+          placeholder={`Nachricht an ${room.name}`}
+          aria-label={`Nachricht an ${room.name}`}
+          data-testid="chat-eingabe"
+        ></textarea>
+        <button type="button" class="iconbtn" title="Emoji einfügen" aria-label="Emoji einfügen" aria-expanded={picker} onclick={() => (picker = !picker)} data-testid="emoji">
+          <Icon name="smile" />
+        </button>
+        <button type="button" class="send" title="Senden (Enter)" aria-label="Senden" disabled={!text.trim()} onclick={send}><Icon name="sent" /></button>
+      </div>
+      <span class="hint">Enter sendet, Umschalt + Enter beginnt eine neue Zeile</span>
+    </div>
+  {/if}
+</section>
+
+<style>
+  .room {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+  }
+  header {
+    box-sizing: border-box;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    height: var(--titlebar-h);
+    padding: 0 var(--sp-4);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-toolbar);
+  }
+  .t {
+    min-width: 0;
+  }
+  h2 {
+    margin: 0;
+    font-size: var(--fs-m);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .enc {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .enc.ok {
+    color: var(--ok);
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-3) var(--sp-4);
+    overflow-anchor: none;
+  }
+  .older {
+    display: grid;
+    place-items: center;
+    padding: var(--sp-2);
+  }
+  .msg {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: 2px;
+  }
+  .msg.head {
+    margin-top: var(--sp-3);
+  }
+  .own {
+    justify-content: flex-end;
+  }
+  .who {
+    flex: none;
+    width: 28px;
+  }
+  .body {
+    display: grid;
+    gap: 2px;
+    justify-items: start;
+    min-width: 0;
+    max-width: min(75%, 640px);
+  }
+  .own .body {
+    justify-items: end;
+  }
+  .name {
+    font-size: var(--fs-s);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .bubble {
+    display: grid;
+    gap: var(--sp-1);
+    padding: 7px var(--sp-3);
+    border-radius: var(--radius-l);
+    background: var(--bg-subtle);
+  }
+  .own .bubble {
+    background: var(--sel-bg);
+    color: var(--on-accent);
+  }
+  .text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .bubble.placeholder,
+  .bubble.failed,
+  .bubble.big {
+    border: 1px solid var(--line-strong);
+    background: none;
+    color: var(--text);
+  }
+  .bubble.placeholder .text,
+  .bubble.emote .text {
+    font-style: italic;
+  }
+  .bubble.notice {
+    opacity: 0.85;
+  }
+  .bubble.big {
+    border: none;
+    padding: 0;
+  }
+  .big .text {
+    font-size: 40px;
+    line-height: 1.2;
+  }
+  .reply {
+    display: grid;
+    padding-left: var(--sp-2);
+    border-left: 2px solid currentcolor;
+    font-size: var(--fs-s);
+    overflow-wrap: anywhere;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--sp-2);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .bad {
+    justify-content: flex-end;
+    color: var(--danger);
+  }
+  .link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--link);
+    font-size: inherit;
+  }
+  .day {
+    display: grid;
+    place-items: center;
+    margin: var(--sp-4) 0 var(--sp-2);
+  }
+  .day span {
+    padding: 2px var(--sp-3);
+    border-radius: var(--radius-pill);
+    background: var(--bg-subtle);
+    font-size: var(--fs-xs);
+    color: var(--text-2);
+  }
+  .info {
+    margin: var(--sp-2) 0;
+    font-size: var(--fs-xs);
+    text-align: center;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .new {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: var(--sp-3) 0 var(--sp-1);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .new::before,
+  .new::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--accent);
+  }
+  .down {
+    position: absolute;
+    right: var(--sp-5);
+    bottom: 92px;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 50%;
+  }
+  .error {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-4);
+  }
+  .compose {
+    position: relative;
+    flex: none;
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+  .pop {
+    position: absolute;
+    right: var(--sp-4);
+    bottom: calc(100% - var(--sp-1));
+    z-index: 5;
+  }
+  .field {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--sp-1);
+    padding: var(--sp-1);
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    background: var(--bg-field);
+  }
+  .field:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: -1px;
+  }
+  textarea {
+    all: unset;
+    flex: 1;
+    box-sizing: border-box;
+    min-width: 0;
+    max-height: 160px;
+    padding: var(--sp-1) 0;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-base);
+    line-height: 20px;
+  }
+  .send {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--sel-bg);
+    color: var(--on-accent);
+  }
+  .send:disabled {
+    background: var(--bg-subtle);
+    color: var(--text-2);
+  }
+  .compose .hint {
+    font-size: var(--fs-xs);
+  }
+  .invite {
+    flex: 1;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-5);
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .invite p,
+  h3 {
+    margin: 0;
+  }
+  .btns {
+    display: flex;
+    gap: var(--sp-2);
+  }
+</style>

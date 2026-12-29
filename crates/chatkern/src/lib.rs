@@ -15,6 +15,7 @@
 // Tief geschachtelte Futures des SDK.
 #![recursion_limit = "256"]
 
+pub mod avatar;
 pub mod connection;
 mod http;
 pub mod login;
@@ -29,10 +30,11 @@ use matrix_sdk::Client;
 use matrix_sdk::config::{RequestConfig, StoreConfig};
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::encryption::EncryptionSettings;
-use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
+use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId};
 use matrix_sdk::{AuthSession, SessionMeta, SessionTokens};
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tresor::Vault;
 use url::Url;
 use zeroize::Zeroizing;
@@ -89,6 +91,8 @@ pub enum Error {
     TooLong,
     #[error("Die Nachricht lässt sich nicht senden.")]
     Send,
+    #[error("Das Bild lässt sich nicht laden.")]
+    Picture,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -173,6 +177,8 @@ pub struct Chat {
     vault: Arc<Vault>,
     session: u64,
     homeserver: Url,
+    /// Geöffneter Raum: Der Abgleich holt ihn vollständig.
+    focus: watch::Sender<Option<OwnedRoomId>>,
 }
 
 impl Chat {
@@ -228,6 +234,7 @@ impl Chat {
             vault,
             session,
             homeserver: homeserver.clone(),
+            focus: watch::Sender::new(None),
         };
         chat.check()?;
         Ok(chat)

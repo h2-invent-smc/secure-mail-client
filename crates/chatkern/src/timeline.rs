@@ -175,6 +175,7 @@ impl Timeline {
         );
         let inner = build.await.map_err(|_| Error::Store)?;
         chat.check()?;
+        chat.focus.send_replace(Some(room.room_id().to_owned()));
         Ok(Timeline { inner, room })
     }
 

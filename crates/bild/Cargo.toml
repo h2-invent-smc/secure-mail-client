@@ -1,0 +1,16 @@
+[package]
+name = "bild"
+description = "Fremde Bilder des Secure Mailclient: in einem eigenen Prozess in Bildpunkte umwandeln"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Bilddecoder in Rust (MIT/Apache-2.0), nur die vier angezeigten Formate.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

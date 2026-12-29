@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use matrix_sdk::config::SyncSettings;
+use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::ruma::api::client::filter::FilterDefinition;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::send_queue::SendQueueRoomError;
@@ -72,6 +73,7 @@ fn pause(failures: usize) -> Duration {
 
 /// Der Server hat geantwortet.
 struct Online<'a> {
+    chat: &'a Chat,
     client: &'a Client,
     on: &'a (dyn Fn(Status) + Sync),
     /// Fehler in Folge.
@@ -82,7 +84,12 @@ struct Online<'a> {
 }
 
 impl Online<'_> {
-    async fn reached(&self) {
+    /// Fehler, wenn der Tresor inzwischen sperrt: Das SDK übergeht manche
+    /// Fehler des Speichers und gliche sonst weiter ab.
+    async fn reached(&self) -> matrix_sdk::Result<()> {
+        if self.chat.check().is_err() {
+            return Err(ended());
+        }
         self.failures.store(0, Ordering::Relaxed);
         (self.on)(Status::Online);
         {
@@ -95,7 +102,12 @@ impl Online<'_> {
         if self.resend.swap(false, Ordering::Relaxed) {
             self.client.send_queue().set_enabled(true).await;
         }
+        Ok(())
     }
+}
+
+fn ended() -> matrix_sdk::Error {
+    matrix_sdk::Error::UnknownError("Abgleich beendet".into())
 }
 
 /// Hält den entsperrten Chat verbunden, bis der Tresor sperrt oder die Sitzung
@@ -106,6 +118,7 @@ pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status) + Sync) -> End
     };
     let mut changes = client.subscribe_to_session_changes();
     let online = Online {
+        chat,
         client,
         on: &on,
         failures: AtomicUsize::new(0),
@@ -114,7 +127,7 @@ pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status) + Sync) -> End
     };
     on(Status::Connecting);
     loop {
-        let sync: crate::Boxed<'_, _> = Box::pin(sync(client, &online));
+        let sync: crate::Boxed<'_, _> = Box::pin(sync(client, &chat.focus, &online));
         let e = sync.await;
         if chat.check().is_err() {
             return End::Stopped;
@@ -145,7 +158,11 @@ pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status) + Sync) -> End
 
 /// Gleicht ab, bis ein Fehler auftritt. Mit Sliding Sync kommen zuerst die
 /// neuesten Räume; ältere Server bekommen den klassischen Abgleich.
-async fn sync(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
+async fn sync(
+    client: &Client,
+    focus: &watch::Sender<Option<OwnedRoomId>>,
+    online: &Online<'_>,
+) -> matrix_sdk::Error {
     // Fragt den Server nur, wenn nichts gespeichert ist.
     let known = match client.supported_versions().await {
         Ok(v) => v,
@@ -154,7 +171,7 @@ async fn sync(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
     match VersionBuilder::Discover.build(Some(&known)) {
         Ok(v) => {
             client.set_sliding_sync_version(v);
-            sliding(client, online).await
+            sliding(client, focus.subscribe(), online).await
         }
         Err(_) => classic(client, online).await,
     }
@@ -162,12 +179,15 @@ async fn sync(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
 
 /// Raumliste und Schlüssel laufen getrennt, damit neue Nachrichten nicht auf
 /// Schlüssel warten und umgekehrt. Beide enden mit diesem Future.
-async fn sliding(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
+async fn sliding(
+    client: &Client,
+    mut focus: watch::Receiver<Option<OwnedRoomId>>,
+    online: &Online<'_>,
+) -> matrix_sdk::Error {
     use matrix_sdk_ui::{encryption_sync_service as keys, room_list_service as rooms};
     let permit = Arc::new(tokio::sync::Mutex::new(
         keys::EncryptionSyncPermit::new_for_testing(),
     ));
-    let ended = || matrix_sdk::Error::UnknownError("Abgleich beendet".into());
     let rooms = match rooms::RoomListService::new(client.clone()).await {
         Ok(r) => r,
         Err(rooms::Error::SlidingSync(e)) => return e,
@@ -181,12 +201,23 @@ async fn sliding(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
             return e;
         }
     };
-    let mut rooms = std::pin::pin!(rooms.sync());
+    focus.mark_changed();
+    let mut list = std::pin::pin!(rooms.sync());
     let mut keys = std::pin::pin!(keys.sync(permit.lock_owned().await));
     loop {
         tokio::select! {
-            r = rooms.next() => match r {
-                Some(Ok(())) => online.reached().await,
+            Ok(()) = focus.changed() => {
+                let id = focus.borrow_and_update().clone();
+                if let Some(id) = id {
+                    rooms.set_room_subscriptions(&[&id]).await;
+                }
+            }
+            r = list.next() => match r {
+                Some(Ok(())) => {
+                    if let Err(e) = online.reached().await {
+                        return e;
+                    }
+                }
                 Some(Err(rooms::Error::SlidingSync(e))) => return e,
                 _ => return ended(),
             },
@@ -215,7 +246,9 @@ async fn classic(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
         if let Err(e) = client.sync_once(settings).await {
             return e;
         }
-        online.reached().await;
+        if let Err(e) = online.reached().await {
+            return e;
+        }
         wait = POLL;
         tokio::time::sleep_until(started + GAP).await;
     }

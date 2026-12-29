@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-invite-decline"
+description = "Enables the chat_invite_decline command without any pre-configured scope."
+commands.allow = ["chat_invite_decline"]
+
+[[permission]]
+identifier = "deny-chat-invite-decline"
+description = "Denies the chat_invite_decline command without any pre-configured scope."
+commands.deny = ["chat_invite_decline"]
