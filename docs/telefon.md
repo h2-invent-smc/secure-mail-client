@@ -9,12 +9,13 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
    - **Gespräche verschlüsseln (SRTP):** nur mit TLS. Manche Anbieter verlangen mit TLS auch SRTP; ohne scheitern dann die Anrufe.
    - Nach einem Wechsel von Server, Port oder zwischen TLS und einer anderen Verbindung ist das Passwort neu einzugeben.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
-3. In der Fußzeile des Telefons, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
+3. Links unten im Telefon, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
    - grüner Punkt „SIP verbunden“: Der Anbieter hat die Anmeldung bestätigt.
-   - grauer Punkt „SIP wird verbunden …“: Die Anmeldung läuft.
-   - roter Punkt „SIP getrennt“: mit Grund. Nach einer Störung versucht es die App weiter; „Erneut versuchen“ startet sofort.
+   - gelber Punkt „SIP verbindet …“: Die Anmeldung läuft.
+   - roter Punkt „SIP getrennt“: mit Grund, im Telefon direkt darüber. Nach einer Störung versucht es die App weiter; „Erneut versuchen“ startet sofort.
+   - grauer Punkt „Kein SIP-Zugang“: Es ist kein Zugang eingerichtet.
 
-   Die App prüft die Anmeldung mindestens jede Minute. Antwortet der Server nicht mehr, wird der Punkt nach höchstens etwa anderthalb Minuten rot, bei einem Netzwechsel nach etwa zehn Sekunden grau.
+   Die App prüft die Anmeldung mindestens jede Minute. Antwortet der Server nicht mehr, wird der Punkt nach höchstens etwa anderthalb Minuten rot, bei einem Netzwechsel nach etwa zehn Sekunden gelb.
 
 ## Telefonieren
 

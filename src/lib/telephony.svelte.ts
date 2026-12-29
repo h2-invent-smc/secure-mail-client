@@ -60,16 +60,17 @@ export function duration(seconds: number): string {
   return h > 0 ? `${h}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
-/** Anzeige der Anmeldung beim SIP-Anbieter: grün nur, wenn sie bestätigt ist. */
-export function registrationStatus(v: api.PhoneView, locked = false): { tone: "ok" | "bad" | "neutral"; text: string; reason: string | null } {
+/** Anzeige der Anmeldung beim SIP-Anbieter: grün nur, wenn sie bestätigt ist, gelb, solange sie läuft. */
+export function registrationStatus(v: api.PhoneView, locked = false): { tone: "ok" | "wait" | "bad" | "neutral"; text: string; reason: string | null } {
   const r = v.registration;
+  if (!v.account) return { tone: "neutral", text: "Kein SIP-Zugang", reason: null };
   if (!v.configured && locked) return { tone: "bad", text: "SIP getrennt", reason: "Im gesperrten Zustand ist das Telefon nicht angemeldet." };
   if (!v.configured) return { tone: "bad", text: "SIP getrennt", reason: "Das SIP-Passwort fehlt. Bitte gib es erneut ein." };
   switch (r.state) {
     case "online":
       return { tone: "ok", text: "SIP verbunden", reason: null };
     case "connecting":
-      return { tone: "neutral", text: "SIP wird verbunden …", reason: null };
+      return { tone: "wait", text: "SIP verbindet …", reason: null };
     case "failed":
       return { tone: "bad", text: "SIP getrennt", reason: r.reason };
     default:

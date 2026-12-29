@@ -186,7 +186,7 @@ describe("Reiter Telefon", () => {
     const r = go();
     await fireEvent.input(await screen.findByTestId("telefon-nummer"), { target: { value: "110" } });
     expect((screen.getByTestId("telefon-anrufen") as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByTestId("sip-status").textContent).toContain("Anmeldung abgelehnt.");
+    expect(screen.getByTestId("sip-grund").textContent).toContain("Anmeldung abgelehnt.");
     r.unmount();
 
     phone.view = { configured: false, account: false, registration: { state: "off" }, call: null };
@@ -201,15 +201,15 @@ describe("Reiter Telefon", () => {
 describe("SIP-Status", () => {
   const dot = () => screen.getByTestId("sip-status").querySelector(".dot")!;
 
-  it("grün nur bei bestätigter Anmeldung, sonst rot oder grau, immer mit Text", async () => {
+  it("grün nur bei bestätigter Anmeldung, sonst gelb oder rot, immer mit Text", async () => {
     render(PhoneStatus);
     expect(screen.getByTestId("sip-status").textContent!.trim()).toBe("SIP verbunden");
     expect(dot().classList.contains("ok")).toBe(true);
     expect(screen.queryByTestId("sip-erneut")).toBeNull();
 
     phone.view = { ...BEREIT, registration: { state: "connecting" } };
-    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("SIP wird verbunden"));
-    expect(dot().classList.contains("neutral")).toBe(true);
+    await waitFor(() => expect(screen.getByTestId("sip-status").textContent).toContain("SIP verbindet"));
+    expect(dot().classList.contains("wait")).toBe(true);
 
     for (const view of [
       { ...BEREIT, registration: { state: "off" } },
@@ -231,15 +231,48 @@ describe("SIP-Status", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Das Telefon läuft nicht.");
   });
 
-  it("steht in der Fußzeile des Telefons und in den Einstellungen", async () => {
+  it("steht statt des Relay-Status links unten im Telefon, nicht unter den Wähltasten, und in den Einstellungen", async () => {
     const r = render(Phone, { onmode: () => {} });
     await screen.findByRole("group", { name: "Wähltasten" });
-    const dial = screen.getByRole("region", { name: "Wählen" });
-    expect(dial.lastElementChild!.contains(screen.getByTestId("sip-status"))).toBe(true);
-    expect(dial.querySelector("form")!.contains(screen.getByTestId("sip-status"))).toBe(false);
+    const side = screen.getByRole("complementary", { name: "Telefon" });
+    // getByTestId schlägt bei mehreren Treffern fehl: Der Status steht genau einmal da.
+    expect(side.lastElementChild!.contains(screen.getByTestId("sip-status"))).toBe(true);
+    expect(screen.getByTestId("sip-status").getAttribute("role")).toBe("status");
+    expect(screen.getByRole("region", { name: "Wählen" }).textContent).not.toContain("SIP");
+    expect(screen.queryByTestId("relay-status")).toBeNull();
+    expect(r.container.textContent).not.toContain("Relay");
     r.unmount();
     render(PhoneSettings);
     expect((await screen.findByTestId("sip-status")).textContent).toContain("SIP verbunden");
+  });
+
+  it("Störung im Telefon: Grund und Knopf über der Fußzeile, Fehler sichtbar, danach wieder weg", async () => {
+    const reason = "Der SIP-Server lehnt die Anmeldung ab. ".repeat(6).trim();
+    phone.view = { ...BEREIT, registration: { state: "failed", rejected: true, reason } };
+    vi.mocked(api.phoneRetry).mockRejectedValueOnce("Das Telefon läuft nicht.");
+    render(Phone, { onmode: () => {} });
+    const side = screen.getByRole("complementary", { name: "Telefon" });
+    const foot = side.lastElementChild!;
+    expect(foot.textContent!.trim()).toBe("SIP getrennt");
+    expect(dot().classList.contains("bad")).toBe(true);
+    const box = foot.previousElementSibling!;
+    expect(box.textContent).toContain(reason);
+    expect(foot.contains(screen.getByTestId("sip-erneut"))).toBe(false);
+    await fireEvent.click(within(box as HTMLElement).getByTestId("sip-erneut"));
+    expect((await within(box as HTMLElement).findByRole("alert")).textContent).toBe("Das Telefon läuft nicht.");
+    phone.view = structuredClone(BEREIT);
+    await waitFor(() => expect(box.textContent!.trim()).toBe(""));
+    expect(foot.textContent).toContain("SIP verbunden");
+  });
+
+  it("ohne Zugang: grauer Punkt mit Text, kein Grund und kein Knopf", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
+    phone.view = { configured: false, account: false, registration: { state: "off" }, call: null };
+    render(Phone, { onmode: () => {} });
+    expect(screen.getByTestId("sip-status").textContent!.trim()).toBe("Kein SIP-Zugang");
+    expect(dot().classList.contains("neutral")).toBe(true);
+    expect(screen.getByTestId("sip-grund").textContent!.trim()).toBe("");
+    expect(screen.queryByTestId("sip-erneut")).toBeNull();
   });
 
   it("gesperrt: Zustand beim Master-Passwort, ohne Knopf", async () => {
@@ -264,6 +297,9 @@ describe("SIP-Status", () => {
     const point = () => screen.getByTestId("sip-punkt").querySelector(".dot")!;
     expect(point().classList.contains("ok")).toBe(true);
     expect(tab.title).toContain("SIP verbunden");
+    phone.view = { ...BEREIT, registration: { state: "connecting" } };
+    await waitFor(() => expect(point().classList.contains("wait")).toBe(true));
+    expect(tab.title).toContain("SIP verbindet");
     phone.view = { ...BEREIT, registration: { state: "failed", rejected: false, reason: "x" } };
     await waitFor(() => expect(point().classList.contains("bad")).toBe(true));
     expect(tab.title).toContain("SIP getrennt");
