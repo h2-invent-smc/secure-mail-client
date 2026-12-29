@@ -25,11 +25,10 @@ const NACHRICHTEN: usize = 100_000;
 #[ignore]
 async fn messung_grosser_raum() {
     let dir = tempfile::tempdir().unwrap();
-    let v = Vault::create(
-        &dir.path().join("t"),
-        "Messung-ohne-Inhalt-4711",
-        KdfParams::MINIMUM,
-    );
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).unwrap();
+    let pw: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    let v = Vault::create(&dir.path().join("t"), &pw, KdfParams::MINIMUM);
     let v = Arc::new(v.unwrap());
     let s = EventCacheStore::open(v.clone(), v.open_chat().unwrap());
     let room = room_id!("!gross:example.org");
