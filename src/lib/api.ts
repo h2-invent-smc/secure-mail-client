@@ -817,6 +817,22 @@ export interface ChatRoom {
   /** Millisekunden seit 1970. */
   time: number | null;
 }
+/** Element einer formatierten Nachricht, vom Kern aus fremdem HTML übersetzt. */
+export interface ChatElement {
+  t:
+    | "p" | "strong" | "em" | "s" | "u" | "code" | "sub" | "sup" | "a" | "br" | "hr" | "pre" | "blockquote"
+    | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+    | "table" | "thead" | "tbody" | "tr" | "th" | "td";
+  c?: ChatNode[];
+  /** Codeblock. */
+  code?: string;
+  lang?: string;
+  /** Link: geprüfte Web-Adresse und Nummer für `chatOpenLink`. */
+  href?: string;
+  n?: number;
+  start?: number;
+}
+export type ChatNode = string | ChatElement;
 export interface ChatMessage {
   kind: "message";
   key: string;
@@ -824,6 +840,8 @@ export interface ChatMessage {
   own: boolean;
   time: number;
   text: string;
+  /** Formatierter Inhalt; `null`: einfacher Text. */
+  content: ChatNode[] | null;
   style: "text" | "emote" | "notice" | "placeholder";
   /** Nur bis zu drei Emojis. */
   big: boolean;
@@ -861,6 +879,12 @@ export const chatSendRetry = (room: string, key: string) => invoke<void>("chat_s
 export const chatSendDiscard = (room: string, key: string) => invoke<void>("chat_send_discard", { room, key });
 export const chatInviteAccept = (room: string) => invoke<void>("chat_invite_accept", { room });
 export const chatInviteDecline = (room: string) => invoke<void>("chat_invite_decline", { room });
+/** Leitet eine Textnachricht weiter: an einen Raum (`!…`) oder eine Person (`@…`). */
+export const chatForward = (room: string, key: string, to: string) => invoke<void>("chat_forward", { room, key, to });
+/** Nur nach Rückfrage aufrufen. */
+export const chatOpenLink = (room: string, key: string, link: number) => invoke<void>("chat_open_link", { room, key, link });
+/** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
+export const chatContacts = () => invoke<{ id: string; name: string }[]>("chat_contacts");
 /** Profilbild als Bildpunkte: 96 × 96, RGBA. */
 export const chatAvatar = (uri: string) => invoke<ArrayBuffer>("chat_avatar", { uri });
 
@@ -1290,6 +1314,8 @@ export interface ContactView {
   org: string;
   emails: ContactEntry[];
   phones: ContactEntry[];
+  /** Matrix-Adressen. */
+  chats?: string[];
   note: string;
   keys: ContactKeyView[];
 }
@@ -1466,6 +1492,8 @@ export interface ContactInput {
   emails: ContactEntry[];
   phones: ContactEntry[];
   note: string;
+  /** Matrix-Adressen: null = unverändert. */
+  chats?: string[] | null;
   /** Schlüssel: null = unverändert; sonst vorhandene behalten (`keep`) oder
    *  aus dem Schlüsselbund (`fingerprint`). */
   keys?: { keep?: number; fingerprint?: string }[] | null;

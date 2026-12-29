@@ -520,6 +520,8 @@ pub struct ContactView {
     pub org: String,
     pub emails: Vec<ical::Entry>,
     pub phones: Vec<ical::Entry>,
+    /// Matrix-Adressen.
+    pub chats: Vec<String>,
     pub note: String,
     pub keys: Vec<ContactKeyView>,
 }
@@ -825,6 +827,7 @@ fn contact_view(raw: &str) -> Option<ContactView> {
         org: c.org,
         emails: c.emails,
         phones: c.phones,
+        chats: c.chats,
         note: c.note,
         keys: c.keys.into_iter().map(key_view).collect(),
     })

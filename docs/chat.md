@@ -26,8 +26,16 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 - Als gelesen meldet sie einen Raum nur, wenn das Fenster vorn ist und das Ende des Verlaufs zu sehen ist.
 - Enter sendet, Umschalt + Enter beginnt eine neue Zeile. Angefangene Texte bleiben je Raum stehen, solange der Bereich Chat offen ist.
 - Ohne Verbindung wartet eine Nachricht und geht nach dem Verbinden hinaus. Scheitert sie endgültig, stehen Grund, „Erneut senden“ und „Verwerfen“ darunter.
+- **Markdown:** Überschriften, Listen, Tabellen, Zitate, Code und Hervorhebungen gehen formatiert hinaus. HTML in eigenen Nachrichten bleibt Text.
+- **Kopieren:** Eine Nachricht kommt als Markdown in die Zwischenablage, ein Codeblock unverändert. Kopiert wird, was zu sehen ist, nicht der mitgesendete Rohtext.
+- **Weiterleiten:** an andere Räume, Direktchats und Kontakte mit Matrix-Adresse. Weitergegeben wird der Text ohne Absender und Zitat. Gibt es mit einem Kontakt noch keinen Direktchat, legt die App einen verschlüsselten an und lädt die Person ein. Vor einem unverschlüsselten Ziel warnt sie. Einen unverschlüsselten Direktchat nimmt sie für einen Kontakt nie von selbst. Solange das Gerät nicht bestätigt ist, lehnt sie das Weiterleiten in verschlüsselte Räume ab und lädt niemanden ein.
+- **Kontakte:** Ein Klick auf Name oder Bild zeigt die Matrix-Adresse und speichert die Person im Adressbuch, neu oder bei einem vorhandenen Kontakt (vCard `IMPP:matrix:u/name:server`).
 - In verschlüsselten Räumen braucht das Senden ein bestätigtes Gerät. Das Bestätigen folgt mit Schritt 4; bis dahin nennt die App diesen Grund.
 - Bilder und Dateien erscheinen bisher nur mit ihrem Namen.
+
+![Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird](bilder/chat-markdown.png)
+
+![Dialog „Nachricht weiterleiten“ mit Chats, Kontakten und dem Hinweis auf ein nicht verschlüsseltes Ziel](bilder/chat-weiterleiten.png)
 
 ![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
 
@@ -68,13 +76,15 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen, direkt zum Homeserver und nicht über den Relay. Der Homeserver sieht die IP-Adresse des Geräts.
 - **Verschlüsselung:** `matrix-sdk-crypto`. Nur Geräte, die ihr Besitzer bestätigt hat, erhalten Nachrichtenschlüssel.
 
-- **Fremder Text:** erscheint nur als Text, nie als HTML, ohne Steuerzeichen und ohne Zeichen, die die Schreibrichtung umkehren. Links sind noch nicht anklickbar.
+- **Fremder Text:** Der Kern übersetzt formatierte Nachrichten in eine feste Auswahl von Elementen. Die Oberfläche erhält nie HTML, keine Bilder aus Nachrichten und keine Steuerzeichen oder Zeichen, die die Schreibrichtung umkehren. Zu tief oder zu umfangreich geschachtelte Nachrichten erscheinen als einfacher Text.
+- **Links:** nur `https` und `http` ohne Zugangsdaten, fremde Schriften im Servernamen als `xn--`. Die App zeigt die vollständige Adresse und öffnet sie erst nach Bestätigung im Browser.
+- **Absturzschutz:** Das Matrix-SDK liest HTML rekursiv; eine einzige Nachricht könnte die App mit üblichem Stapel beenden. Die App gibt ihren Hintergrund-Threads deshalb 32 MiB.
 - **Profilbilder:** Die App lädt sie nur vom eigenen Homeserver, höchstens 5 MB. Ein eigener Prozess ohne Schlüssel wandelt PNG, JPEG, GIF und WebP in 96 × 96 Bildpunkte um; die Oberfläche erhält nie die Datei. Bei Absturz, falscher Antwort oder nach fünf Sekunden stehen Initialen da. Der Prozess läuft mit den Rechten des Nutzers, nicht in einer Sandbox.
 - **Warnungen:** Unverschlüsselte Nachrichten in verschlüsselten Räumen und nicht prüfbare Absender sind gekennzeichnet.
 
 ## Aufbau
 
-- `crates/chatkern`: Anmeldung, Verbindung, Raumliste und Verlauf
+- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf und Formatierung (`format.rs`)
 - `crates/bild`: Bilder in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
 - `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche

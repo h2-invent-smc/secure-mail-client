@@ -193,6 +193,7 @@ fn kontakt(db: &VaultDb, book: &dstore::Collection, given: &str, family: &str, m
                 })
                 .collect(),
             phones: vec![],
+            chats: None,
             note: String::new(),
             keys: None,
         },

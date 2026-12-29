@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UserId};
 use matrix_sdk::{RoomDisplayName, RoomState};
 use matrix_sdk_ui::timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt};
 use serde::Serialize;
@@ -225,6 +225,48 @@ pub async fn decline(chat: &Chat, id: &str) -> Result<()> {
     let room = invitation(chat, id)?;
     room.leave().await.map_err(|_| Error::Decline)?;
     chat.check()
+}
+
+/// Raum, in den die Nutzerin oder der Nutzer schreiben kann.
+pub fn joined(chat: &Chat, id: &str) -> Result<matrix_sdk::Room> {
+    find(chat, id).and_then(|r| match r.state() {
+        RoomState::Joined => Ok(r),
+        _ => Err(Error::NoRoom),
+    })
+}
+
+/// Ein unbestätigtes Gerät kann in verschlüsselten Räumen nicht senden.
+pub(crate) async fn confirmed(client: &matrix_sdk::Client) -> Result<()> {
+    match client.encryption().get_own_device().await {
+        Ok(Some(d)) if d.is_cross_signed_by_owner() => Ok(()),
+        _ => Err(Error::Unconfirmed),
+    }
+}
+
+pub(crate) async fn encrypted(room: &matrix_sdk::Room) -> Result<bool> {
+    let state = room.latest_encryption_state().await;
+    state.map(|s| s.is_encrypted()).map_err(|_| Error::Send)
+}
+
+/// Verschlüsselter Direktchat mit einer Person. Gibt es keinen, legt die App
+/// ihn an und lädt sie ein, aber nur, wenn sie dort auch senden kann.
+pub async fn direct(chat: &Chat, person: &str) -> Result<matrix_sdk::Room> {
+    let client = chat.client()?;
+    let id = UserId::parse(person.trim()).map_err(|_| Error::BadAddress)?;
+    if client.user_id() == Some(&*id) {
+        return Err(Error::BadAddress);
+    }
+    let room = match client.get_dm_room(&id) {
+        Some(r) if encrypted(&r).await? => r,
+        Some(_) => return Err(Error::OpenDirect),
+        None => {
+            confirmed(client).await?;
+            let create: crate::Boxed<'_, _> = Box::pin(client.create_dm(&id));
+            create.await.map_err(|_| Error::Invite)?
+        }
+    };
+    chat.check()?;
+    Ok(room)
 }
 
 fn invitation(chat: &Chat, id: &str) -> Result<matrix_sdk::Room> {

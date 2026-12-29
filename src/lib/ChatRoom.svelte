@@ -4,9 +4,15 @@
   import { tick, untrack } from "svelte";
   import * as api from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
+  import ChatContent from "./ChatContent.svelte";
+  import ChatForward from "./ChatForward.svelte";
+  import { messageMarkdown } from "./chatMarkdown";
+  import ChatPerson from "./ChatPerson.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
+  import { copyText } from "./clipboard";
   import EmojiPicker from "./EmojiPicker.svelte";
   import Icon from "./Icon.svelte";
+  import LinkConfirm from "./LinkConfirm.svelte";
   import Loading from "./Loading.svelte";
 
   let { store, room }: { store: RoomStore; room: api.ChatRoom } = $props();
@@ -26,6 +32,10 @@
   let ended = $state(false);
   let below = $state(true);
   let sending = false;
+  /** Angeklickter Link, bis er bestätigt ist. */
+  let link = $state<{ key: string; n: number; href: string } | null>(null);
+  let forward = $state<api.ChatMessage | null>(null);
+  let person = $state<api.ChatPerson | null>(null);
 
   const items = $derived(store.items);
   const started = $derived(items.some((i) => i.kind === "start"));
@@ -132,6 +142,11 @@
     if (await store.act((r) => api.chatSend(r, t))) if (text === t) text = "";
     sending = false;
   }
+  async function openLink() {
+    const l = link;
+    link = null;
+    if (l) await store.act((r) => api.chatOpenLink(r, l.key, l.n));
+  }
   function outside(e: PointerEvent) {
     if (picker && !(e.target as Element).closest?.(".pop, [data-testid=emoji]")) picker = false;
   }
@@ -187,14 +202,24 @@
           {@const foot = !joined(i, items[n + 1])}
           <div class="msg" class:own={i.own} class:head data-key={i.key}>
             {#if !i.own}
-              <span class="who">{#if head}<ChatAvatar {store} id={i.sender.id} name={i.sender.name} uri={i.sender.avatar} size="s" />{/if}</span>
+              <span class="who">{#if head}<button type="button" class="face" tabindex="-1" aria-hidden="true" onclick={() => (person = i.sender)}><ChatAvatar {store} id={i.sender.id} name={i.sender.name} uri={i.sender.avatar} size="s" /></button>{/if}</span>
             {/if}
             <div class="body">
-              {#if head && !i.own}<span class="name" title={i.sender.id}>{i.sender.name}</span>{/if}
+              {#if head && !i.own}<button type="button" class="name" title={i.sender.id} onclick={() => (person = i.sender)} data-testid="chat-absender">{i.sender.name}</button>{/if}
               <div class="bubble {i.style}" class:big={i.big} class:failed={i.delivery === "failed"}>
                 {#if i.reply}<span class="reply"><b>{i.reply[0]}</b><span>{i.reply[1]}</span></span>{/if}
-                <span class="text">{#if i.style === "emote"}{i.own ? "Du" : i.sender.name}&nbsp;{/if}{i.text}</span>
+                {#if i.content && !i.big}
+                  {#if i.style === "emote"}<span class="text">{i.own ? "Du" : i.sender.name}</span>{/if}
+                  <ChatContent nodes={i.content} onlink={(e) => (link = { key: i.key, n: e.n ?? 0, href: e.href ?? "" })} oncopy={(c) => copyText(c, "Code")} />
+                {:else}
+                  <span class="text">{#if i.style === "emote"}{i.own ? "Du" : i.sender.name}&nbsp;{/if}{i.text}</span>
+                {/if}
               </div>
+              {#if link?.key === i.key}
+                <div class="open">
+                  <LinkConfirm href={link.href} pending onask={() => {}} onconfirm={openLink} oncancel={() => (link = null)} askTestid="chat-link-oeffnen" confirmTestid="chat-link-ja" />
+                </div>
+              {/if}
               {#if i.warning}<span class="meta warn"><Icon name="warning" size="s" /> {i.warning}</span>{/if}
               {#if i.delivery === "failed"}
                 <div class="meta bad" role="alert">
@@ -206,6 +231,12 @@
                 <span class="meta">{[time(i.time), i.edited ? "bearbeitet" : "", delivery(i)].filter(Boolean).join(" · ")}</span>
               {/if}
             </div>
+            {#if i.style !== "placeholder"}
+              <div class="acts">
+                <button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(i), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>
+                <button type="button" class="iconbtn" title="Weiterleiten" aria-label="Weiterleiten" onclick={() => (forward = i)} data-testid="nachricht-weiter"><Icon name="forward" size="s" /></button>
+              </div>
+            {/if}
           </div>
         {:else if i.kind === "day"}
           <div class="day" data-key={i.key}><span>{day(i.time)}</span></div>
@@ -247,10 +278,13 @@
         </button>
         <button type="button" class="send" title="Senden (Enter)" aria-label="Senden" disabled={!text.trim()} onclick={send}><Icon name="sent" /></button>
       </div>
-      <span class="hint">Enter sendet, Umschalt + Enter beginnt eine neue Zeile</span>
+      <span class="hint">Enter sendet, Umschalt + Enter beginnt eine neue Zeile, Markdown wird formatiert</span>
     </div>
   {/if}
 </section>
+
+{#if forward}<ChatForward {store} {room} message={forward} onclose={() => (forward = null)} />{/if}
+{#if person}<ChatPerson {store} {person} onclose={() => (person = null)} />{/if}
 
 <style>
   .room {
@@ -329,13 +363,48 @@
   .own .body {
     justify-items: end;
   }
+  .face {
+    display: block;
+    min-height: 0;
+    padding: 0;
+    border: none;
+    background: none;
+  }
+  .acts {
+    align-self: flex-start;
+    display: flex;
+    opacity: 0;
+  }
+  .own .acts {
+    order: -1;
+  }
+  .msg:hover .acts,
+  .acts:focus-within {
+    opacity: 1;
+  }
+  .open {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    max-width: 100%;
+  }
   .name {
+    min-height: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    text-align: left;
     font-size: var(--fs-s);
     font-weight: 600;
     overflow-wrap: anywhere;
   }
   .bubble {
     display: grid;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     gap: var(--sp-1);
     padding: 7px var(--sp-3);
     border-radius: var(--radius-l);
@@ -395,6 +464,7 @@
     color: var(--danger);
   }
   .link {
+    min-height: 0;
     padding: 0;
     border: none;
     background: none;

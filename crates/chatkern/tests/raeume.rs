@@ -76,6 +76,7 @@ struct User {
     vault: Arc<Vault>,
     chat: Arc<Chat>,
     id: String,
+    password: String,
     status: Arc<Mutex<Vec<Status>>>,
     rooms: Arc<Mutex<Vec<Room>>>,
     tasks: Vec<JoinHandle<()>>,
@@ -88,7 +89,8 @@ impl User {
         let client = chat.client().unwrap();
         let mut r = Register::new();
         r.username = Some(format!("{name}{}", &random()[..8]).to_lowercase());
-        r.password = Some(random());
+        let password = random();
+        r.password = Some(password.clone());
         r.auth = Some(AuthData::Dummy(Dummy::new()));
         let reg = client.matrix_auth().register(r).await;
         reg.unwrap();
@@ -102,6 +104,7 @@ impl User {
             vault,
             chat,
             id,
+            password,
             status: Arc::default(),
             rooms: Arc::default(),
             tasks: Vec::new(),
@@ -257,6 +260,64 @@ async fn zwei_nutzer_schreiben_sich() {
     b.t.send(&bernd.chat, "👍🏽").await.unwrap();
     assert!(a.message("Emoji", |m| m.text == "👍🏽").await.big);
 
+    // Markdown kommt formatiert an, der Link führt zur geprüften Adresse.
+    let md = "Ein **Test**: https://example.org/a\n\n```sh\nls\n```";
+    a.t.send(&anna.chat, md).await.unwrap();
+    let m = b.message("Markdown", |m| m.text == md).await;
+    let json = serde_json::to_string(&m.content).unwrap();
+    assert!(json.contains(r#"{"t":"strong","c":["Test"]}"#), "{json}");
+    assert!(json.contains(r#""code":"ls","lang":"sh""#), "{json}");
+    let href = b.t.link(&bernd.chat, &m.key, 1).await.unwrap();
+    assert_eq!(href, "https://example.org/a");
+    assert!(b.t.link(&bernd.chat, &m.key, 2).await.is_err());
+
+    // Weiterleiten: Ein Kontakt führt zum vorhandenen Direktchat. Ohne einen
+    // entsteht ein verschlüsselter, und die Nachricht geht dorthin.
+    let same = rooms::direct(&anna.chat, &bernd.id).await.unwrap();
+    assert_eq!(same.room_id(), room.room_id());
+    assert!(rooms::direct(&anna.chat, &anna.id).await.is_err());
+    assert!(rooms::direct(&anna.chat, "bernd").await.is_err());
+    let carla = User::new(&ca, &tls_front(&ca, _up.subscribe()).await, "Carla").await;
+    let new = rooms::direct(&bernd.chat, &carla.id).await.unwrap();
+    b.t.forward(&bernd.chat, &m.key, &new).await.unwrap();
+    let r = bernd
+        .room("neuer Direktchat", |r| {
+            r.id == new.room_id().as_str() && r.last.is_some()
+        })
+        .await;
+    assert!(r.encrypted && r.last.unwrap().own);
+    let c = bernd.open(new.room_id().as_str()).await;
+    let m = c.message("weitergeleitet", |m| m.text == md).await;
+    assert!(m.own && m.content.is_some());
+    let r = carla.room("Einladung", |r| r.invited).await;
+    assert_eq!(r.inviter.unwrap().id, bernd.id);
+    drop(c);
+
+    // Ein vorhandener Direktchat ohne Verschlüsselung wird nie still benutzt.
+    let mut open = CreateRoom::new();
+    open.is_direct = true;
+    open.invite = vec![carla.id.as_str().try_into().unwrap()];
+    let ac = anna.chat.client().unwrap();
+    ac.create_room(open).await.unwrap();
+    anna.room("offener Direktchat", |r| r.direct && !r.encrypted)
+        .await;
+    let e = rooms::direct(&anna.chat, &carla.id).await;
+    assert!(matches!(e, Err(Error::OpenDirect)), "{e:?}");
+
+    // Ein unbestätigtes Gerät legt keinen Chat an und lädt niemanden ein.
+    let (_dir, v) = vault();
+    let url = tls_front(&ca, _up.subscribe()).await;
+    let second = Chat::open(v, &url, tls(&ca)).await.unwrap();
+    let sc = second.client().unwrap();
+    let auth = sc.matrix_auth();
+    auth.login_username(&carla.id, &carla.password)
+        .send()
+        .await
+        .unwrap();
+    let e = rooms::direct(&second, &anna.id).await;
+    assert!(matches!(e, Err(Error::Unconfirmed)), "{e:?}");
+    assert!(sc.rooms().is_empty());
+
     // Klartext in einem verschlüsselten Raum fällt auf.
     let plain = SendMessage::new(
         room.room_id().to_owned(),
@@ -325,7 +386,8 @@ async fn zwei_nutzer_schreiben_sich() {
     let texts: Vec<String> = a.messages().into_iter().map(|m| m.text).collect();
     let lines: Vec<String> = (0..60).map(|n| format!("Zeile {n}")).collect();
     assert!(texts.ends_with(&lines), "{texts:?}");
-    assert!(matches!(a.items.lock().unwrap()[0], Item::Start { .. }));
+    let start = || matches!(a.items.lock().unwrap()[0], Item::Start { .. }).then_some(());
+    wait("Anfang des Raums", start, String::new).await;
 
     // Nach der Sperre ändert sich nichts mehr.
     anna.vault.lock();

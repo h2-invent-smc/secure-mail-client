@@ -396,6 +396,7 @@ fn kontakt(given: &str, email: &str) -> String {
                 value: email.into(),
             }],
             phones: vec![],
+            chats: None,
             note: String::new(),
             keys: None,
         },
