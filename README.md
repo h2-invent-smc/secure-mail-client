@@ -30,7 +30,7 @@ Standard ist reiner Text. Die HTML-Fassung wählst du je Nachricht. Der Kern ber
 
 - **Automatisch verschlüsseln**, wenn alle Empfänger (auch Bcc) einen gültigen Schlüssel haben. Der Status steht neben dem Betreff, die Schlüssel der Empfänger unter dem Text.
 - **Antworten auf verschlüsselte Nachrichten** gehen nur verschlüsselt hinaus.
-- **Empfänger als Chips**, per Ziehen oder Menü zwischen An, Cc und Bcc verschiebbar. Absender und Alias wählbar, HTML-Editor oder „Nur Text“, Anhänge per Systemdialog oder Ziehen.
+- **Empfänger als Chips**, per Ziehen oder Menü zwischen An, Cc und Bcc verschiebbar. Ein Klick ins Feld lässt vorhandene Adressen als Chips stehen, getippt wird immer dahinter. Absender und Alias wählbar, HTML-Editor oder „Nur Text“, Anhänge per Systemdialog oder Ziehen.
 - **Entwürfe** liegen im Tresor; Entwürfe aus dem Entwurfsordner des Servers lassen sich ebenfalls bearbeiten.
 
 ### Ordnen per Kontextmenü und Ziehen

@@ -85,6 +85,13 @@
     if (inputEl) inputEl.value = "";
   }
 
+  /** Beim Betreten bleiben vorbelegte Adressen (Antwort, Entwurf) Chips. Sonst
+   *  würde die letzte wieder zu Text, mit dem Cursor an beliebiger Stelle. */
+  function enter() {
+    if (!focused) commit();
+    focused = true;
+  }
+
   function removeChip(i: number) {
     const keep = shown.filter((_, j) => j !== i);
     value = focused ? compose(keep, parts.rest) : keep.length ? `${keep.join(", ")}, ` : "";
@@ -243,7 +250,7 @@
         aria-activedescendant={open && active >= 0 ? `${uid}-opt-${active}` : undefined}
         oninput={chipInput}
         onkeydown={chipKey}
-        onfocus={() => (focused = true)}
+        onfocus={enter}
         onblur={() =>
           setTimeout(() => {
             open = false;
