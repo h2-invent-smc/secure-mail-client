@@ -77,11 +77,19 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Verschlüsselt, wenn der Anbieter es kann:** Verbindung über TLS (Standard), wahlweise TCP oder UDP, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
 - **Direkt zum Anbieter**, nicht durch den Relay. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang samt Verschlüsselung vorgeben ([docs/telefon.md](docs/telefon.md)).
 
+### Chat (im Aufbau)
+
+![Einstellungen, Reiter Chat: Schalter „Chat anzeigen“, angemeldetes Matrix-Konto mit grünem Punkt „Chat verbunden“ und Schalter „Verbunden bleiben“ für den gesperrten Zustand](docs/bilder/chat-einstellungen.png)
+
+- **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter. Räume und Nachrichten folgen.
+- **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
+- **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, ruft dann aber keine Nachrichten ab ([docs/chat.md](docs/chat.md)).
+
 ### Tresor, Sperre und Schlüssel
 
 <table>
 <tr>
-<td width="50%"><img src="docs/bilder/entsperren.png" alt="Sperrbildschirm mit Master-Passwort, Hardware-Token und den grünen Punkten „SIP verbunden“ und „Relay verbunden“"></td>
+<td width="50%"><img src="docs/bilder/entsperren.png" alt="Sperrbildschirm mit Master-Passwort, Hardware-Token und den grünen Punkten „SIP verbunden“, „Relay verbunden“ und „Chat verbunden“"></td>
 <td width="50%"><img src="docs/bilder/schluessel.png" alt="Einstellungen, Reiter Schlüssel: eigene Schlüssel je Konto und Schlüssel von Kontakten"></td>
 </tr>
 <tr>
@@ -104,7 +112,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Mail-Anzeige** standardmäßig als reiner Text; HTML nur auf Wunsch, bereinigt und abgeschottet (siehe oben).
 - **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar, außer du schaltest ihre Durchsuchbarkeit bewusst ein. Die Suche auf dem Server nennt vorher das Zielkonto.
 - **Mitteilungen** bei neuen Mails (sofort per IMAP IDLE) und Terminerinnerungen; gesperrt nur mit Konto- bzw. Kalendername.
-- **Relay (optional):** Alle Verbindungen außer dem Telefon können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
+- **Relay (optional):** Alle Verbindungen außer Telefon und Chat können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
 - **Sicherung** in einer separat verschlüsselten Datei mit eigenem Wiederherstellungsgeheimnis.
 - **Oberfläche** nach den Vorgaben in `AGENTS.md` Abschnitt 12.
 
@@ -130,7 +138,7 @@ crates/mailkern/ Mail-, Kalender- und Kontaktkern: IMAP/SMTP, DAV, OpenPGP, Such
 crates/testserver/  Nachgestellte Mail- und DAV-Server für Tests (eigene Test-CA je Lauf)
 crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
 crates/telefon/  SIP-Telefon: Anmeldung, Anrufe, RTP, Ton
-crates/chatkern/ Matrix-Chat (im Aufbau, noch ohne Oberfläche): Verbindung und Sitzung, siehe docs/chat.md
+crates/chatkern/ Matrix-Chat (im Aufbau): Anmeldung, Verbindung und Sitzung, siehe docs/chat.md
 crates/chatspeicher/  Speicher des Matrix-SDK im Tresor
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)

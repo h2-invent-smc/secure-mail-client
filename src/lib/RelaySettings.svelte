@@ -277,7 +277,7 @@
             <li data-testid="relay-config-telefon">Telefon <b>{preview.phone ? "eingeschaltet" : "ausgeblendet"}</b>, danach nicht änderbar.</li>
           {/if}
           {#if preview.chat}
-            <li data-testid="relay-config-chat">Chat <b>{preview.chat.enabled ? "eingeschaltet" : "ausgeblendet"}</b>{#if preview.chat.homeserver}, Homeserver <b>{preview.chat.homeserver}</b>{/if}, danach nicht änderbar. Wirkt erst mit der Fassung, die den Chat enthält.</li>
+            <li data-testid="relay-config-chat">Chat <b>{preview.chat.enabled ? "eingeschaltet" : "ausgeblendet"}</b>{#if preview.chat.homeserver}, Homeserver <b>{preview.chat.homeserver}</b>{/if}, danach nicht änderbar.</li>
           {/if}
         </ul>
         {#if preview.released > 0}

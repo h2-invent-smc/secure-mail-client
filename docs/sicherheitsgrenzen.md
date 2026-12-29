@@ -16,8 +16,8 @@ schützt, was nicht und warum.
   Verbindungs-Mutex des Tresors (`Vault::while_session`). Eine Sperre kann nicht zwischen Prüfung
   und Anzeige fallen.
 - Der Zugangsdaten-Zwischenspeicher ist an Entsperr-Epochen gebunden. Gesperrt liest er nicht aus
-  dem Schlüsselbund. Ausnahmen sind die gesperrte Mail-Benachrichtigung (AGENTS.md §8) und das
-  Telefon (siehe unten).
+  dem Schlüsselbund. Ausnahmen sind die gesperrte Mail-Benachrichtigung (AGENTS.md §8), das
+  Telefon und der Chat (siehe unten).
 
 ## Datenschlüssel und Kopfdatei (#176)
 
@@ -121,6 +121,19 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Steuercodes (`*`, `#`), und die App zeigt immer die Nummer, die gewählt wird. Links aus anderen
   Programmen füllen nur das Wählfeld. Kostenpflichtige Nummern erkennt die App nicht.
 - Einzelheiten: [telefon.md](telefon.md).
+
+## Chat (#215)
+
+- Der Chat verbindet sich direkt mit dem Homeserver, auch bei eingeschaltetem Relay (Entscheidung des
+  Inhabers). Der Homeserver sieht die IP-Adresse des Geräts.
+- Gesperrt bleibt er verbunden (abschaltbar), prüft aber nur, ob die Sitzung noch gilt. Nachrichten
+  und Schlüssel ruft er nicht ab. Dafür liest der Kern gesperrt das Token aus dem Schlüsselbund;
+  Homeserver, Matrix-Adresse und Gerätekennung liegen außerhalb des Tresors in `chat.json`.
+- Das Token ist im Schlüsselbund an Homeserver, Nutzer und Gerät gebunden. Eine geänderte `chat.json`
+  schickt es an keinen anderen Server.
+- Remote-Wipe und Zurücksetzen löschen Token und Daten nur auf dem Gerät. Die Sitzung beim Homeserver
+  endet erst, wenn sie dort beendet wird.
+- Einzelheiten: [chat.md](chat.md).
 
 ## Relay (#184, Relay #28/#29)
 

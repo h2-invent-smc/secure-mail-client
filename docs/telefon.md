@@ -58,7 +58,7 @@ Schutz:
 
 - Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
 - Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. Den Kreispfeil „Erneut versuchen“ gibt es nur entsperrt.
-- Darunter steht der Zustand des Relays, wenn einer eingeschaltet ist: verbunden, wird verbunden oder getrennt, ohne Adresse und ohne Grund.
+- Darunter steht der Zustand des Relays, wenn einer eingeschaltet ist: verbunden, wird verbunden oder getrennt, ohne Adresse und ohne Grund. Ist ein Matrix-Konto angemeldet, folgt ebenso der Zustand des Chats.
 - Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
 - Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
 - Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab, und der Punkt ist gesperrt rot. Nach einem Neustart der App steht dort bis zum Entsperren nichts.
@@ -114,7 +114,7 @@ Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern 
   ```
 
   - Der Schalter ist dann fest. Fehlt das Feld beim nächsten Anwenden oder werden die bereitgestellten Konten gelöscht, bleibt er, wie er ist, und ist wieder frei.
-  - `chat` gilt für den kommenden Matrix-Chat. Diese Version prüft und speichert die Vorgabe nur. `homeserver` ist wahlfrei, nur `https://` und ohne Pfad.
+  - `chat` gilt für den Matrix-Chat, siehe [chat.md](chat.md).
 - Ältere Clients lehnen Version 6, 7 bzw. 8 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
 
 ## Grenzen

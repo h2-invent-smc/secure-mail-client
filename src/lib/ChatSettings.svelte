@@ -1,0 +1,249 @@
+<script lang="ts">
+  // Einstellungen → Chat: ein- und ausschalten, Matrix-Konto an- und abmelden,
+  // Verhalten im gesperrten Zustand. Vorgaben des Relays sind nicht änderbar.
+  import { onDestroy, onMount } from "svelte";
+  import * as api from "./api";
+  import { chat } from "./chat.svelte";
+  import ChatStatus from "./ChatStatus.svelte";
+
+  let settings = $state<api.ChatSettings | null>(null);
+  let input = $state("");
+  let server = $state<api.ChatServer | null>(null);
+  let user = $state("");
+  let password = $state("");
+  let busy = $state(false);
+  /** Eine Anmeldung läuft und lässt sich abbrechen. */
+  let signingIn = $state(false);
+  let searching = $state(false);
+  let askLogout = $state(false);
+  let error = $state("");
+  let info = $state("");
+
+  const account = $derived(settings?.account ?? null);
+  const expired = $derived(chat.view.connection.state === "failed" && chat.view.connection.reason === "signedOut");
+  const showLogin = $derived(!account || expired);
+
+  function apply(s: api.ChatSettings) {
+    settings = s;
+    if (s.account) input = s.account.homeserver;
+    else if (s.homeserver) input = s.homeserver;
+  }
+
+  async function run(f: () => Promise<void>) {
+    busy = true;
+    error = info = "";
+    try {
+      await f();
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  onMount(() => void run(async () => apply(await api.chatSettingsGet())));
+  onDestroy(() => {
+    if (signingIn) void api.chatLoginCancel();
+  });
+
+  const setEnabled = (on: boolean) => run(async () => apply(await api.chatEnabledSet(on)));
+  const setLocked = (on: boolean) => run(async () => apply(await api.chatLockedSet(on)));
+
+  async function login(s: api.ChatServer, pw: string | null) {
+    signingIn = true;
+    try {
+      apply(await api.chatLogin(s.homeserver, (s.browser ? s.user : user) || null, pw));
+      server = null;
+      user = "";
+      info = "Angemeldet.";
+    } finally {
+      signingIn = false;
+    }
+  }
+
+  // Schritt 1: Server finden. Bietet er die Anmeldung im Browser an, geht es
+  // dort gleich weiter.
+  const find = () =>
+    run(async () => {
+      searching = true;
+      const s = await api.chatFind(input).finally(() => (searching = false));
+      server = s;
+      user = s.user ?? account?.userId ?? "";
+      if (s.browser) await login(s, null);
+    });
+
+  const signIn = () =>
+    run(async () => {
+      const pw = password;
+      password = "";
+      if (server) await login(server, pw);
+    });
+
+  const back = () => {
+    server = null;
+    password = "";
+    error = "";
+  };
+
+  const logout = () =>
+    run(async () => {
+      askLogout = false;
+      const r = await api.chatLogout();
+      apply(r.settings);
+      input = r.settings.homeserver ?? "";
+      info = r.confirmed
+        ? "Abgemeldet. Die Chat-Daten auf diesem Gerät sind gelöscht."
+        : "Die Chat-Daten auf diesem Gerät sind gelöscht. Der Server hat die Abmeldung nicht bestätigt: Bitte entferne dieses Gerät dort in deinem Konto.";
+    });
+</script>
+
+<div class="cards">
+  {#if settings}
+    <section class="card" aria-labelledby="chat-an-titel">
+      <h2 id="chat-an-titel">Chat</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={settings.enabled}
+          disabled={(busy && !signingIn) || settings.enabledManaged}
+          onchange={(e) => setEnabled(e.currentTarget.checked)}
+          aria-describedby="chat-an-hinweis"
+          data-testid="chat-an"
+        />
+        Chat anzeigen
+      </label>
+      {#if settings.enabledManaged}<p class="managed" data-testid="chat-an-verwaltet">Vom Relay vorgegeben und hier nicht änderbar.</p>{/if}
+      <p class="hint" id="chat-an-hinweis">Chat über Matrix. Ausgeschaltet fehlt der Bereich Chat, und die App verbindet sich nicht mit dem Server. Konto und Nachrichten bleiben gespeichert.</p>
+    </section>
+  {/if}
+
+  {#if settings?.enabled}
+    <section class="card" aria-labelledby="chat-konto-titel">
+      <h2 id="chat-konto-titel">Matrix-Konto</h2>
+      {#if account}
+        <ChatStatus />
+        <dl>
+          <dt>Konto</dt><dd data-testid="chat-konto">{account.userId}</dd>
+          <dt>Server</dt><dd>{account.homeserver}</dd>
+          <dt>Gerät</dt><dd>{account.deviceId}</dd>
+        </dl>
+      {/if}
+      {#if showLogin}
+        {#if signingIn && server?.browser}
+          <p class="hint" role="status" data-testid="chat-im-browser">Bitte melde dich im Browser an. Danach geht es hier weiter.</p>
+          <div class="actions"><button type="button" class="secondary" onclick={() => api.chatLoginCancel()} data-testid="chat-abbrechen">Abbrechen</button></div>
+        {:else if server && !server.browser}
+          <form onsubmit={(e) => { e.preventDefault(); void signIn(); }}>
+            <p class="hint">Anmeldung bei <b>{server.homeserver}</b></p>
+            <label>Benutzername oder Matrix-Adresse
+              <input type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="255" bind:value={user} required data-testid="chat-benutzer" />
+            </label>
+            <label>Passwort
+              <input type="password" autocomplete="off" maxlength="1024" bind:value={password} required data-testid="chat-passwort" />
+            </label>
+            <div class="actions">
+              <button type="submit" disabled={busy} data-testid="chat-anmelden">{signingIn ? "Wird angemeldet …" : "Anmelden"}</button>
+              <button type="button" class="secondary" disabled={busy} onclick={back}>Zurück</button>
+            </div>
+          </form>
+        {:else}
+          <form onsubmit={(e) => { e.preventDefault(); void find(); }}>
+            {#if settings.homeserver}
+              <p class="managed" data-testid="chat-server-fest">Server vom Relay vorgegeben: {settings.homeserver}</p>
+            {:else if !account}
+              <label>Matrix-Adresse oder Server
+                <input type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="500" placeholder="@name:example.org" bind:value={input} required data-testid="chat-adresse" />
+              </label>
+            {/if}
+            <div class="actions">
+              <button type="submit" disabled={busy} data-testid="chat-weiter">{searching ? "Server wird gesucht …" : account ? "Neu anmelden" : "Weiter"}</button>
+            </div>
+          </form>
+        {/if}
+      {/if}
+      {#if account}
+        <div class="actions">
+          {#if askLogout}
+            <button type="button" class="danger" disabled={busy} onclick={logout} data-testid="chat-abmelden-ja">Abmelden und Chat-Daten löschen</button>
+            <button type="button" class="secondary" onclick={() => (askLogout = false)}>Abbrechen</button>
+          {:else}
+            <button type="button" class="secondary" disabled={busy} onclick={() => (askLogout = true)} data-testid="chat-abmelden">Abmelden …</button>
+          {/if}
+        </div>
+      {/if}
+      <p class="hint">Der Chat verbindet sich direkt mit dem Matrix-Server, nie durch den Relay. Je nach Server geschieht die Anmeldung im Browser oder mit Passwort; das Passwort wird nicht gespeichert.</p>
+    </section>
+
+    <section class="card" aria-labelledby="chat-sperre-titel">
+      <h2 id="chat-sperre-titel">Im gesperrten Zustand</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={settings.locked && settings.lockedAvailable}
+          disabled={busy || !settings.lockedAvailable}
+          onchange={(e) => setLocked(e.currentTarget.checked)}
+          data-testid="chat-gesperrt"
+        />
+        Verbunden bleiben
+      </label>
+      <p class="hint">
+        {settings.lockedAvailable
+          ? "Gesperrt ruft die App keine Nachrichten ab und zeigt nur, ob sie verbunden ist. Dafür liegen Server und Matrix-Adresse außerhalb des Tresors, der Zugang bleibt im Schlüsselbund."
+          : "Dafür fehlt der Schlüsselbund des Systems. Nach jedem Sperren ist eine neue Anmeldung nötig."}
+      </p>
+    </section>
+  {/if}
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if info}<p class="hint" role="status">{info}</p>{/if}
+</div>
+
+<style>
+  .cards {
+    display: grid;
+    gap: var(--sp-4);
+    padding: var(--sp-5) var(--sp-6) var(--sp-6);
+  }
+  .card {
+    display: grid;
+    gap: var(--sp-2);
+    justify-items: start;
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-l);
+  }
+  h2,
+  p,
+  dl {
+    margin: 0;
+  }
+  form {
+    display: grid;
+    gap: var(--sp-3);
+    width: min(100%, 520px);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-base);
+    color: var(--text);
+  }
+  .managed {
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-m);
+    background: var(--bg-subtle);
+    font-size: var(--fs-s);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--sp-1) var(--sp-4);
+  }
+  dt {
+    color: var(--text-2);
+  }
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+</style>

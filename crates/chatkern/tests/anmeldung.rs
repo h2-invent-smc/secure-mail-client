@@ -513,3 +513,114 @@ async fn browser_anmelden_und_token_erneuern() {
     assert!(matches!(end, End::SignedOut { .. }));
     t.until(Status::Failed(Reason::SignedOut)).await;
 }
+
+/// Anmelden, verbinden, sperren, gesperrt prüfen, weiterlesen, abmelden an
+/// einem echten Homeserver mit offener Registrierung. Aufruf:
+/// `SMC_MATRIX_TEST=127.0.0.1:8008 cargo test -p chatkern -- --ignored`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn anmeldung_an_einem_homeserver() {
+    use matrix_sdk::ruma::api::client::account::register::v3::Request as Register;
+    use matrix_sdk::ruma::api::client::uiaa::{AuthData, Dummy};
+
+    let ca = TestCa::new("Test-CA");
+    let upstream = std::env::var("SMC_MATRIX_TEST").unwrap();
+    let acceptor = TlsAcceptor::from(ca.server_config(&["localhost"]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&paths);
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (acceptor, upstream) = (acceptor.clone(), upstream.clone());
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let Ok(a) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let b = TcpStream::connect(upstream).await.unwrap();
+                let (mut ar, mut aw) = tokio::io::split(a);
+                let (mut br, mut bw) = b.into_split();
+                let up = async {
+                    let mut buf = [0u8; 16 * 1024];
+                    while let Ok(n @ 1..) = ar.read(&mut buf).await {
+                        let text = String::from_utf8_lossy(&buf[..n]);
+                        if let Some(l) = text.lines().next().filter(|l| l.contains(" HTTP/1.1")) {
+                            seen.lock().unwrap().push(l.to_owned());
+                        }
+                        if bw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                let down = tokio::io::copy(&mut br, &mut aw);
+                tokio::select! { _ = up => {}, _ = down => {} }
+            });
+        }
+    });
+    let input = format!("https://localhost:{port}");
+    let found = login::discover(&input, tls(&ca)).await.unwrap();
+    assert_eq!(found.method, Method::Password);
+
+    let (_h, hv, _) = vault();
+    let helper = Chat::open(hv, &found.homeserver, tls(&ca)).await.unwrap();
+    let (name, password) = (format!("erika{}", &random()[..8]).to_lowercase(), random());
+    let mut r = Register::new();
+    r.username = Some(name.clone());
+    r.password = Some(password.clone());
+    r.auth = Some(AuthData::Dummy(Dummy::new()));
+    let reg = helper.client().unwrap().matrix_auth().register(r).await;
+    reg.unwrap();
+
+    let (_d, v, pw) = vault();
+    let open = || Chat::open(v.clone(), &found.homeserver, tls(&ca));
+    let chat = open().await.unwrap();
+    let r = login::with_password(&chat, &name, &random(), None).await;
+    assert!(matches!(r, Err(Error::BadLogin)), "{r:?}");
+    let s = login::with_password(&chat, &name, &password, None)
+        .await
+        .unwrap();
+    let connected = |chat: Chat| {
+        let t = Trace::default();
+        let t2 = t.clone();
+        let task =
+            tokio::spawn(
+                async move { connection::run(&chat, &Notify::new(), |s| t2.push(s)).await },
+            );
+        (t, task)
+    };
+    let (t, task) = connected(chat);
+    t.until(Status::Online).await;
+    v.lock();
+    task.abort();
+    let _ = task.await;
+
+    paths.lock().unwrap().clear();
+    let locked = Trace::default();
+    let (stop, rx) = watch::channel(false);
+    let (l, s2, c) = (locked.clone(), s.clone(), tls(&ca));
+    let task = tokio::spawn(async move {
+        connection::run_locked(&s2, c, &Ring::default(), rx, |s| l.push(s)).await
+    });
+    locked.until(Status::Online).await;
+    stop.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    let asked = paths.lock().unwrap().clone();
+    let only_whoami = asked.iter().all(|l| l.contains("/account/whoami"));
+    assert!(only_whoami && !asked.is_empty(), "{asked:?}");
+
+    v.unlock(&pw).unwrap();
+    let chat = open().await.unwrap();
+    chat.restore(&s).await.unwrap();
+    let (t, task) = connected(chat);
+    t.until(Status::Online).await;
+    task.abort();
+    let _ = task.await;
+    let chat = open().await.unwrap();
+    chat.restore(&s).await.unwrap();
+    chat.logout().await.unwrap();
+    let (t, task) = connected(chat);
+    assert_eq!(task.await.unwrap(), End::SignedOut { keep: false });
+    t.until(Status::Failed(Reason::SignedOut)).await;
+    chatkern::clear(&v).unwrap();
+}
