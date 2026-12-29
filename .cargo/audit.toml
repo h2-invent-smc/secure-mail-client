@@ -8,4 +8,11 @@ ignore = [
     # Lockfile (über secret-service) und wird nicht gebaut.
     # Entfernen, sobald `cargo audit` ohne diese Zeile durchläuft.
     "RUSTSEC-2026-0724",
+    # zbus 4.4 und zvariant 4.2: Eine D-Bus-Nachricht kann die App vom D-Bus
+    # trennen, viel Speicher belegen oder einen Absturz auslösen (nur lokal, nur
+    # Verfügbarkeit). Beide stehen nur im Lockfile (über secret-service) und
+    # werden nicht gebaut; die gebauten Fassungen sind behoben. Entscheidung
+    # Andreas 2026-12-30. Entfernen, sobald beide aus dem Lockfile verschwinden.
+    "RUSTSEC-2026-0740",
+    "RUSTSEC-2026-0741",
 ]

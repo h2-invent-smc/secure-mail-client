@@ -28,6 +28,10 @@ pub(crate) struct RoomState {
 struct Inner {
     list: Vec<Room>,
     open: Option<Open>,
+    /// Zählt das Öffnen: Bei schnellem Wechsel gilt nur der letzte Raum.
+    opening: u64,
+    /// Der zuletzt gewünschte Raum, auch wenn er sich noch öffnet.
+    wanted: Option<String>,
     /// Eigener Prozess für fremde Bilder.
     images: Option<Arc<bild::Converter>>,
 }
@@ -61,7 +65,11 @@ impl RoomState {
 
     /// Verwirft Liste, Raum und Bildprozess.
     pub(crate) fn clear(&self) {
-        *self.lock() = Inner::default();
+        let mut i = self.lock();
+        *i = Inner {
+            opening: i.opening + 1,
+            ..Inner::default()
+        };
     }
 
     fn images(&self) -> Option<Arc<bild::Converter>> {
@@ -119,6 +127,13 @@ pub async fn chat_room_open(
     changes: Channel<Vec<Change>>,
 ) -> CmdResult<()> {
     let c = chat(&state)?;
+    let opening = {
+        let mut i = state.chat.rooms.lock();
+        i.open = None;
+        i.wanted = Some(room.clone());
+        i.opening += 1;
+        i.opening
+    };
     let timeline = Arc::new(Timeline::open(&c, &room).await.map_err(msg)?);
     let (t, c2) = (Arc::clone(&timeline), Arc::clone(&c));
     let task = tauri::async_runtime::spawn(async move {
@@ -133,6 +148,9 @@ pub async fn chat_room_open(
         task,
     };
     let mut i = state.chat.rooms.lock();
+    if i.opening != opening {
+        return Err("Inzwischen ist ein anderer Raum geöffnet.".into());
+    }
     // Inzwischen gesperrt oder neu verbunden: `open` endet hier.
     if state.chat.open().is_some_and(|now| Arc::ptr_eq(&now, &c)) {
         i.open = Some(open);
@@ -145,8 +163,10 @@ pub async fn chat_room_open(
 #[tauri::command]
 pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
     let mut i = state.chat.rooms.lock();
-    if i.open.as_ref().is_some_and(|o| o.room == room) {
+    if i.wanted.as_ref() == Some(&room) {
         i.open = None;
+        i.wanted = None;
+        i.opening += 1;
     }
 }
 
