@@ -293,6 +293,13 @@ describe("Formatierte Nachrichten", () => {
     expect(
       md([{ t: "table", c: [{ t: "thead", c: [{ t: "tr", c: [cell("th", "A"), cell("th", "B")] }] }, { t: "tbody", c: [{ t: "tr", c: [cell("td", "1|2"), { t: "td" }] }] }] }]),
     ).toBe("| A | B |\n| --- | --- |\n| 1\\|2 |  |");
+    // Ein Schrägstrich vor | darf die Maskierung nicht aufheben; andere bleiben.
+    expect(md([{ t: "table", c: [{ t: "tr", c: [cell("td", "C:\\x\\|y")] }] }])).toBe("| C:\\x\\\\\\|y |\n| --- |");
+    // Lange Folgen kosten nur lineare Zeit.
+    const long = "\\".repeat(60_000);
+    const start = performance.now();
+    expect(md([{ t: "table", c: [{ t: "tr", c: [cell("td", long)] }] }])).toBe(`| ${long} |\n| --- |`);
+    expect(performance.now() - start).toBeLessThan(500);
     expect(md([{ t: "code", c: ["a`b"] }, " ", { t: "a", href: "https://example.org/", n: 1, c: ["https://example.org"] }])).toBe("``a`b`` https://example.org");
     expect(md([{ t: "pre", code: "```" }])).toBe("````\n```\n````");
     expect(messageMarkdown({ text: "a  b\n", content: null })).toBe("a  b\n");

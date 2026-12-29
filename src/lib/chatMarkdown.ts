@@ -50,7 +50,10 @@ function inline(nodes: ChatNode[]): string {
 const indent = (text: string, first: string, rest: string) => text.split("\n").map((l, i) => (i ? (l ? rest : "") : first) + l).join("\n");
 
 function row(cells: ChatNode[]): string {
-  const text = (n: ChatNode) => (typeof n === "string" ? n : inline(n.c ?? [])).replace(/\n/g, " ").replace(/\|/g, "\\|");
+  // `|` maskieren. Schrägstriche direkt davor verdoppeln, sonst höben sie die
+  // Maskierung auf und die Zelle zerfiele in zwei.
+  const pipe = (m: string) => (m.endsWith("|") ? "\\".repeat(2 * m.length - 1) + "|" : m);
+  const text = (n: ChatNode) => (typeof n === "string" ? n : inline(n.c ?? [])).replace(/\n/g, " ").replace(/\\+\|?|\|/g, pipe);
   return `| ${cells.filter((c) => typeof c !== "string").map(text).join(" | ")} |`;
 }
 
