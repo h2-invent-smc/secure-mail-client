@@ -133,6 +133,10 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   schickt es an keinen anderen Server.
 - Remote-Wipe und Zurücksetzen löschen Token und Daten nur auf dem Gerät. Die Sitzung beim Homeserver
   endet erst, wenn sie dort beendet wird.
+- Profilbilder sind fremde Dateien. Ein eigener Prozess ohne Schlüssel wandelt sie um und gibt nur
+  Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bilddecoder bliebe aus dem
+  Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems fehlt.
+- Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.
 - Einzelheiten: [chat.md](chat.md).
 
 ## Relay (#184, Relay #28/#29)

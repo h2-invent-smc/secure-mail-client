@@ -1,8 +1,8 @@
 //! Matrix-Chat des Secure Mailclient (#215).
 //!
 //! Verbindung zum Homeserver und Speicher im Tresor, gebunden an eine
-//! Entsperr-Sitzung ([`Chat`]), Anmeldung ([`login`]) und dauerhafte
-//! Verbindung ([`connection`]). Räume und Nachrichten folgen.
+//! Entsperr-Sitzung ([`Chat`]), Anmeldung ([`login`]), dauerhafte Verbindung
+//! ([`connection`]), Raumliste ([`rooms`]) und Verlauf ([`timeline`]).
 //!
 //! Schutzgrenzen:
 //! - Nachrichten, Chat-Schlüssel, Zustand und Medien liegen nur im Tresor.
@@ -15,9 +15,13 @@
 // Tief geschachtelte Futures des SDK.
 #![recursion_limit = "256"]
 
+pub mod avatar;
 pub mod connection;
 mod http;
 pub mod login;
+pub mod rooms;
+mod text;
+pub mod timeline;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,10 +30,11 @@ use matrix_sdk::Client;
 use matrix_sdk::config::{RequestConfig, StoreConfig};
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::encryption::EncryptionSettings;
-use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
+use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId};
 use matrix_sdk::{AuthSession, SessionMeta, SessionTokens};
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tresor::Vault;
 use url::Url;
 use zeroize::Zeroizing;
@@ -74,6 +79,20 @@ pub enum Error {
     BrowserTimeout,
     #[error("Das war ein anderes Matrix-Konto. Bitte zuerst das bisherige Konto abmelden.")]
     OtherAccount,
+    #[error("Diesen Raum gibt es nicht mehr.")]
+    NoRoom,
+    #[error("Die Einladung lässt sich gerade nicht annehmen.")]
+    Join,
+    #[error("Die Einladung lässt sich gerade nicht ablehnen.")]
+    Decline,
+    #[error("Ältere Nachrichten lassen sich gerade nicht laden.")]
+    Older,
+    #[error("Die Nachricht ist zu lang.")]
+    TooLong,
+    #[error("Die Nachricht lässt sich nicht senden.")]
+    Send,
+    #[error("Das Bild lässt sich nicht laden.")]
+    Picture,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -158,6 +177,8 @@ pub struct Chat {
     vault: Arc<Vault>,
     session: u64,
     homeserver: Url,
+    /// Geöffneter Raum: Der Abgleich holt ihn vollständig.
+    focus: watch::Sender<Option<OwnedRoomId>>,
 }
 
 impl Chat {
@@ -213,6 +234,7 @@ impl Chat {
             vault,
             session,
             homeserver: homeserver.clone(),
+            focus: watch::Sender::new(None),
         };
         chat.check()?;
         Ok(chat)

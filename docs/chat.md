@@ -1,6 +1,8 @@
 # Matrix-Chat
 
-Stand: Anmeldung und Verbindung (Schritt 2 von #215). Räume und Nachrichten folgen.
+Stand: Räume und Nachrichten (Schritt 3 von #215, erster Teil). Mitteilungen, Suche, Dateien und die Bestätigung von Geräten folgen.
+
+![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
 
 ![Einstellungen, Reiter Chat: Schalter „Chat anzeigen“, angemeldetes Matrix-Konto mit grünem Punkt „Chat verbunden“ und Schalter „Verbunden bleiben“ für den gesperrten Zustand](bilder/chat-einstellungen.png)
 
@@ -11,6 +13,25 @@ Stand: Anmeldung und Verbindung (Schritt 2 von #215). Räume und Nachrichten fol
 3. Bietet der Server OAuth 2.0 an, öffnet sich der Browser; sonst fragt die App Benutzername und Passwort ab. Server, die nur das ältere SSO anbieten, gehen nicht.
 
 Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Chat-Daten auf dem Gerät. Ausschalten trennt nur die Verbindung. Ist die Sitzung abgelaufen, meldet man sich mit demselben Konto neu an und behält die Daten; hat der Server das Gerät gelöscht, beginnt der Chat neu.
+
+## Räume
+
+- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen und Name.
+- Kann der Server Sliding Sync, kommen die neuesten Räume zuerst, sonst gleicht die App klassisch ab.
+- Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen.
+
+## Nachrichten
+
+- Beim Öffnen lädt die App das Ende des Verlaufs, weiter oben jeweils 40 ältere Nachrichten.
+- Als gelesen meldet sie einen Raum nur, wenn das Fenster vorn ist und das Ende des Verlaufs zu sehen ist.
+- Enter sendet, Umschalt + Enter beginnt eine neue Zeile. Angefangene Texte bleiben je Raum stehen, solange der Bereich Chat offen ist.
+- Ohne Verbindung wartet eine Nachricht und geht nach dem Verbinden hinaus. Scheitert sie endgültig, stehen Grund, „Erneut senden“ und „Verwerfen“ darunter.
+- In verschlüsselten Räumen braucht das Senden ein bestätigtes Gerät. Das Bestätigen folgt mit Schritt 4; bis dahin nennt die App diesen Grund.
+- Bilder und Dateien erscheinen bisher nur mit ihrem Namen.
+
+![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
+
+Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
 
 ## Status
 
@@ -47,10 +68,16 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen, direkt zum Homeserver und nicht über den Relay. Der Homeserver sieht die IP-Adresse des Geräts.
 - **Verschlüsselung:** `matrix-sdk-crypto`. Nur Geräte, die ihr Besitzer bestätigt hat, erhalten Nachrichtenschlüssel.
 
+- **Fremder Text:** erscheint nur als Text, nie als HTML, ohne Steuerzeichen und ohne Zeichen, die die Schreibrichtung umkehren. Links sind noch nicht anklickbar.
+- **Profilbilder:** Die App lädt sie nur vom eigenen Homeserver, höchstens 5 MB. Ein eigener Prozess ohne Schlüssel wandelt PNG, JPEG, GIF und WebP in 96 × 96 Bildpunkte um; die Oberfläche erhält nie die Datei. Bei Absturz, falscher Antwort oder nach fünf Sekunden stehen Initialen da. Der Prozess läuft mit den Rechten des Nutzers, nicht in einer Sandbox.
+- **Warnungen:** Unverschlüsselte Nachrichten in verschlüsselten Räumen und nicht prüfbare Absender sind gekennzeichnet.
+
 ## Aufbau
 
-- `crates/chatkern`: Anmeldung, Verbindung und Sitzung
+- `crates/chatkern`: Anmeldung, Verbindung, Raumliste und Verlauf
+- `crates/bild`: Bilder in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
+- `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche
 - `crates/chatspeicher`: Speicher des SDK im Tresor; Herkunft und Pflege in `UPSTREAM.md`
 
 ## Test mit Homeserver

@@ -8,6 +8,7 @@ mod attachments;
 mod autoconfig;
 mod backup;
 mod chat;
+mod chat_rooms;
 mod crypto;
 mod dav;
 mod drafts;
@@ -17,6 +18,7 @@ mod invite;
 mod keys;
 /// Linux-Umgebung für WebKitGTK (#161); öffentlich für `main`.
 pub mod linux_env;
+pub use bild::{ARG as IMAGE_ARG, worker as image_worker};
 mod mail;
 mod mailto;
 mod meetling;
@@ -790,6 +792,17 @@ pub fn run() {
             chat::chat_login,
             chat::chat_login_cancel,
             chat::chat_logout,
+            chat_rooms::chat_rooms,
+            chat_rooms::chat_room_open,
+            chat_rooms::chat_room_close,
+            chat_rooms::chat_room_older,
+            chat_rooms::chat_room_read,
+            chat_rooms::chat_send,
+            chat_rooms::chat_send_retry,
+            chat_rooms::chat_send_discard,
+            chat_rooms::chat_invite_accept,
+            chat_rooms::chat_invite_decline,
+            chat_rooms::chat_avatar,
             ui::flag_color_get,
             ui::flag_color_set,
             ui::work_hours_get,

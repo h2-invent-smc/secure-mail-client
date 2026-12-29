@@ -1,0 +1,239 @@
+//! Räume, Verlauf und Profilbilder für die Oberfläche (#215). Alles gilt nur,
+//! solange der Tresor offen und der Chat verbunden ist; eine Sperre verwirft
+//! den Stand.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use chatkern::rooms::{self, Room};
+use chatkern::timeline::{Change, Timeline};
+use chatkern::{Chat, avatar};
+use tauri::ipc::{Channel, Response};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Semaphore;
+
+use crate::chat::msg;
+use crate::{AppState, CmdResult};
+
+/// Neue Raumliste (`Vec<Room>`).
+const EVENT_ROOMS: &str = "chat-rooms";
+/// So viele Profilbilder lädt die App gleichzeitig.
+const LOADS: usize = 4;
+
+pub(crate) struct RoomState {
+    inner: Mutex<Inner>,
+    loads: Semaphore,
+}
+
+#[derive(Default)]
+struct Inner {
+    list: Vec<Room>,
+    open: Option<Open>,
+    /// Zählt das Öffnen: Bei schnellem Wechsel gilt nur der letzte Raum.
+    opening: u64,
+    /// Der zuletzt gewünschte Raum, auch wenn er sich noch öffnet.
+    wanted: Option<String>,
+    /// Eigener Prozess für fremde Bilder.
+    images: Option<Arc<bild::Converter>>,
+}
+
+/// Der geöffnete Raum.
+struct Open {
+    room: String,
+    timeline: Arc<Timeline>,
+    task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Default for RoomState {
+    fn default() -> Self {
+        RoomState {
+            inner: Mutex::default(),
+            loads: Semaphore::new(LOADS),
+        }
+    }
+}
+
+impl RoomState {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Verwirft Liste, Raum und Bildprozess.
+    pub(crate) fn clear(&self) {
+        let mut i = self.lock();
+        *i = Inner {
+            opening: i.opening + 1,
+            ..Inner::default()
+        };
+    }
+
+    fn images(&self) -> Option<Arc<bild::Converter>> {
+        let mut i = self.lock();
+        if i.images.is_none() {
+            let exe = std::env::current_exe().ok()?;
+            i.images = Some(Arc::new(bild::Converter::new(exe)));
+        }
+        i.images.clone()
+    }
+}
+
+/// Hält die Raumliste aktuell, bis der Tresor sperrt.
+pub(crate) async fn watch(app: &AppHandle, chat: &Chat) {
+    rooms::watch(chat, |list| {
+        let state = app.state::<Arc<AppState>>();
+        state.chat.rooms.lock().list = list.to_vec();
+        let _ = app.emit(EVENT_ROOMS, list);
+    })
+    .await;
+}
+
+fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
+    state
+        .chat
+        .open()
+        .ok_or_else(|| "Der Chat ist nicht verbunden.".to_owned())
+}
+
+/// Verbindung und Verlauf, wenn `room` noch geöffnet ist.
+fn opened(state: &AppState, room: &str) -> CmdResult<(Arc<Chat>, Arc<Timeline>)> {
+    let c = chat(state)?;
+    let i = state.chat.rooms.lock();
+    match &i.open {
+        Some(o) if o.room == room => Ok((c, Arc::clone(&o.timeline))),
+        _ => Err("Der Raum ist nicht mehr geöffnet.".into()),
+    }
+}
+
+/// Leer, solange nichts verbunden oder der Tresor gesperrt ist.
+#[tauri::command]
+pub fn chat_rooms(state: State<'_, Arc<AppState>>) -> Vec<Room> {
+    match state.chat.open() {
+        Some(c) if c.client().is_ok() => state.chat.rooms.lock().list.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Öffnet einen Raum statt des bisherigen. `changes` erhält erst den ganzen
+/// Verlauf, dann jede Änderung.
+#[tauri::command]
+pub async fn chat_room_open(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    changes: Channel<Vec<Change>>,
+) -> CmdResult<()> {
+    let c = chat(&state)?;
+    let opening = {
+        let mut i = state.chat.rooms.lock();
+        i.open = None;
+        i.wanted = Some(room.clone());
+        i.opening += 1;
+        i.opening
+    };
+    let timeline = Arc::new(Timeline::open(&c, &room).await.map_err(msg)?);
+    let (t, c2) = (Arc::clone(&timeline), Arc::clone(&c));
+    let task = tauri::async_runtime::spawn(async move {
+        let send = |l: Vec<Change>| {
+            let _ = changes.send(l);
+        };
+        tokio::join!(t.follow(&c2, send), t.members());
+    });
+    let open = Open {
+        room,
+        timeline,
+        task,
+    };
+    let mut i = state.chat.rooms.lock();
+    if i.opening != opening {
+        return Err("Inzwischen ist ein anderer Raum geöffnet.".into());
+    }
+    // Inzwischen gesperrt oder neu verbunden: `open` endet hier.
+    if state.chat.open().is_some_and(|now| Arc::ptr_eq(&now, &c)) {
+        i.open = Some(open);
+        Ok(())
+    } else {
+        Err("Der Chat ist nicht mehr verbunden.".into())
+    }
+}
+
+#[tauri::command]
+pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
+    let mut i = state.chat.rooms.lock();
+    if i.wanted.as_ref() == Some(&room) {
+        i.open = None;
+        i.wanted = None;
+        i.opening += 1;
+    }
+}
+
+/// Lädt ältere Nachrichten. `true`: Es gibt keine älteren.
+#[tauri::command]
+pub async fn chat_room_older(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<bool> {
+    let (c, t) = opened(&state, &room)?;
+    t.older(&c).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_room_read(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.read(&c).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_send(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    text: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.send(&c, &text).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_send_retry(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.retry(&c, &key).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_send_discard(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.discard(&c, &key).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_invite_accept(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<()> {
+    let c = chat(&state)?;
+    rooms::join(&c, &room).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_invite_decline(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<()> {
+    let c = chat(&state)?;
+    rooms::decline(&c, &room).await.map_err(msg)
+}
+
+/// Profilbild als Bildpunkte (RGBA, [`bild::SIDE`] im Quadrat).
+#[tauri::command]
+pub async fn chat_avatar(state: State<'_, Arc<AppState>>, uri: String) -> CmdResult<Response> {
+    let none = || msg(chatkern::Error::Picture);
+    let c = chat(&state)?;
+    let _one = state.chat.rooms.loads.acquire().await.map_err(|_| none())?;
+    let file = avatar::load(&c, &uri).await.map_err(msg)?;
+    let images = state.chat.rooms.images().ok_or_else(none)?;
+    let px = images.convert(&file).await.ok_or_else(none)?;
+    c.client().map_err(msg)?;
+    Ok(Response::new(px))
+}

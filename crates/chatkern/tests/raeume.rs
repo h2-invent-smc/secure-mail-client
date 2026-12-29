@@ -1,0 +1,339 @@
+//! Räume und Nachrichten: zwei Nutzer an einem echten Homeserver. Aufruf:
+//! `SMC_MATRIX_TEST=127.0.0.1:8008 cargo test -p chatkern -- --ignored`
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chatkern::connection::{self, Status};
+use chatkern::rooms::{self, Room};
+use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
+use chatkern::{Chat, Error};
+use matrix_sdk::ruma::api::client::account::register::v3::Request as Register;
+use matrix_sdk::ruma::api::client::message::send_message_event::v3::Request as SendMessage;
+use matrix_sdk::ruma::api::client::room::create_room::v3::Request as CreateRoom;
+use matrix_sdk::ruma::api::client::uiaa::{AuthData, Dummy};
+use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+use testserver::TestCa;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
+use tresor::{KdfParams, Vault};
+use url::Url;
+
+fn random() -> String {
+    testserver::random_secret()
+}
+
+fn vault() -> (tempfile::TempDir, Arc<Vault>) {
+    let dir = tempfile::tempdir().unwrap();
+    let v = Vault::create(&dir.path().join("t"), &random(), KdfParams::MINIMUM).unwrap();
+    (dir, Arc::new(v))
+}
+
+fn tls(ca: &TestCa) -> rustls::ClientConfig {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.root()).unwrap();
+    let ring = Arc::new(rustls::crypto::ring::default_provider());
+    rustls::ClientConfig::builder_with_provider(ring)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
+/// TLS vor einem Homeserver, der nur Klartext spricht. `up` = false trennt.
+async fn tls_front(ca: &TestCa, up: tokio::sync::watch::Receiver<bool>) -> Url {
+    let upstream = std::env::var("SMC_MATRIX_TEST").unwrap();
+    let acceptor = TlsAcceptor::from(ca.server_config(&["localhost"]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (acceptor, upstream) = (acceptor.clone(), upstream.clone());
+            let mut up = up.clone();
+            tokio::spawn(async move {
+                if !*up.borrow() {
+                    return;
+                }
+                let Ok(mut a) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut b = TcpStream::connect(upstream).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut a, &mut b) => {}
+                    _ = up.wait_for(|u| !u) => {}
+                }
+            });
+        }
+    });
+    Url::parse(&format!("https://localhost:{port}")).unwrap()
+}
+
+/// Ein Nutzer mit laufender Verbindung.
+struct User {
+    _dir: tempfile::TempDir,
+    vault: Arc<Vault>,
+    chat: Arc<Chat>,
+    id: String,
+    status: Arc<Mutex<Vec<Status>>>,
+    rooms: Arc<Mutex<Vec<Room>>>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl User {
+    async fn new(ca: &TestCa, url: &Url, name: &str) -> User {
+        let (dir, vault) = vault();
+        let chat = Chat::open(vault.clone(), url, tls(ca)).await.unwrap();
+        let client = chat.client().unwrap();
+        let mut r = Register::new();
+        r.username = Some(format!("{name}{}", &random()[..8]).to_lowercase());
+        r.password = Some(random());
+        r.auth = Some(AuthData::Dummy(Dummy::new()));
+        let reg = client.matrix_auth().register(r).await;
+        reg.unwrap();
+        let e = client.encryption();
+        e.wait_for_e2ee_initialization_tasks().await;
+        client.account().set_display_name(Some(name)).await.unwrap();
+        let id = client.user_id().unwrap().to_string();
+        let chat = Arc::new(chat);
+        let mut u = User {
+            _dir: dir,
+            vault,
+            chat,
+            id,
+            status: Arc::default(),
+            rooms: Arc::default(),
+            tasks: Vec::new(),
+        };
+        let (c, s) = (u.chat.clone(), u.status.clone());
+        u.tasks.push(tokio::spawn(async move {
+            connection::run(&c, &Notify::new(), |x| s.lock().unwrap().push(x)).await;
+        }));
+        let (c, l) = (u.chat.clone(), u.rooms.clone());
+        u.tasks.push(tokio::spawn(async move {
+            rooms::watch(&c, |r| *l.lock().unwrap() = r.to_vec()).await;
+        }));
+        u
+    }
+
+    async fn room(&self, what: &str, f: impl Fn(&Room) -> bool) -> Room {
+        let find = || self.rooms.lock().unwrap().iter().find(|r| f(r)).cloned();
+        wait(what, find, || format!("{:?}", self.rooms.lock().unwrap())).await
+    }
+
+    async fn open(&self, id: &str) -> View {
+        let t = Arc::new(Timeline::open(&self.chat, id).await.unwrap());
+        let items: Arc<Mutex<Vec<Item>>> = Arc::default();
+        let (t2, c, i) = (t.clone(), self.chat.clone(), items.clone());
+        let task = tokio::spawn(async move {
+            t2.follow(&c, |changes| apply(&mut i.lock().unwrap(), changes))
+                .await;
+        });
+        View { t, items, task }
+    }
+}
+
+impl Drop for User {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(JoinHandle::abort);
+    }
+}
+
+struct View {
+    t: Arc<Timeline>,
+    items: Arc<Mutex<Vec<Item>>>,
+    task: JoinHandle<()>,
+}
+
+impl View {
+    fn messages(&self) -> Vec<Message> {
+        let l = self.items.lock().unwrap();
+        l.iter()
+            .filter_map(|i| match i {
+                Item::Message(m) => Some((**m).clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn message(&self, what: &str, f: impl Fn(&Message) -> bool) -> Message {
+        let find = || self.messages().into_iter().find(|m| f(m));
+        wait(what, find, || format!("{:#?}", self.items.lock().unwrap())).await
+    }
+}
+
+/// Wendet Änderungen so an wie die Oberfläche.
+fn apply(l: &mut Vec<Item>, changes: Vec<Change>) {
+    for c in changes {
+        match c {
+            Change::Reset { items } => *l = items,
+            Change::Splice { at, remove, items } => {
+                l.splice(at..at + remove, items);
+            }
+        }
+    }
+}
+
+async fn wait<T>(what: &str, f: impl Fn() -> Option<T>, state: impl Fn() -> String) -> T {
+    for _ in 0..600 {
+        if let Some(t) = f() {
+            return t;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what} blieb aus: {}", state());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn zwei_nutzer_schreiben_sich() {
+    let ca = TestCa::new("Test-CA");
+    let (up, up_rx) = tokio::sync::watch::channel(true);
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let anna = User::new(&ca, &tls_front(&ca, up_rx).await, "Anna").await;
+    let bernd = User::new(&ca, &tls_front(&ca, always).await, "Bernd").await;
+
+    // Anna lädt Bernd in einen verschlüsselten Direktchat ein.
+    let mut create = CreateRoom::new();
+    create.invite = vec![bernd.id.as_str().try_into().unwrap()];
+    create.is_direct = true;
+    let room = anna.chat.client().unwrap().create_room(create).await;
+    let room = room.unwrap();
+    room.enable_encryption().await.unwrap();
+    let id = room.room_id().to_string();
+    let invite = bernd.room("Einladung", |r| r.invited).await;
+    assert_eq!(invite.avatar, None);
+    assert_eq!(
+        invite.inviter.unwrap().name,
+        format!("Anna ({})", anna.id),
+        "die Adresse gehört dazu"
+    );
+    let err = Timeline::open(&bernd.chat, "!gibtesnicht:x").await;
+    assert!(matches!(err, Err(Error::NoRoom)));
+    rooms::join(&bernd.chat, &id).await.unwrap();
+    let r = bernd.room("Raum", |r| !r.invited && r.encrypted).await;
+    assert!(r.direct);
+    assert_eq!(r.name, "Anna");
+    // Nur eine offene Einladung lässt sich annehmen oder ablehnen.
+    let again = rooms::decline(&bernd.chat, &id).await;
+    assert!(matches!(again, Err(Error::NoRoom)));
+
+    let a = anna.open(&id).await;
+    let b = bernd.open(&id).await;
+    wait(
+        "Beitritt",
+        || {
+            let l = a.items.lock().unwrap();
+            l.iter()
+                .any(|i| matches!(i, Item::Info { text, .. } if text == "Bernd ist beigetreten"))
+                .then_some(())
+        },
+        || format!("{:?}", a.items.lock().unwrap()),
+    )
+    .await;
+    a.t.send(&anna.chat, "Hallo Bernd\nzweite Zeile")
+        .await
+        .unwrap();
+    let m = b
+        .message("Nachricht", |m| m.text.starts_with("Hallo"))
+        .await;
+    assert_eq!(m.text, "Hallo Bernd\nzweite Zeile");
+    assert_eq!(
+        (m.sender.name.as_str(), m.own, m.style),
+        ("Anna", false, Style::Text)
+    );
+    assert_eq!(m.warning, None);
+    let r = bernd
+        .room("Vorschau", |r| r.unread == 1 && r.last.is_some())
+        .await;
+    assert_eq!(r.last.unwrap().text, "Hallo Bernd zweite Zeile");
+
+    // Gelesen: Zähler bei Bernd, Haken bei Anna.
+    b.t.read(&bernd.chat).await.unwrap();
+    bernd.room("gelesen", |r| r.unread == 0).await;
+    a.message("Haken", |m| m.own && m.seen).await;
+
+    b.t.send(&bernd.chat, "👍🏽").await.unwrap();
+    assert!(a.message("Emoji", |m| m.text == "👍🏽").await.big);
+
+    // Klartext in einem verschlüsselten Raum fällt auf.
+    let plain = SendMessage::new(
+        room.room_id().to_owned(),
+        random().into(),
+        &RoomMessageEventContent::text_plain("offen"),
+    );
+    anna.chat
+        .client()
+        .unwrap()
+        .send(plain.unwrap())
+        .await
+        .unwrap();
+    let m = b.message("Klartext", |m| m.text == "offen").await;
+    assert_eq!(m.warning.as_deref(), Some("Nicht verschlüsselt"));
+
+    // Ohne Verbindung wartet die Nachricht und geht danach von selbst hinaus.
+    up.send(false).unwrap();
+    a.t.send(&anna.chat, "später").await.unwrap();
+    let m = a
+        .message("Fehler", |m| m.delivery == Delivery::Failed)
+        .await;
+    assert!(m.error.unwrap().contains("Keine Verbindung"));
+    assert!(b.messages().iter().all(|m| m.text != "später"));
+    up.send(true).unwrap();
+    a.message("gesendet", |m| {
+        m.text == "später" && m.delivery == Delivery::Sent
+    })
+    .await;
+    b.message("Nachzügler", |m| m.text == "später").await;
+
+    // Verwerfen, bevor sie hinausgeht.
+    up.send(false).unwrap();
+    a.t.send(&anna.chat, "doch nicht").await.unwrap();
+    let m = a
+        .message("Fehler", |m| m.delivery == Delivery::Failed)
+        .await;
+    a.t.discard(&anna.chat, &m.key).await.unwrap();
+    wait(
+        "Verwerfen",
+        || {
+            a.messages()
+                .iter()
+                .all(|m| m.text != "doch nicht")
+                .then_some(())
+        },
+        || format!("{:?}", a.messages()),
+    )
+    .await;
+    up.send(true).unwrap();
+
+    // Älteres nachladen, seitenweise.
+    for n in 0..60 {
+        b.t.send(&bernd.chat, &format!("Zeile {n}")).await.unwrap();
+    }
+    a.message("letzte", |m| m.text == "Zeile 59").await;
+    a.task.abort();
+    drop(a);
+    let a = anna.open(&id).await;
+    a.message("letzte", |m| m.text == "Zeile 59").await;
+    let mut pages = 0;
+    while !a.t.older(&anna.chat).await.unwrap() {
+        pages += 1;
+        assert!(pages < 20);
+    }
+    a.message("erste", |m| m.text.starts_with("Hallo")).await;
+    let texts: Vec<String> = a.messages().into_iter().map(|m| m.text).collect();
+    let lines: Vec<String> = (0..60).map(|n| format!("Zeile {n}")).collect();
+    assert!(texts.ends_with(&lines), "{texts:?}");
+    assert!(matches!(a.items.lock().unwrap()[0], Item::Start { .. }));
+
+    // Nach der Sperre ändert sich nichts mehr.
+    anna.vault.lock();
+    let before = a.items.lock().unwrap().len();
+    b.t.send(&bernd.chat, "gesperrt").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(a.items.lock().unwrap().len(), before);
+    let r = a.t.send(&anna.chat, "x").await;
+    assert!(matches!(r, Err(Error::Locked)));
+    assert!(matches!(a.t.older(&anna.chat).await, Err(Error::Locked)));
+}

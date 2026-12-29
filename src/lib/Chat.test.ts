@@ -25,6 +25,8 @@ vi.mock("./api", async (orig) => {
     chatLogin: vi.fn(),
     chatLoginCancel: vi.fn(async () => {}),
     chatLogout: vi.fn(),
+    chatRooms: vi.fn(async () => []),
+    onChatRooms: vi.fn(async () => () => {}),
     phoneStatus: vi.fn(async () => ({ enabled: true, configured: false, account: false, registration: { state: "off" }, call: null })),
     onPhoneState: vi.fn(async () => () => {}),
     onPhoneEnded: vi.fn(async () => () => {}),
@@ -101,13 +103,13 @@ describe("Reiter", () => {
     await waitFor(() => expect(screen.queryByTestId("chat-punkt")).toBeNull());
   });
 
-  it("ohne Konto führt der Bereich zu den Einstellungen; Räume sind als „folgt“ gekennzeichnet", async () => {
+  it("ohne Konto führt der Bereich zu den Einstellungen; ohne Raumliste", async () => {
     chat.view = { ...AN, account: false };
     const onsettings = vi.fn();
     render(Chat, { onmode: () => {}, onsettings });
     await fireEvent.click(screen.getByTestId("chat-einrichten"));
     expect(onsettings).toHaveBeenCalledWith("chat");
-    expect(screen.getByRole("button", { name: /Räume/ }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByRole("region", { name: "Räume" })).toBeNull();
   });
 
   it("neuer Versuch mit dem Kreispfeil, Fehler sichtbar", async () => {

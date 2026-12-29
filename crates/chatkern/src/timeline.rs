@@ -1,0 +1,495 @@
+//! Verlauf eines Raums: Nachrichten lesen, nachladen, senden.
+//!
+//! Die Oberfläche erhält Text ohne Formatierung und nie HTML. Bilder und Dateien
+//! nennt sie bisher nur mit Namen (#215, Schritt 5).
+
+use std::sync::Arc;
+
+use eyeball_im::VectorDiff;
+use futures_util::StreamExt;
+use matrix_sdk::ruma::UserId;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
+use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
+use matrix_sdk::store::QueueWedgeError;
+use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
+use matrix_sdk_ui::timeline::{
+    self as ui, AnyOtherStateEventContentChange as State, EventSendState, EventTimelineItem,
+    MembershipChange, MsgLikeKind, Profile, RoomExt, SendTarget, TimelineDetails,
+    TimelineEventShieldState as Shield, TimelineEventShieldStateCode as Code, TimelineItem,
+    TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
+};
+use serde::Serialize;
+
+use crate::{Chat, Error, Result, rooms, text};
+
+/// Nachrichten je Nachladen.
+const PAGE: u16 = 40;
+/// Längste Nachricht, die sich senden lässt; ein Ereignis darf 64 KiB haben,
+/// verschlüsselt also etwas weniger.
+pub const MAX_SEND: usize = 40_000;
+
+/// Wer etwas getan hat. Der Name ist frei wählbar; nur die Adresse ist
+/// eindeutig.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+impl Person {
+    /// `show_id`: Der Name allein reicht nicht, um die Person zu erkennen.
+    pub(crate) fn new(
+        id: &UserId,
+        name: Option<&str>,
+        show_id: bool,
+        avatar: Option<String>,
+    ) -> Person {
+        let name = name.map(text::name).filter(|n| !n.is_empty());
+        Person {
+            id: id.to_string(),
+            name: match name {
+                Some(n) if show_id => format!("{n} ({id})"),
+                Some(n) => n,
+                None => id.to_string(),
+            },
+            avatar,
+        }
+    }
+}
+
+pub(crate) fn person(id: &UserId, p: &TimelineDetails<Profile>) -> Person {
+    match p {
+        TimelineDetails::Ready(p) => Person::new(
+            id,
+            p.display_name.as_deref(),
+            p.display_name_ambiguous,
+            p.avatar_url.as_ref().map(|u| u.to_string()),
+        ),
+        _ => Person::new(id, None, false, None),
+    }
+}
+
+/// Ein Eintrag im Verlauf.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Item {
+    Message(Box<Message>),
+    /// Änderung am Raum, z. B. „Erika ist beigetreten“.
+    Info {
+        key: String,
+        time: u64,
+        text: String,
+    },
+    /// Beginn eines Tages.
+    Day {
+        key: String,
+        time: u64,
+    },
+    /// Ab hier ungelesen.
+    Unread {
+        key: String,
+    },
+    /// Älteres gibt es nicht.
+    Start {
+        key: String,
+    },
+    /// Nichts anzuzeigen; der Platz in der Liste bleibt.
+    Hidden {
+        key: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub key: String,
+    pub sender: Person,
+    pub own: bool,
+    pub time: u64,
+    pub text: String,
+    pub style: Style,
+    /// Nur bis zu drei Emojis: groß anzeigen.
+    pub big: bool,
+    pub edited: bool,
+    /// Zitierte Nachricht: Name und Text.
+    pub reply: Option<(String, String)>,
+    pub delivery: Delivery,
+    /// Warum die Nachricht nicht gesendet wurde.
+    pub error: Option<String>,
+    /// Jemand anderes hat sie gelesen (nur eigene Nachrichten).
+    pub seen: bool,
+    /// Hinweis zur Verschlüsselung oder Echtheit.
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Style {
+    Text,
+    /// `/me`: Der Name gehört zum Satz.
+    Emote,
+    /// Von einem Programm.
+    Notice,
+    /// Kein Text des Absenders, sondern eine Angabe der App.
+    Placeholder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Delivery {
+    Sent,
+    Sending,
+    Failed,
+}
+
+/// Änderung an der Liste, in dieser Reihenfolge anzuwenden.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Change {
+    Reset {
+        items: Vec<Item>,
+    },
+    /// Ersetzt ab `at` `remove` Einträge durch `items`.
+    Splice {
+        at: usize,
+        remove: usize,
+        items: Vec<Item>,
+    },
+}
+
+/// Geöffneter Raum.
+pub struct Timeline {
+    inner: ui::Timeline,
+    room: matrix_sdk::Room,
+}
+
+impl Timeline {
+    pub async fn open(chat: &Chat, room: &str) -> Result<Timeline> {
+        let room = rooms::find(chat, room)?;
+        let build: crate::Boxed<'_, _> = Box::pin(
+            RoomExt::timeline_builder(&room)
+                .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
+                .build(),
+        );
+        let inner = build.await.map_err(|_| Error::Store)?;
+        chat.check()?;
+        chat.focus.send_replace(Some(room.room_id().to_owned()));
+        Ok(Timeline { inner, room })
+    }
+
+    /// Meldet den geladenen Verlauf und danach jede Änderung, bis der Tresor
+    /// sperrt oder der Aufrufer das Future verwirft.
+    pub async fn follow(&self, chat: &Chat, on: impl Fn(Vec<Change>)) {
+        let (first, stream) = self.inner.subscribe().await;
+        let mut len = first.len();
+        if chat.check().is_err() {
+            return;
+        }
+        on(vec![Change::Reset {
+            items: first.iter().map(|i| item(i)).collect(),
+        }]);
+        let mut stream = std::pin::pin!(stream);
+        while let Some(diffs) = stream.next().await {
+            let changes = diffs.into_iter().map(|d| change(d, &mut len)).collect();
+            if chat.check().is_err() {
+                return;
+            }
+            on(changes);
+        }
+    }
+
+    /// Lädt ältere Nachrichten. `true`: Der Anfang des Raums ist erreicht.
+    pub async fn older(&self, chat: &Chat) -> Result<bool> {
+        chat.check()?;
+        let load: crate::Boxed<'_, _> = Box::pin(self.inner.paginate_backwards(PAGE));
+        let end = load.await.map_err(|_| Error::Older)?;
+        chat.check()?;
+        Ok(end)
+    }
+
+    /// Lädt die Mitglieder nach, damit Namen und Bilder vollständig sind.
+    pub async fn members(&self) {
+        let load: crate::Boxed<'_, _> = Box::pin(self.inner.fetch_members());
+        load.await;
+    }
+
+    /// Stellt eine Nachricht in die Warteschlange; sie erscheint sofort im
+    /// Verlauf.
+    pub async fn send(&self, chat: &Chat, body: &str) -> Result<()> {
+        chat.check()?;
+        let body = body.trim_matches(['\n', '\r']);
+        if body.trim().is_empty() {
+            return Ok(());
+        }
+        if body.len() > MAX_SEND {
+            return Err(Error::TooLong);
+        }
+        let content = RoomMessageEventContent::text_plain(body);
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
+        send.await.map_err(|_| Error::Send)?;
+        chat.check()
+    }
+
+    /// Versucht eine nicht gesendete Nachricht erneut.
+    pub async fn retry(&self, chat: &Chat, key: &str) -> Result<()> {
+        chat.check()?;
+        if let Some(id) = self.unsent(key).await {
+            let r = self.inner.retry_send(&id, SendTarget::Event).await;
+            r.map_err(|_| Error::Send)?;
+        }
+        self.room.send_queue().set_enabled(true);
+        Ok(())
+    }
+
+    /// Verwirft eine nicht gesendete Nachricht.
+    pub async fn discard(&self, chat: &Chat, key: &str) -> Result<()> {
+        chat.check()?;
+        if let Some(id) = self.unsent(key).await {
+            let r = self.inner.abort_send(&id, SendTarget::Event).await;
+            r.map_err(|_| Error::Send)?;
+        }
+        // Dahinter wartende Nachrichten gehen jetzt hinaus.
+        self.room.send_queue().set_enabled(true);
+        Ok(())
+    }
+
+    async fn unsent(&self, key: &str) -> Option<ui::TimelineEventItemId> {
+        let items = self.inner.items().await;
+        let found = items.iter().find(|i| i.unique_id().0 == key)?;
+        let e = found.as_event().filter(|e| e.is_local_echo())?;
+        Some(e.identifier())
+    }
+
+    /// Alles gelesen. Die anderen im Raum sehen das.
+    pub async fn read(&self, chat: &Chat) -> Result<()> {
+        chat.check()?;
+        let r = self.inner.mark_as_read(ReceiptType::Read).await;
+        r.map_err(|_| Error::Connect)?;
+        if self.room.is_marked_unread() {
+            let r = self.room.set_unread_flag(false).await;
+            r.map_err(|_| Error::Connect)?;
+        }
+        Ok(())
+    }
+}
+
+/// Übersetzt eine Änderung. `len` ist die Länge der Liste davor und danach.
+fn change(d: VectorDiff<Arc<TimelineItem>>, len: &mut usize) -> Change {
+    let all = |l: eyeball_im::Vector<Arc<TimelineItem>>| -> Vec<Item> {
+        l.iter().map(|i| item(i)).collect()
+    };
+    let (at, remove, items) = match d {
+        VectorDiff::Append { values } => (*len, 0, all(values)),
+        VectorDiff::Clear => (0, *len, Vec::new()),
+        VectorDiff::PushFront { value } => (0, 0, vec![item(&value)]),
+        VectorDiff::PushBack { value } => (*len, 0, vec![item(&value)]),
+        VectorDiff::PopFront => (0, 1, Vec::new()),
+        VectorDiff::PopBack => (len.saturating_sub(1), 1, Vec::new()),
+        VectorDiff::Insert { index, value } => (index, 0, vec![item(&value)]),
+        VectorDiff::Set { index, value } => (index, 1, vec![item(&value)]),
+        VectorDiff::Remove { index } => (index, 1, Vec::new()),
+        VectorDiff::Truncate { length } => (length, len.saturating_sub(length), Vec::new()),
+        VectorDiff::Reset { values } => {
+            let items = all(values);
+            *len = items.len();
+            return Change::Reset { items };
+        }
+    };
+    *len = (*len + items.len()).saturating_sub(remove);
+    Change::Splice { at, remove, items }
+}
+
+fn item(i: &TimelineItem) -> Item {
+    let key = i.unique_id().0.clone();
+    match i.kind() {
+        TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(t)) => Item::Day {
+            key,
+            time: t.0.into(),
+        },
+        TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => Item::Unread { key },
+        TimelineItemKind::Virtual(VirtualTimelineItem::TimelineStart) => Item::Start { key },
+        TimelineItemKind::Event(e) => event(key, e),
+    }
+}
+
+fn event(key: String, e: &EventTimelineItem) -> Item {
+    let time = e.timestamp().0.into();
+    let who = person(e.sender(), e.sender_profile());
+    let TimelineItemContent::MsgLike(m) = e.content() else {
+        return match info(e, &who) {
+            Some(text) => Item::Info { key, time, text },
+            None => Item::Hidden { key },
+        };
+    };
+    let Some((style, body)) = message(&m.kind) else {
+        return Item::Hidden { key };
+    };
+    let reply = m.in_reply_to.as_ref().and_then(|r| match &r.event {
+        TimelineDetails::Ready(e) => {
+            let who = person(&e.sender, &e.sender_profile);
+            Some((who.name, text::preview(&summary(&e.content)?)))
+        }
+        _ => None,
+    });
+    let (delivery, error) = match e.send_state() {
+        None | Some(EventSendState::Sent { .. }) => (Delivery::Sent, None),
+        Some(EventSendState::NotSentYet { .. }) => (Delivery::Sending, None),
+        Some(EventSendState::SendingFailed { error, .. }) => {
+            (Delivery::Failed, Some(why(error).to_owned()))
+        }
+    };
+    let own = e.is_own();
+    Item::Message(Box::new(Message {
+        key,
+        own,
+        time,
+        text: text::body(&body),
+        style,
+        big: style == Style::Text && e.contains_only_emojis(),
+        edited: matches!(&m.kind, MsgLikeKind::Message(m) if m.is_edited()),
+        reply,
+        delivery,
+        error,
+        seen: own && e.read_receipts().keys().any(|u| u != e.sender()),
+        warning: warning(e),
+        sender: who,
+    }))
+}
+
+/// Text einer Nachricht. `None`: nichts, was sich anzeigen ließe.
+fn message(k: &MsgLikeKind) -> Option<(Style, String)> {
+    let hint = |s: String| (Style::Placeholder, s);
+    let file = |what: &str, name: &str| hint(format!("{what}: {}", text::name(name)));
+    Some(match k {
+        MsgLikeKind::Message(m) => match m.msgtype() {
+            MessageType::Text(t) => (Style::Text, t.body.clone()),
+            MessageType::Emote(t) => (Style::Emote, t.body.clone()),
+            MessageType::Notice(t) => (Style::Notice, t.body.clone()),
+            MessageType::ServerNotice(t) => (Style::Notice, t.body.clone()),
+            MessageType::Image(f) => file("Bild", f.filename()),
+            MessageType::Video(f) => file("Video", f.filename()),
+            MessageType::Audio(f) => file("Ton", f.filename()),
+            MessageType::File(f) => file("Datei", f.filename()),
+            MessageType::Location(_) => hint("Standort".into()),
+            MessageType::VerificationRequest(_) => hint("Anfrage zur Bestätigung".into()),
+            _ => hint("Nachricht, die diese Version nicht anzeigen kann".into()),
+        },
+        MsgLikeKind::Sticker(s) => file("Sticker", &s.content().body),
+        MsgLikeKind::Poll(p) => file("Umfrage", &p.fallback_text().unwrap_or_default()),
+        MsgLikeKind::Redacted => hint("Nachricht gelöscht".into()),
+        MsgLikeKind::UnableToDecrypt(_) => {
+            hint("Nicht lesbar: Diesem Gerät fehlt der Schlüssel.".into())
+        }
+        MsgLikeKind::LiveLocation(_) => hint("Standort".into()),
+        MsgLikeKind::Other(_) => return None,
+    })
+}
+
+/// Vorschau für Raumliste und Zitate.
+pub(crate) fn summary(c: &TimelineItemContent) -> Option<String> {
+    match c {
+        TimelineItemContent::MsgLike(m) => message(&m.kind).map(|(_, t)| t),
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
+            Some("Anruf".into())
+        }
+        _ => None,
+    }
+}
+
+/// Änderungen am Raum, die für das Verständnis des Verlaufs wichtig sind.
+fn info(e: &EventTimelineItem, who: &Person) -> Option<String> {
+    let by = &who.name;
+    Some(match e.content() {
+        TimelineItemContent::MembershipChange(c) => {
+            let name = c.display_name();
+            let whom = Person::new(c.user_id(), name.as_deref(), false, None).name;
+            match c.change()? {
+                MembershipChange::Joined | MembershipChange::InvitationAccepted => {
+                    format!("{whom} ist beigetreten")
+                }
+                MembershipChange::Left => format!("{whom} hat den Raum verlassen"),
+                MembershipChange::Invited | MembershipChange::KnockAccepted => {
+                    format!("{by} hat {whom} eingeladen")
+                }
+                MembershipChange::InvitationRejected => {
+                    format!("{whom} hat die Einladung abgelehnt")
+                }
+                MembershipChange::InvitationRevoked => {
+                    format!("{by} hat die Einladung an {whom} zurückgezogen")
+                }
+                MembershipChange::Kicked => format!("{by} hat {whom} entfernt"),
+                MembershipChange::Banned | MembershipChange::KickedAndBanned => {
+                    format!("{by} hat {whom} ausgeschlossen")
+                }
+                MembershipChange::Unbanned => {
+                    format!("{by} hat den Ausschluss von {whom} aufgehoben")
+                }
+                _ => return None,
+            }
+        }
+        TimelineItemContent::OtherState(s) => match s.content() {
+            State::RoomCreate(_) => format!("{by} hat den Raum erstellt"),
+            State::RoomEncryption(_) => {
+                format!("{by} hat die Ende-zu-Ende-Verschlüsselung eingeschaltet")
+            }
+            State::RoomName(_) => format!("{by} hat den Namen des Raums geändert"),
+            State::RoomTopic(_) => format!("{by} hat das Thema des Raums geändert"),
+            State::RoomTombstone(_) => "Der Raum wurde durch einen neuen ersetzt".into(),
+            _ => return None,
+        },
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
+            format!("{by} hat einen Anruf gestartet")
+        }
+        _ => return None,
+    })
+}
+
+/// Hinweise, die ohne eigene Prüfung zählen: Klartext in einem verschlüsselten
+/// Raum, gefälschte Absender, unbestätigte Geräte.
+fn warning(e: &EventTimelineItem) -> Option<String> {
+    let (Shield::Red { code } | Shield::Grey { code }) = e.get_shield(false) else {
+        return None;
+    };
+    let t = match code {
+        Code::SentInClear => "Nicht verschlüsselt",
+        Code::MismatchedSender => "Der Absender passt nicht zum Schlüssel der Nachricht",
+        Code::VerificationViolation => "Die bestätigte Identität des Absenders hat sich geändert",
+        Code::UnsignedDevice => "Von einem Gerät, das der Absender nicht bestätigt hat",
+        Code::UnknownDevice => "Von einem unbekannten oder gelöschten Gerät",
+        // Gilt für jede nachgeladene Nachricht aus einer Sicherung.
+        Code::AuthenticityNotGuaranteed | Code::UnverifiedIdentity => return None,
+    };
+    Some(t.into())
+}
+
+/// Grund, warum eine Nachricht nicht hinausging. Ohne Namen und Adressen.
+fn why(e: &matrix_sdk::Error) -> &'static str {
+    use SessionRecipientCollectionError as Recipients;
+    const CONFIRM: &str = "Dieses Gerät ist noch nicht bestätigt. In verschlüsselten Räumen kann es deshalb nicht senden.";
+    const CHANGED: &str =
+        "Die bestätigte Identität eines Mitglieds hat sich geändert. Das Senden ist angehalten.";
+    const DEVICE: &str = "Ein bestätigtes Mitglied nutzt ein Gerät, das es nicht bestätigt hat.";
+    const OTHER: &str = "Der Matrix-Server hat die Nachricht abgelehnt.";
+    match e {
+        matrix_sdk::Error::OlmError(e) => match &**e {
+            OlmError::SessionRecipientCollectionError(e) => match e {
+                Recipients::CrossSigningNotSetup | Recipients::SendingFromUnverifiedDevice => {
+                    CONFIRM
+                }
+                Recipients::VerifiedUserChangedIdentity(_) => CHANGED,
+                Recipients::VerifiedUserHasUnsignedDevice(_) => DEVICE,
+            },
+            _ => "Die Nachricht ließ sich nicht verschlüsseln.",
+        },
+        matrix_sdk::Error::SendQueueWedgeError(e) => match &**e {
+            QueueWedgeError::CrossVerificationRequired => CONFIRM,
+            QueueWedgeError::IdentityViolations { .. } => CHANGED,
+            QueueWedgeError::InsecureDevices { .. } => DEVICE,
+            _ => OTHER,
+        },
+        e if e.client_api_error_kind().is_some() => OTHER,
+        _ => "Keine Verbindung zum Matrix-Server. Die App versucht es erneut.",
+    }
+}
