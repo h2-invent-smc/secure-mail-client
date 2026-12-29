@@ -768,6 +768,7 @@ pub fn run() {
             phone::phone_settings_get,
             phone::phone_account_save,
             phone::phone_account_remove,
+            phone::phone_enabled_set,
             phone::phone_local_set,
             phone::phone_devices,
             phone::phone_test_sound,

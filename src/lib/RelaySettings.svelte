@@ -246,7 +246,7 @@
   <section class="autocfg" aria-labelledby="autocfg-titel" data-testid="relay-config">
     <h3 id="autocfg-titel">Konfiguration vom Relay</h3>
     <p class="hint">
-      Lädt Mailkonten, Kalender- und Kontaktserver, die Meetling-Adresse und den Telefonzugang (SIP) vom Relay und richtet sie ein. Passwörter kommen in den
+      Lädt Mailkonten, Kalender- und Kontaktserver, die Meetling-Adresse, den Telefonzugang (SIP) und die Schalter für Telefon und Chat vom Relay und richtet sie ein. Passwörter kommen in den
       Schlüsselbund. So eingerichtete Einträge sind schreibgeschützt; eigene Konten bleiben unverändert.
     </p>
     {#if !hasToken}
@@ -272,6 +272,12 @@
           {/if}
           {#if preview.meetling}
             <li data-testid="relay-config-meetling">Meetling-Adresse <b>{preview.meetling}</b>, danach nicht änderbar. Eine Anmeldung bei einer anderen Adresse wird entfernt.</li>
+          {/if}
+          {#if preview.phone != null}
+            <li data-testid="relay-config-telefon">Telefon <b>{preview.phone ? "eingeschaltet" : "ausgeblendet"}</b>, danach nicht änderbar.</li>
+          {/if}
+          {#if preview.chat}
+            <li data-testid="relay-config-chat">Chat <b>{preview.chat.enabled ? "eingeschaltet" : "ausgeblendet"}</b>{#if preview.chat.homeserver}, Homeserver <b>{preview.chat.homeserver}</b>{/if}, danach nicht änderbar. Wirkt erst mit der Fassung, die den Chat enthält.</li>
           {/if}
         </ul>
         {#if preview.released > 0}

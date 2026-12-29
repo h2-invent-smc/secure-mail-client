@@ -10,12 +10,15 @@
 
   let { mode, onmode }: { mode: Mode; onmode: (m: Mode) => void } = $props();
 
-  const items: { id: Mode; label: string; icon: string }[] = [
+  const ALL: { id: Mode; label: string; icon: string }[] = [
     { id: "mail", label: "Mail", icon: "mail" },
     { id: "calendar", label: "Kalender", icon: "calendar" },
     { id: "contacts", label: "Kontakte", icon: "contacts" },
     { id: "phone", label: "Telefon", icon: "phone" },
   ];
+
+  // Ausgeblendete Bereiche fehlen (Einstellungen → Telefon).
+  const items = $derived(ALL.filter((x) => x.id !== "phone" || phone.view.enabled));
 
   const sip = $derived(phone.view.account ? registrationStatus(phone.view) : null);
 

@@ -6,6 +6,10 @@
   import * as api from "./api";
   import StatusDot from "./StatusDot.svelte";
 
+  // Auf dem Sperrbildschirm (`locked`): nur mit Relay und ohne Angaben zur
+  // Ursache, sie könnten die Adresse nennen.
+  let { locked = false }: { locked?: boolean } = $props();
+
   let status = $state<api.RelayStatus | null>(null);
 
   const LABEL: Record<api.RelayState, string> = {
@@ -48,7 +52,11 @@
   });
 </script>
 
-{#if status}
+{#if locked}
+  {#if status && status.state !== "off"}
+    <span class="relay" role="status" data-testid="relay-status"><StatusDot tone={TONE[status.state]} text={LABEL[status.state]} /></span>
+  {/if}
+{:else if status}
   <span class="relay {status.state}" role="status" title={title} data-testid="relay-status">
     <StatusDot tone={TONE[status.state]} text={LABEL[status.state]} />
   </span>

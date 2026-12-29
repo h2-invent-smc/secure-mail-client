@@ -9,12 +9,22 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
    - **Gespräche verschlüsseln (SRTP):** nur mit TLS. Manche Anbieter verlangen mit TLS auch SRTP; ohne scheitern dann die Anrufe.
    - Nach einem Wechsel von Server, Port oder zwischen TLS und einer anderen Verbindung ist das Passwort neu einzugeben.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
-3. In der Fußzeile des Telefons, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
+3. Links unten im Telefon, in Einstellungen → Telefon und auf dem Sperrbildschirm steht der Zustand. Der Reiter Telefon zeigt in jedem Bereich denselben Punkt:
    - grüner Punkt „SIP verbunden“: Der Anbieter hat die Anmeldung bestätigt.
-   - grauer Punkt „SIP wird verbunden …“: Die Anmeldung läuft.
-   - roter Punkt „SIP getrennt“: mit Grund. Nach einer Störung versucht es die App weiter; „Erneut versuchen“ startet sofort.
+   - gelber Punkt „SIP verbindet …“: Die Anmeldung läuft.
+   - roter Punkt „SIP getrennt“: mit Grund, im Telefon direkt darüber. Nach einer Störung versucht es die App weiter; der Kreispfeil daneben („Erneut versuchen“) startet sofort.
+   - grauer Punkt „Kein SIP-Zugang“: Es ist kein Zugang eingerichtet.
 
-   Die App prüft die Anmeldung mindestens jede Minute. Antwortet der Server nicht mehr, wird der Punkt nach höchstens etwa anderthalb Minuten rot, bei einem Netzwechsel nach etwa zehn Sekunden grau.
+   Die App prüft die Anmeldung mindestens jede Minute. Antwortet der Server nicht mehr, wird der Punkt nach höchstens etwa anderthalb Minuten rot, bei einem Netzwechsel nach etwa zehn Sekunden gelb.
+
+## Telefon ausblenden
+
+Einstellungen → Telefon → „Telefon anzeigen“. Standard ist an. Ausgeschaltet:
+
+- fehlen der Reiter Telefon und der Status, auch auf dem Sperrbildschirm,
+- meldet sich die App beim Anbieter ab; es kommen keine Anrufe an, auch nicht gesperrt,
+- wählen `tel:`-Links und Nummern in E-Mails nicht; ein Hinweis nennt den Grund,
+- bleiben Zugang, Passwort und Anrufliste gespeichert. In `telefon.json` steht dann kein Zugang mehr.
 
 ## Telefonieren
 
@@ -47,7 +57,8 @@ Schutz:
 ## Gesperrt
 
 - Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
-- Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. „Erneut versuchen“ gibt es nur entsperrt.
+- Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. Den Kreispfeil „Erneut versuchen“ gibt es nur entsperrt.
+- Darunter steht der Zustand des Relays, wenn einer eingeschaltet ist: verbunden, wird verbunden oder getrennt, ohne Adresse und ohne Grund.
 - Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
 - Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
 - Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab, und der Punkt ist gesperrt rot. Nach einem Neustart der App steht dort bis zum Entsperren nichts.
@@ -95,7 +106,16 @@ Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern 
 - Nach dem Anwenden ist der Zugang schreibgeschützt; das setzt der Kern durch. Ein selbst eingetragener Zugang wird ersetzt. Tongeräte und das Verhalten bei Sperre bleiben wählbar.
 - Fehlt `sip` beim nächsten Anwenden, bleibt der Zugang erhalten und ist wieder bearbeitbar.
 - Remote-Wipe „bereitgestellte Konten“ entfernt auch diesen Zugang.
-- Ältere Clients lehnen Version 6 bzw. 7 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
+- Ob das Telefon angezeigt wird, lässt sich ab `smc-config.v8` vorgeben (Version 7 plus zwei Felder auf oberster Ebene), unabhängig von `sip`:
+
+  ```json
+  "phone": { "enabled": false },
+  "chat": { "enabled": true, "homeserver": "https://matrix.example.org" }
+  ```
+
+  - Der Schalter ist dann fest. Fehlt das Feld beim nächsten Anwenden oder werden die bereitgestellten Konten gelöscht, bleibt er, wie er ist, und ist wieder frei.
+  - `chat` gilt für den kommenden Matrix-Chat. Diese Version prüft und speichert die Vorgabe nur. `homeserver` ist wahlfrei, nur `https://` und ohne Pfad.
+- Ältere Clients lehnen Version 6, 7 bzw. 8 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
 
 ## Grenzen
 

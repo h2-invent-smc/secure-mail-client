@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Einstellungen → Telefon: SIP-Zugang, Tongeräte und Verhalten im
+  // Einstellungen → Telefon: ein- und ausblenden, SIP-Zugang, Tongeräte und Verhalten im
   // gesperrten Zustand. Vom Relay vorgegeben: Zugang nur lesbar.
   import { onMount } from "svelte";
   import * as api from "./api";
@@ -116,6 +116,10 @@
       info = "Der SIP-Zugang wurde entfernt.";
     });
 
+  const setEnabled = (on: boolean) =>
+    run(async () => {
+      settings = await api.phoneEnabledSet(on);
+    });
   const setLocal = (locked: boolean, d: api.PhoneDeviceChoice) =>
     run(async () => {
       settings = await api.phoneLocalSet(locked, d);
@@ -142,6 +146,25 @@
 </script>
 
 <div class="cards">
+  {#if settings}
+    <section class="card" aria-labelledby="telefon-an-titel">
+      <h2 id="telefon-an-titel">Telefon</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={settings.enabled}
+          disabled={busy || settings.enabledManaged}
+          onchange={(e) => setEnabled(e.currentTarget.checked)}
+          aria-describedby="telefon-an-hinweis"
+          data-testid="telefon-an"
+        />
+        Telefon anzeigen
+      </label>
+      {#if settings.enabledManaged}<p class="managed" data-testid="telefon-an-verwaltet">Vom Relay vorgegeben und hier nicht änderbar.</p>{/if}
+      <p class="hint" id="telefon-an-hinweis">Ausgeschaltet fehlt der Bereich Telefon, und es kommen keine Anrufe an. Zugang und Anrufliste bleiben gespeichert.</p>
+    </section>
+  {/if}
+  {#if settings?.enabled}
   <section class="card" aria-labelledby="telefon-titel">
     <h2 id="telefon-titel">SIP-Zugang</h2>
     {#if settings?.account}<PhoneStatus />{/if}
@@ -255,6 +278,7 @@
     </section>
   {/if}
   <section class="card" aria-labelledby="standard-tel-titel"><DefaultMailSettings kind="tel" /></section>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if info}<p class="hint" role="status">{info}</p>{/if}
 </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
   // Telefon: Seitenleiste (Anrufliste oder Kontakte) | Liste | Zieh-Griff |
-  // Wählfeld. Raster und Breite wie bei Mail.
+  // Wählfeld. Raster und Breite wie bei Mail. Die Fußzeile zeigt den
+  // SIP-Status statt des Relay-Status: Das Telefon nutzt nie den Relay.
   import { onMount } from "svelte";
   import * as api from "./api";
   import { initials, listDate } from "./format";
@@ -9,7 +10,6 @@
   import { duration, KEYS, phone } from "./telephony.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import PhoneStatus from "./PhoneStatus.svelte";
-  import RelayStatus from "./RelayStatus.svelte";
   import SaveContact from "./SaveContact.svelte";
   import Splitter from "./Splitter.svelte";
 
@@ -161,9 +161,10 @@
         <Icon name="contacts" /> Kontakte
       </button>
     </nav>
+    <PhoneStatus part="reason" />
     <div class="foot">
       <button type="button" class="iconbtn" onclick={onlock} title="Tresor sperren" aria-label="Tresor sperren"><Icon name="lock" /></button>
-      <RelayStatus />
+      <PhoneStatus part="line" />
       <button type="button" class="iconbtn" onclick={() => onsettings()} title="Einstellungen öffnen (Strg/⌘ + ,)" aria-label="Einstellungen öffnen">
         <Icon name="gear" />
       </button>
@@ -239,7 +240,6 @@
         </form>
       {/if}
     </div>
-    {#if view.configured}<div class="foot center"><PhoneStatus footer /></div>{/if}
   </section>
 </div>
 
@@ -294,7 +294,7 @@
     background: var(--sel-bg);
     color: var(--on-accent);
   }
-  /* Alle drei Fußzeilen gleich hoch, damit ihre Linie durchläuft. */
+  /* Beide Fußzeilen gleich hoch, damit ihre Linie durchläuft. */
   .foot,
   .bottom {
     box-sizing: border-box;
@@ -422,9 +422,6 @@
     flex: none;
     padding: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--line);
-  }
-  .foot.center {
-    justify-content: center;
   }
   .right {
     display: flex;

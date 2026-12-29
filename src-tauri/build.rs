@@ -87,6 +87,7 @@ const COMMANDS: &[&str] = &[
     "phone_settings_get",
     "phone_account_save",
     "phone_account_remove",
+    "phone_enabled_set",
     "phone_local_set",
     "phone_devices",
     "phone_test_sound",

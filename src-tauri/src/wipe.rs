@@ -250,6 +250,9 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         if targets.meetling && meetling_ok {
             meetling_ok = d.run(|c| autoconfig::release_meetling(c)).is_ok();
         }
+        if targets.switches {
+            let _ = d.run(|c| autoconfig::release_switches(c));
+        }
     }
     // Ergebnis ersetzt den Eintrag „begonnen“ (Protokoll liegt außerhalb
     // des Tresors und überdauert auch einen Tresor-Reset).

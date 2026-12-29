@@ -93,6 +93,7 @@
     "allow-phone-settings-get",
     "allow-phone-account-save",
     "allow-phone-account-remove",
+    "allow-phone-enabled-set",
     "allow-phone-local-set",
     "allow-phone-devices",
     "allow-phone-test-sound",

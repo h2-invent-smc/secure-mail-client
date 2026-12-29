@@ -1,37 +1,44 @@
 <script lang="ts">
-  // Zustand der SIP-Anmeldung wie „Relay verbunden“: in der
-  // Fußzeile des Telefons (einzeilig), in den Einstellungen und auf dem
-  // Sperrbildschirm, bei einer Störung mit Grund. Gesperrt nur Anzeige: Ein
-  // neuer Versuch von Fremden könnte den Zugang beim Anbieter sperren.
-  import * as api from "./api";
+  // Zustand der SIP-Anmeldung: in den Einstellungen, auf dem Sperrbildschirm
+  // und in der Seitenleiste des Telefons, bei einer Störung mit Grund. In der
+  // Seitenleiste zwei Teile: „line“ (Punkt, Text, Kreispfeil) steht in der
+  // Fußzeile, „reason“ (Grund) darüber. Gesperrt nur Anzeige: Ein neuer
+  // Versuch von Fremden könnte den Zugang beim Anbieter sperren.
+  import Icon from "./Icon.svelte";
   import StatusDot from "./StatusDot.svelte";
   import { phone, registrationStatus } from "./telephony.svelte";
 
-  let { footer = false, locked = false }: { footer?: boolean; locked?: boolean } = $props();
+  let { part = "all", locked = false }: { part?: "all" | "line" | "reason"; locked?: boolean } = $props();
 
   const status = $derived(registrationStatus(phone.view, locked));
-  let error = $state("");
-
-  async function retry() {
-    error = "";
-    try {
-      await api.phoneRetry();
-    } catch (e) {
-      error = api.errorText(e);
-    }
-  }
+  const failed = $derived(phone.view.registration.state === "failed");
 </script>
 
-<div class="sip" class:footer class:locked>
-  <div class="sip" class:footer class:locked role="status" data-testid="sip-status">
-    <span class="line"><StatusDot tone={status.tone} text={status.text} /></span>
-    {#if status.reason}<span class="reason" title={status.reason}>{status.reason}</span>{/if}
-  </div>
-  {#if !locked && phone.view.registration.state === "failed"}
-    <button type="button" class="small secondary" onclick={retry} data-testid="sip-erneut">Erneut versuchen</button>
+{#snippet again()}
+  {#if failed && !locked}
+    <button type="button" class="iconbtn" onclick={() => phone.retry()} title="Erneut versuchen" aria-label="Erneut versuchen" data-testid="sip-erneut">
+      <Icon name="retry" />
+    </button>
   {/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-</div>
+{/snippet}
+
+{#if part === "line"}
+  <div class="line grow">
+    <span class="line" role="status" title={status.text} data-testid="sip-status"><StatusDot tone={status.tone} text={status.text} /></span>
+    {@render again()}
+  </div>
+{:else}
+  <div class="sip" class:side={part === "reason"} class:locked>
+    {#if part === "all"}
+      <div class="line">
+        <span class="line" role="status" data-testid="sip-status"><StatusDot tone={status.tone} text={status.text} /></span>
+        {@render again()}
+      </div>
+    {/if}
+    <span class="reason" role="status" data-testid="sip-grund">{status.reason ?? ""}</span>
+    {#if failed && !locked && phone.retryError}<p class="error" role="alert">{phone.retryError}</p>{/if}
+  </div>
+{/if}
 
 <style>
   .sip {
@@ -42,21 +49,18 @@
     font-size: var(--fs-s);
     color: var(--text-2);
   }
-  .footer {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-  .footer .line {
+  .side {
     flex: none;
+    gap: var(--sp-2);
+    margin: var(--sp-2) var(--sp-3);
   }
-  .footer .reason {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .reason,
+  .error {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
-  .footer button {
-    flex: none;
+  .grow {
+    flex: 1;
   }
   .locked {
     justify-items: center;
