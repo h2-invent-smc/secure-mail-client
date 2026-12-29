@@ -50,6 +50,8 @@ const TEST_SOUND: Duration = Duration::from_millis(2500);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Local {
+    /// Telefon anzeigen. Aus: nicht angemeldet, keine Anrufe.
+    enabled: bool,
     /// Auch gesperrt erreichbar.
     locked: bool,
     devices: Devices,
@@ -60,6 +62,7 @@ struct Local {
 impl Default for Local {
     fn default() -> Self {
         Local {
+            enabled: true,
             locked: true,
             devices: Devices::default(),
             account: None,
@@ -158,8 +161,11 @@ impl Observer for Forward {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneView {
+    /// Das Telefon ist eingeschaltet; sonst fehlt es überall.
+    enabled: bool,
     configured: bool,
-    /// Ein Zugang ist eingerichtet. Nur diese Tatsache, keine Angaben dazu.
+    /// Eingeschaltet, und ein Zugang ist eingerichtet. Nur diese Tatsache,
+    /// keine Angaben dazu.
     account: bool,
     registration: Registration,
     call: Option<CallView>,
@@ -193,8 +199,9 @@ struct EndedView {
 /// `session`: entsperrte Sitzung; ohne sie erscheint kein Name.
 fn view(i: &Inner, session: Option<u64>) -> PhoneView {
     PhoneView {
+        enabled: i.local.enabled,
         configured: i.running.is_some(),
-        account: i.known || i.running.is_some(),
+        account: i.local.enabled && (i.known || i.running.is_some()),
         registration: i.snapshot.registration.clone(),
         call: i.snapshot.call.as_ref().map(|c| CallView {
             id: c.id,
@@ -459,21 +466,26 @@ pub fn unlocked(app: &AppHandle) {
 /// Zugang, mit dem das Telefon jetzt laufen soll. `None`: aus.
 fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<String>)> {
     if let Some(d) = db(state) {
-        let account = d.run(|c| sip::account(c)).ok()?;
+        let (account, fixed) = d
+            .run(|c| Ok((sip::account(c)?, autoconfig::managed(c)?.phone)))
+            .ok()?;
         let dir = crate::appdirs::config(app).ok();
         {
             let mut i = state.phone.lock();
             i.known = account.is_some();
-            let keep = i.local.locked && state.creds.persistent();
-            let copy = account.clone().filter(|_| keep);
-            if i.local.account != copy {
-                i.local.account = copy;
+            let mut new = i.local.clone();
+            // Die Vorgabe des Relays gilt vor der Datei.
+            new.enabled = fixed.unwrap_or(new.enabled);
+            let keep = new.enabled && new.locked && state.creds.persistent();
+            new.account = account.clone().filter(|_| keep);
+            if i.local != new {
+                i.local = new;
                 if let Some(dir) = dir {
                     let _ = crate::notify::write_json(&dir, FILE, &i.local);
                 }
             }
         }
-        let a = account?;
+        let a = account.filter(|_| state.phone.lock().local.enabled)?;
         let p = state.creds.load(&CredentialKey::sip(&a)).ok()??;
         return Some((a, p));
     }
@@ -488,7 +500,10 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<St
     }
     let a = {
         let i = state.phone.lock();
-        i.local.account.clone().filter(|_| i.local.locked)?
+        i.local
+            .account
+            .clone()
+            .filter(|_| i.local.locked && i.local.enabled)?
     };
     let p = state
         .creds_cache
@@ -503,7 +518,8 @@ pub async fn refresh(app: &AppHandle) {
     let state = Arc::clone(&app.state::<Arc<AppState>>());
     let _one = state.phone.switching.lock().await;
     let (a, st) = (app.clone(), Arc::clone(&state));
-    let known = state.phone.lock().known;
+    let shown = |i: &Inner| (i.local.enabled, i.known);
+    let before = shown(&state.phone.lock());
     // Schlüsselbund und Tresor blockieren.
     let Ok(want) = tauri::async_runtime::spawn_blocking(move || wanted(&a, &st)).await else {
         return;
@@ -526,7 +542,7 @@ pub async fn refresh(app: &AppHandle) {
                 .call
                 .as_ref()
                 .is_some_and(|c| c.phase != Phase::Incoming);
-        let changed = i.known != known;
+        let changed = shown(&i) != before;
         if same || talking {
             drop(i);
             if changed {
@@ -717,6 +733,9 @@ pub fn phone_retry(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneSettings {
+    enabled: bool,
+    /// Ein- und Ausschalten gibt der Relay vor.
+    enabled_managed: bool,
     account: Option<SipAccount>,
     /// Vom Relay vorgegeben: nicht änderbar.
     managed: bool,
@@ -730,11 +749,13 @@ pub struct PhoneSettings {
 #[tauri::command]
 pub fn phone_settings_get(state: State<'_, Arc<AppState>>) -> CmdResult<PhoneSettings> {
     let (account, managed) = unlocked_db(&state)?
-        .run(|c| Ok((sip::account(c)?, autoconfig::managed(c)?.sip)))
+        .run(|c| Ok((sip::account(c)?, autoconfig::managed(c)?)))
         .map_err(kern)?;
     let i = state.phone.lock();
     Ok(PhoneSettings {
-        managed: managed && account.is_some(),
+        enabled: i.local.enabled,
+        enabled_managed: managed.phone.is_some(),
+        managed: managed.sip && account.is_some(),
         account,
         locked: i.local.locked,
         locked_available: state.creds.persistent(),
@@ -784,6 +805,34 @@ pub async fn phone_account_remove(
     })
     .await?;
     refresh(&app).await;
+    phone_settings_get(state)
+}
+
+/// Blendet das Telefon ein oder aus. Aus: Es meldet sich beim Anbieter ab;
+/// Zugang und Anrufliste bleiben.
+#[tauri::command]
+pub async fn phone_enabled_set(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    on: bool,
+) -> CmdResult<PhoneSettings> {
+    unlocked_db(&state)?
+        .run(|c| autoconfig::ensure_not_managed_phone(c))
+        .map_err(kern)?;
+    let dir = crate::appdirs::config(&app).map_err(|_| "Interner Fehler.".to_owned())?;
+    {
+        let mut i = state.phone.lock();
+        let mut new = i.local.clone();
+        new.enabled = on;
+        if !on {
+            new.account = None;
+        }
+        crate::notify::write_json(&dir, FILE, &new)
+            .map_err(|_| "Die Einstellung konnte nicht gespeichert werden.".to_owned())?;
+        i.local = new;
+    }
+    refresh(&app).await;
+    emit(&app);
     phone_settings_get(state)
 }
 
@@ -988,6 +1037,17 @@ mod tests {
         assert!(!view(&Inner::default(), None).account);
     }
 
+    /// Ausgeschaltet: kein Status auf dem Sperrbildschirm, auch mit Zugang.
+    #[test]
+    fn ausgeschaltet_ohne_status() {
+        let mut i = ringing();
+        i.known = true;
+        assert!(view(&i, None).enabled && view(&i, None).account);
+        i.local.enabled = false;
+        let v = view(&i, None);
+        assert!(!v.enabled && !v.account);
+    }
+
     #[test]
     fn meldungstexte() {
         assert_eq!(who("030", Some("Erika")), "Erika (030)");
@@ -1012,6 +1072,12 @@ mod tests {
             r#"{"locked":true,"account":{"server":"sip.example.org\r\nx","port":5060,"username":"200"}}"#,
         );
         assert!(Local::load(dir.path()).account.is_none());
+        // Dateien von vor dem Schalter: eingeschaltet.
+        write(r#"{"locked":false}"#);
+        let l = Local::load(dir.path());
+        assert!(l.enabled && !l.locked);
+        write(r#"{"enabled":false}"#);
+        assert!(!Local::load(dir.path()).enabled);
         write("kaputt");
         assert_eq!(Local::load(dir.path()), Local::default());
     }

@@ -7,6 +7,7 @@ const ZUGANG = { server: "sip.example.org", port: 5060, transport: "udp" as cons
 const LEER = { microphone: null, speaker: null, ringer: null };
 
 let onState: ((v: api.PhoneView) => void) | undefined;
+let onRelay: ((s: api.RelayStatus) => void) | undefined;
 let onLocked: ((r: api.LockReason) => void) | undefined;
 
 vi.mock("./api", async (orig) => {
@@ -36,6 +37,13 @@ vi.mock("./api", async (orig) => {
     phoneAccountSave: vi.fn(),
     phoneAccountRemove: vi.fn(),
     phoneLocalSet: vi.fn(),
+    phoneEnabledSet: vi.fn(),
+    relayStatus: vi.fn(async () => ({ state: "off", error: null, since: 0 })),
+    onRelayStatus: vi.fn(async (cb: (s: api.RelayStatus) => void) => {
+      onRelay = cb;
+      return () => {};
+    }),
+    telTake: vi.fn(async () => null),
     phoneDevices: vi.fn(async () => ({ inputs: [{ id: "m1", name: "Headset" }], outputs: [{ id: "l1", name: "Boxen" }] })),
     phoneTestSound: vi.fn(async () => {}),
     phoneContacts: vi.fn(async () => [
@@ -59,9 +67,9 @@ import { duration, phone } from "./telephony.svelte";
 import PhoneSettings from "./PhoneSettings.svelte";
 import PhoneStatus from "./PhoneStatus.svelte";
 
-const BEREIT: api.PhoneView = { configured: true, account: true, registration: { state: "online" }, call: null };
+const BEREIT: api.PhoneView = { enabled: true, configured: true, account: true, registration: { state: "online" }, call: null };
 const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false, encrypted: false };
-const EINST: api.PhoneSettings = { account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
+const EINST: api.PhoneSettings = { enabled: true, enabledManaged: false, account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -190,7 +198,7 @@ describe("Reiter Telefon", () => {
     expect(screen.getByTestId("sip-grund").textContent).toContain("Anmeldung abgelehnt.");
     r.unmount();
 
-    phone.view = { configured: false, account: false, registration: { state: "off" }, call: null };
+    phone.view = { enabled: true, configured: false, account: false, registration: { state: "off" }, call: null };
     vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
     const onsettings = vi.fn();
     render(Phone, { onmode: () => {}, onsettings });
@@ -271,7 +279,7 @@ describe("SIP-Status", () => {
 
   it("ohne Zugang: grauer Punkt mit Text, kein Grund und kein Knopf", async () => {
     vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
-    phone.view = { configured: false, account: false, registration: { state: "off" }, call: null };
+    phone.view = { enabled: true, configured: false, account: false, registration: { state: "off" }, call: null };
     render(Phone, { onmode: () => {} });
     expect(screen.getByTestId("sip-status").textContent!.trim()).toBe("Kein SIP-Zugang");
     expect(dot().classList.contains("neutral")).toBe(true);
@@ -293,6 +301,35 @@ describe("SIP-Status", () => {
     expect(dot().classList.contains("bad")).toBe(true);
     onState!({ ...BEREIT, configured: false, account: false });
     await waitFor(() => expect(screen.queryByTestId("sip-status")).toBeNull());
+  });
+
+  it("gesperrt: Telefon und Relay nebeneinander, nur eingeschaltete, ohne Adresse und Grund des Relays", async () => {
+    render(App);
+    await screen.findByText("Gesperrt");
+    await waitFor(() => expect(onState && onRelay).toBeTruthy());
+    const box = screen.getByTestId("sperre-status");
+    expect(within(box).getByTestId("sip-status").textContent).toContain("SIP verbunden");
+    expect(within(box).queryByTestId("relay-status")).toBeNull();
+    onRelay!({ state: "connected", error: null, since: 0 });
+    expect((await within(box).findByTestId("relay-status")).textContent).toContain("Relay verbunden");
+    onRelay!({ state: "disconnected", error: "relay.example.org antwortet nicht", since: 0 });
+    await waitFor(() => expect(box.textContent).toContain("Relay getrennt"));
+    expect(box.innerHTML).not.toContain("relay.example.org");
+    // Telefon ausgeblendet: nur noch der Relay.
+    onState!({ ...BEREIT, enabled: false, configured: false, account: false });
+    await waitFor(() => expect(within(box).queryByTestId("sip-status")).toBeNull());
+    expect(within(box).getByTestId("relay-status")).toBeTruthy();
+  });
+
+  it("ausgeblendet: kein Reiter Telefon, Pfeiltasten überspringen ihn", async () => {
+    const onmode = vi.fn();
+    phone.view = { ...BEREIT, enabled: false, configured: false, account: false };
+    render(ModeSwitch, { mode: "contacts", onmode });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent!.trim())).toEqual(["Mail", "Kalender", "Kontakte"]);
+    await fireEvent.keyDown(screen.getByRole("tablist"), { key: "ArrowRight" });
+    expect(onmode).toHaveBeenCalledWith("mail");
+    phone.view = structuredClone(BEREIT);
+    await screen.findByRole("tab", { name: "Telefon" });
   });
 
   it("Navigation: Punkt am Reiter Telefon in jedem Bereich, nur mit Zugang", async () => {
@@ -407,5 +444,40 @@ describe("Einstellungen", () => {
     expect(await screen.findByRole("option", { name: "Nicht angeschlossen" })).toBeTruthy();
     const box = screen.getByTestId("telefon-gesperrt") as HTMLInputElement;
     expect([box.checked, box.disabled]).toEqual([false, true]);
+  });
+});
+
+describe("Telefon ein- und ausschalten", () => {
+  it("Ausschalten lässt nur den Schalter stehen, Einschalten bringt alles zurück", async () => {
+    vi.mocked(api.phoneEnabledSet).mockImplementation(async (enabled) => ({ ...EINST, enabled }));
+    render(PhoneSettings);
+    const box = (await screen.findByTestId("telefon-an")) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    expect(box.checked).toBe(true);
+    expect(screen.getByTestId("telefon-server")).toBeTruthy();
+    await fireEvent.click(box);
+    expect(api.phoneEnabledSet).toHaveBeenCalledWith(false);
+    await waitFor(() => expect(screen.queryByTestId("telefon-server")).toBeNull());
+    await waitFor(() => expect(box.disabled).toBe(false));
+    await fireEvent.click(box);
+    expect(await screen.findByTestId("telefon-server")).toBeTruthy();
+  });
+
+  it("vom Relay vorgegeben: gekennzeichnet und nicht änderbar", async () => {
+    vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, enabled: false, enabledManaged: true });
+    render(PhoneSettings);
+    expect(await screen.findByTestId("telefon-an-verwaltet")).toBeTruthy();
+    const box = screen.getByTestId("telefon-an") as HTMLInputElement;
+    expect([box.checked, box.disabled]).toEqual([false, true]);
+  });
+
+  it("schlägt das Speichern fehl, steht der Grund da", async () => {
+    vi.mocked(api.phoneEnabledSet).mockRejectedValue("Die Einstellung konnte nicht gespeichert werden.");
+    render(PhoneSettings);
+    const box = (await screen.findByTestId("telefon-an")) as HTMLInputElement;
+    await waitFor(() => expect(box.disabled).toBe(false));
+    await fireEvent.click(box);
+    expect((await screen.findByRole("alert")).textContent).toContain("nicht gespeichert");
+    expect(screen.getByTestId("telefon-server")).toBeTruthy();
   });
 });

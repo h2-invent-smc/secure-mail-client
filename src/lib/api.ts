@@ -699,9 +699,11 @@ export interface PhoneCall {
   encrypted: boolean;
 }
 export interface PhoneView {
+  /** Eingeschaltet; sonst fehlt das Telefon überall. */
+  enabled: boolean;
   /** Das Telefon läuft (Zugang und Passwort vorhanden). */
   configured: boolean;
-  /** Ein Zugang ist eingerichtet (auch gesperrt bekannt, ohne Angaben dazu). */
+  /** Eingeschaltet, und ein Zugang ist eingerichtet (auch gesperrt bekannt, ohne Angaben dazu). */
   account: boolean;
   registration: PhoneRegistration;
   call: PhoneCall | null;
@@ -730,6 +732,9 @@ export interface PhoneDeviceList {
   outputs: { id: string; name: string }[];
 }
 export interface PhoneSettings {
+  enabled: boolean;
+  /** Ein- und Ausschalten gibt der Relay vor. */
+  enabledManaged: boolean;
   account: SipAccount | null;
   /** Vom Relay vorgegeben: nicht änderbar. */
   managed: boolean;
@@ -764,6 +769,7 @@ export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get"
 export const phoneAccountSave = (account: SipAccount, password: string | null) =>
   invoke<PhoneSettings>("phone_account_save", { account, password });
 export const phoneAccountRemove = () => invoke<PhoneSettings>("phone_account_remove");
+export const phoneEnabledSet = (on: boolean) => invoke<PhoneSettings>("phone_enabled_set", { on });
 export const phoneLocalSet = (locked: boolean, devices: PhoneDeviceChoice) =>
   invoke<PhoneSettings>("phone_local_set", { locked, devices });
 export const phoneDevices = () => invoke<PhoneDeviceList>("phone_devices");
@@ -1509,10 +1515,13 @@ export interface RelayConfigPreview {
   sip?: { server: string; transport: SipTransport; srtp: boolean; username: string; exists: boolean } | null;
   /** Vorgegebene Meetling-Adresse (ab smc-config.v5). */
   meetling?: string | null;
+  /** Telefon anzeigen, Chat anzeigen und Homeserver (ab smc-config.v8). */
+  phone?: boolean | null;
+  chat?: { enabled: boolean; homeserver?: string } | null;
   released: number;
 }
 export interface RelayConfigReport {
-  entries: { kind: "account" | "dav" | "meetling" | "sip"; id: string; name: string; ok: boolean; error: string | null }[];
+  entries: { kind: "account" | "dav" | "meetling" | "sip" | "phone" | "chat"; id: string; name: string; ok: boolean; error: string | null }[];
   released: number;
 }
 export const relayConfigFetch = () => invoke<RelayConfigPreview>("relay_config_fetch");

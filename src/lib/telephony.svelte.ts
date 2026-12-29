@@ -12,7 +12,7 @@ const ENDED: Partial<Record<api.CallOutcome, string>> = {
 };
 
 class PhoneStore {
-  view = $state<api.PhoneView>({ configured: false, account: false, registration: { state: "off" }, call: null });
+  view = $state<api.PhoneView>({ enabled: true, configured: false, account: false, registration: { state: "off" }, call: null });
 
   /** Lädt den Stand und folgt Änderungen; Rückgabe beendet das. */
   follow(): () => void {

@@ -8,6 +8,7 @@
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
   import PhoneStatus from "./lib/PhoneStatus.svelte";
+  import RelayStatus from "./lib/RelayStatus.svelte";
   import { phone } from "./lib/telephony.svelte";
   import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
@@ -33,8 +34,12 @@
   function setMode(m: Mode) {
     composeTo = null;
     dialTo = null;
-    mode = m;
+    mode = m === "phone" && !phone.view.enabled ? "mail" : m;
   }
+  // Telefon in den Einstellungen oder vom Relay ausgeblendet.
+  $effect(() => {
+    if (mode === "phone" && !phone.view.enabled) mode = "mail";
+  });
 
   // Strg/⌘ + 1 bis 4 wechselt den Bereich.
   function modeKey(e: KeyboardEvent) {
@@ -45,6 +50,7 @@
       settingsOpen = true;
       return;
     }
+    if (e.key === "4" && !phone.view.enabled) return;
     const m = ({ "1": "mail", "2": "calendar", "3": "contacts", "4": "phone" } as const)[e.key as "1" | "2" | "3" | "4"];
     if (m) {
       e.preventDefault();
@@ -164,6 +170,10 @@
     if (view !== "unlocked") return;
     const number = await api.telTake().catch(() => null);
     if (!number) return;
+    if (!phone.view.enabled) {
+      showToast("Das Telefon ist ausgeschaltet. Einschalten lässt es sich unter Einstellungen → Telefon.", 6000);
+      return;
+    }
     settingsOpen = false;
     setMode("phone");
     dialTo = { number };
@@ -382,8 +392,12 @@
 
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if info}<p class="info" role="status">{info}</p>{/if}
-      {#if view === "locked" && phone.view.account}
-        <div class="sip"><PhoneStatus locked /></div>
+      {#if view === "locked"}
+        <!-- Eingeschaltete Funktionen und ob sie verbunden sind, ohne Adressen und Konten. -->
+        <div class="functions" data-testid="sperre-status">
+          {#if phone.view.account}<PhoneStatus locked />{/if}
+          <RelayStatus locked />
+        </div>
       {/if}
     </main>
   </div>
@@ -441,12 +455,18 @@
   .link:hover {
     text-decoration: underline;
   }
-  .sip {
+  .functions {
     display: grid;
     justify-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
     margin-top: var(--sp-2);
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
+  }
+  .functions:not(:has(*)) {
+    display: none;
   }
   .token {
     margin-top: var(--sp-3);

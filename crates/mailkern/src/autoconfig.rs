@@ -38,6 +38,10 @@ pub const SIP_VERSION: u32 = 6;
 /// Schema-Version mit Verbindungsart (`smc-config.v7`): wie Version 6 plus
 /// `transport` (ohne Angabe TLS) und `srtp` in `sip`. In Version 6 sind beide ein Fehler.
 pub const SIP_TRANSPORT_VERSION: u32 = 7;
+/// Schema-Version mit Schaltern (`smc-config.v8`): wie Version 7 plus
+/// `phone` (Telefon anzeigen) und `chat` (Matrix-Chat anzeigen, Homeserver).
+/// In älteren Versionen sind beide ein Fehler.
+pub const SWITCH_VERSION: u32 = 8;
 const MAX_ENTRIES: usize = 20;
 const MAX_PASSWORD: usize = 1024;
 const MANAGED_KEY: &str = "relay_managed";
@@ -119,6 +123,20 @@ struct RawMeetling {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawPhone {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawChat {
+    enabled: bool,
+    #[serde(default)]
+    homeserver: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     version: u32,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -128,6 +146,10 @@ struct Raw {
     #[serde(default)]
     sip: Option<RawSip>,
     meetling: Option<RawMeetling>,
+    #[serde(default)]
+    phone: Option<RawPhone>,
+    #[serde(default)]
+    chat: Option<RawChat>,
 }
 
 /// Fehlende Liste oder `null` gilt als leer: Der Relay (Go) schreibt eine
@@ -164,6 +186,15 @@ pub struct ManagedSip {
     pub password: Zeroizing<String>,
 }
 
+/// Vorgabe für den Matrix-Chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedChat {
+    pub enabled: bool,
+    /// Vorgegebener Homeserver; ohne ihn wählt der Nutzer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homeserver: Option<String>,
+}
+
 /// Geprüfte Konfiguration.
 pub struct ClientConfig {
     pub accounts: Vec<ManagedAccount>,
@@ -171,6 +202,10 @@ pub struct ClientConfig {
     pub sip: Option<ManagedSip>,
     /// Vorgegebene Meetling-Installation (Version 5).
     pub meetling: Option<url::Url>,
+    /// Telefon anzeigen (Version 8).
+    pub phone: Option<bool>,
+    /// Matrix-Chat (Version 8).
+    pub chat: Option<ManagedChat>,
 }
 
 impl std::fmt::Debug for ClientConfig {
@@ -180,6 +215,8 @@ impl std::fmt::Debug for ClientConfig {
             .field("dav", &self.dav.len())
             .field("sip", &self.sip.is_some())
             .field("meetling", &self.meetling.is_some())
+            .field("phone", &self.phone)
+            .field("chat", &self.chat.is_some())
             .finish()
     }
 }
@@ -219,11 +256,7 @@ fn check_aliases(
         return Ok(Vec::new());
     };
     let bad = || Error::InvalidInput("Relay-Konfiguration: ungültige Aliase");
-    if !matches!(
-        version,
-        ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION | SIP_TRANSPORT_VERSION
-    ) || raw.len() > crate::aliases::MAX_ALIASES
-    {
+    if !is_config(version) || version < ALIAS_VERSION || raw.len() > crate::aliases::MAX_ALIASES {
         return Err(bad());
     }
     let mut v: Vec<(String, Option<String>)> = Vec::with_capacity(raw.len());
@@ -253,11 +286,27 @@ fn server(s: RawServer) -> Result<Server> {
 fn is_config(version: u32) -> bool {
     matches!(
         version,
-        VERSION | ALIAS_VERSION | MEETLING_VERSION | SIP_VERSION | SIP_TRANSPORT_VERSION
+        VERSION
+            | ALIAS_VERSION
+            | MEETLING_VERSION
+            | SIP_VERSION
+            | SIP_TRANSPORT_VERSION
+            | SWITCH_VERSION
     )
 }
 
 const BAD_MEETLING: Error = Error::InvalidInput("Relay-Konfiguration: ungültige Meetling-Adresse");
+
+/// Homeserver aus der Konfiguration: vollständige HTTPS-Adresse ohne Pfad.
+fn homeserver(s: &str) -> Result<String> {
+    crate::meetling::parse_base(s)
+        .ok()
+        .filter(|u| s.starts_with("https://") && u.path() == "/")
+        .map(String::from)
+        .ok_or(Error::InvalidInput(
+            "Relay-Konfiguration: ungültiger Homeserver",
+        ))
+}
 
 /// Liest und prüft die Antwort des Relays.
 pub fn parse(data: &[u8]) -> Result<ClientConfig> {
@@ -279,7 +328,26 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
         Some(_) => return Err(BAD_MEETLING),
         None => None,
     };
-    if raw.accounts.is_empty() && raw.dav.is_empty() && meetling.is_none() && raw.sip.is_none() {
+    if raw.version < SWITCH_VERSION && (raw.phone.is_some() || raw.chat.is_some()) {
+        return Err(Error::InvalidInput(
+            "Relay-Konfiguration: phone und chat gibt es erst ab Version 8",
+        ));
+    }
+    let phone = raw.phone.map(|p| p.enabled);
+    let chat = match raw.chat {
+        Some(c) => Some(ManagedChat {
+            enabled: c.enabled,
+            homeserver: c.homeserver.as_deref().map(homeserver).transpose()?,
+        }),
+        None => None,
+    };
+    if raw.accounts.is_empty()
+        && raw.dav.is_empty()
+        && meetling.is_none()
+        && raw.sip.is_none()
+        && phone.is_none()
+        && chat.is_none()
+    {
         return Err(Error::InvalidInput("Relay-Konfiguration ist leer"));
     }
     if raw.accounts.len() > MAX_ENTRIES || raw.dav.len() > MAX_ENTRIES {
@@ -369,6 +437,8 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
         dav,
         meetling,
         sip,
+        phone,
+        chat,
     })
 }
 
@@ -628,11 +698,17 @@ pub struct WipeTargets {
     pub sip: bool,
     /// Bei `managed`: vorgegebene Meetling-Adresse samt Anmeldung.
     pub meetling: bool,
+    /// Bei `managed`: vorgegebene Schalter für Telefon und Chat.
+    pub switches: bool,
 }
 
 impl WipeTargets {
     pub fn is_empty(&self) -> bool {
-        self.accounts.is_empty() && self.dav.is_empty() && !self.meetling && !self.sip
+        self.accounts.is_empty()
+            && self.dav.is_empty()
+            && !self.meetling
+            && !self.sip
+            && !self.switches
     }
 }
 
@@ -656,6 +732,7 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
             sip,
             // `all` entfernt die Anmeldung immer (siehe Ausführung).
             meetling: false,
+            switches: false,
         },
         WipeScope::Managed => {
             let m = managed(conn)?;
@@ -674,6 +751,7 @@ pub fn wipe_targets(conn: &Connection, scope: WipeScope) -> Result<WipeTargets> 
                     .collect(),
                 sip: sip && m.sip,
                 meetling: m.meetling.is_some(),
+                switches: m.phone.is_some() || m.chat.is_some(),
             }
         }
     })
@@ -828,6 +906,12 @@ pub struct Managed {
     /// Vorgegebene Meetling-Installation: eine andere ist nicht erlaubt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meetling: Option<String>,
+    /// Telefon anzeigen: vorgegeben und nicht änderbar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<bool>,
+    /// Chat anzeigen und Homeserver: vorgegeben und nicht änderbar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ManagedChat>,
 }
 
 impl Managed {
@@ -891,6 +975,15 @@ pub fn release_meetling(conn: &Connection) -> Result<()> {
     save_managed(conn, &m)
 }
 
+/// Hebt die Vorgaben für Telefon und Chat auf; die Schalter bleiben, wie sie
+/// sind.
+pub fn release_switches(conn: &Connection) -> Result<()> {
+    let mut m = managed(conn)?;
+    m.phone = None;
+    m.chat = None;
+    save_managed(conn, &m)
+}
+
 /// Installation für eine Anmeldung: Eine Vorgabe vom Relay gilt immer; eine
 /// andere Eingabe ist ein Fehler.
 pub fn meetling_base(conn: &Connection, input: &str) -> Result<url::Url> {
@@ -928,6 +1021,15 @@ pub fn ensure_not_managed_sip(conn: &Connection) -> Result<()> {
     if managed(conn)?.sip {
         return Err(Error::InvalidInput(
             "Vom Relay eingerichtet: Der SIP-Zugang kann nicht geändert oder gelöscht werden",
+        ));
+    }
+    Ok(())
+}
+
+pub fn ensure_not_managed_phone(conn: &Connection) -> Result<()> {
+    if managed(conn)?.phone.is_some() {
+        return Err(Error::InvalidInput(
+            "Vom Relay vorgegeben: Das Telefon lässt sich hier nicht ein- oder ausschalten",
         ));
     }
     Ok(())
@@ -977,6 +1079,9 @@ pub struct Preview {
     pub sip: Option<PreviewSip>,
     /// Vorgegebene Meetling-Adresse.
     pub meetling: Option<String>,
+    /// Telefon anzeigen oder ausblenden.
+    pub phone: Option<bool>,
+    pub chat: Option<ManagedChat>,
     /// Bisher vom Relay eingerichtet, aber nicht mehr enthalten (werden
     /// wieder normal bearbeitbar, nichts wird gelöscht).
     pub released: usize,
@@ -994,7 +1099,9 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
             .filter(|k| !cfg.dav.iter().any(|d| &d.id == *k))
             .count()
         + usize::from(m.sip && cfg.sip.is_none())
-        + usize::from(m.meetling.is_some() && cfg.meetling.is_none());
+        + usize::from(m.meetling.is_some() && cfg.meetling.is_none())
+        + usize::from(m.phone.is_some() && cfg.phone.is_none())
+        + usize::from(m.chat.is_some() && cfg.chat.is_none());
     Preview {
         accounts: cfg
             .accounts
@@ -1027,6 +1134,8 @@ pub fn preview(cfg: &ClientConfig, m: &Managed) -> Preview {
             exists: m.sip,
         }),
         meetling: cfg.meetling.as_ref().map(url::Url::to_string),
+        phone: cfg.phone,
+        chat: cfg.chat.clone(),
         released,
     }
 }
@@ -1152,7 +1261,7 @@ mod tests {
         );
         for (alt, neu) in [
             ("\"version\":6", "\"version\":3"),
-            ("\"version\":6", "\"version\":8"),
+            ("\"version\":6", "\"version\":9"),
             ("\"username\"", "\"transport\":\"tls\",\"username\""),
             ("\"username\"", "\"srtp\":false,\"username\""),
             ("\"200\"", "\"200@evil.test\""),
@@ -1179,6 +1288,78 @@ mod tests {
         assert!(c.sip.is_some() && c.meetling.is_some());
         // Ältere Zuordnungen ohne `sip` bleiben lesbar.
         assert!(!serde_json::from_str::<Managed>("{}").unwrap().sip);
+    }
+
+    #[test]
+    fn schalter_ab_version_8() {
+        let mit = |v: u32, s: &str| parse(format!(r#"{{"version":{v},{s}}}"#).as_bytes());
+        let c = mit(
+            8,
+            r#""phone":{"enabled":false},"chat":{"enabled":true,"homeserver":"https://matrix.example.org"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.phone, Some(false));
+        let chat = c.chat.clone().unwrap();
+        assert!(chat.enabled);
+        assert_eq!(
+            chat.homeserver.as_deref(),
+            Some("https://matrix.example.org/")
+        );
+        // Vorschau, Freigabe und Speichern im Tresor.
+        let m = Managed {
+            phone: c.phone,
+            chat: c.chat.clone(),
+            ..Managed::default()
+        };
+        let p = preview(&c, &m);
+        assert_eq!(
+            (p.phone, p.chat.as_ref(), p.released),
+            (Some(false), Some(&chat), 0)
+        );
+        assert_eq!(
+            preview(&parse(json("").as_bytes()).unwrap(), &m).released,
+            2
+        );
+        let s = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Managed>(&s).unwrap(), m);
+        // Ältere Zuordnungen bleiben lesbar und geben nichts vor.
+        let alt: Managed = serde_json::from_str("{}").unwrap();
+        assert!(alt.phone.is_none() && alt.chat.is_none());
+
+        // Einzeln und ohne Homeserver gültig.
+        assert!(
+            mit(8, r#""chat":{"enabled":true}"#)
+                .unwrap()
+                .chat
+                .unwrap()
+                .homeserver
+                .is_none()
+        );
+        assert!(mit(8, r#""phone":{"enabled":true}"#).is_ok());
+        assert!(mit(8, r#""phone":null,"chat":null"#).is_err(), "leer");
+        for v in [1, 3, 5, 6, 7, 9] {
+            assert!(mit(v, r#""phone":{"enabled":true}"#).is_err(), "{v}");
+            assert!(mit(v, r#""chat":{"enabled":true}"#).is_err(), "{v}");
+        }
+        for bad in [
+            r#""phone":{}"#,
+            r#""phone":true"#,
+            r#""phone":{"enabled":"ja"}"#,
+            r#""phone":{"enabled":true,"x":1}"#,
+            r#""chat":{"homeserver":"https://matrix.example.org"}"#,
+            r#""chat":{"enabled":true,"token":"x"}"#,
+            r#""chat":{"enabled":true,"homeserver":""}"#,
+            r#""chat":{"enabled":true,"homeserver":"matrix.example.org"}"#,
+            r#""chat":{"enabled":true,"homeserver":"http://matrix.example.org"}"#,
+            r#""chat":{"enabled":true,"homeserver":"https://a:b@matrix.example.org"}"#,
+            r#""chat":{"enabled":true,"homeserver":"https://matrix.example.org/pfad"}"#,
+            r#""chat":{"enabled":true,"homeserver":"https://matrix.example.org/?x=1"}"#,
+        ] {
+            assert!(mit(8, bad).is_err(), "{bad}");
+        }
+        // Version 8 enthält alles aus Version 7.
+        let sip = r#""sip":{"server":"sip.example.org","username":"200","password":"pw-3"}"#;
+        assert_eq!(mit(8, sip).unwrap().sip.unwrap().account.port, 5061);
     }
 
     #[test]
