@@ -281,7 +281,7 @@ describe("SIP-Status", () => {
 });
 
 describe("Einstellungen", () => {
-  it("speichert den Zugang; das Passwort bleibt nicht im Feld", async () => {
+  it("speichert den Zugang, ohne Auswahl mit TLS; das Passwort bleibt nicht im Feld", async () => {
     vi.mocked(api.phoneSettingsGet).mockResolvedValue({ ...EINST, account: null });
     vi.mocked(api.phoneAccountSave).mockResolvedValue(EINST);
     render(PhoneSettings);
@@ -292,7 +292,7 @@ describe("Einstellungen", () => {
     await set("telefon-passwort", pw);
     await waitFor(() => expect((screen.getByTestId("telefon-speichern") as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(screen.getByTestId("telefon-speichern"));
-    await waitFor(() => expect(api.phoneAccountSave).toHaveBeenCalledWith(ZUGANG, pw));
+    await waitFor(() => expect(api.phoneAccountSave).toHaveBeenCalledWith({ ...ZUGANG, transport: "tls", port: 5061 }, pw));
     expect((screen.getByTestId("telefon-passwort") as HTMLInputElement).value).toBe("");
   });
 

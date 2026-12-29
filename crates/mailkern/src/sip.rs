@@ -30,6 +30,8 @@ const MAX_NUMBER: usize = 40;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SipTransport {
+    /// Gilt nur für ältere gespeicherte Zugänge ohne Angabe: Ihr Server
+    /// muss kein TLS können. Neue Zugänge beginnen mit TLS.
     #[default]
     Udp,
     Tcp,
