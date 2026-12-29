@@ -1,8 +1,8 @@
 //! Matrix-Chat des Secure Mailclient (#215).
 //!
 //! Verbindung zum Homeserver und Speicher im Tresor, gebunden an eine
-//! Entsperr-Sitzung ([`Chat`]), Anmeldung ([`login`]) und dauerhafte
-//! Verbindung ([`connection`]). Räume und Nachrichten folgen.
+//! Entsperr-Sitzung ([`Chat`]), Anmeldung ([`login`]), dauerhafte Verbindung
+//! ([`connection`]), Raumliste ([`rooms`]) und Verlauf ([`timeline`]).
 //!
 //! Schutzgrenzen:
 //! - Nachrichten, Chat-Schlüssel, Zustand und Medien liegen nur im Tresor.
@@ -18,6 +18,9 @@
 pub mod connection;
 mod http;
 pub mod login;
+pub mod rooms;
+mod text;
+pub mod timeline;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,6 +77,18 @@ pub enum Error {
     BrowserTimeout,
     #[error("Das war ein anderes Matrix-Konto. Bitte zuerst das bisherige Konto abmelden.")]
     OtherAccount,
+    #[error("Diesen Raum gibt es nicht mehr.")]
+    NoRoom,
+    #[error("Die Einladung lässt sich gerade nicht annehmen.")]
+    Join,
+    #[error("Die Einladung lässt sich gerade nicht ablehnen.")]
+    Decline,
+    #[error("Ältere Nachrichten lassen sich gerade nicht laden.")]
+    Older,
+    #[error("Die Nachricht ist zu lang.")]
+    TooLong,
+    #[error("Die Nachricht lässt sich nicht senden.")]
+    Send,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

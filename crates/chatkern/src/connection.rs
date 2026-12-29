@@ -6,12 +6,17 @@
 //! keine Nachrichten und keine Nachrichtenschlüssel ab und bestätigt keinen
 //! Stand; der Server hält alles bis zum Entsperren bereit.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use matrix_sdk::SessionChange;
+use futures_util::StreamExt;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::ruma::api::client::filter::FilterDefinition;
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::send_queue::SendQueueRoomError;
+use matrix_sdk::sliding_sync::VersionBuilder;
+use matrix_sdk::{Client, SessionChange};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::Instant;
@@ -65,52 +70,154 @@ fn pause(failures: usize) -> Duration {
     Duration::from_secs(BACKOFF[i])
 }
 
+/// Der Server hat geantwortet.
+struct Online<'a> {
+    client: &'a Client,
+    on: &'a (dyn Fn(Status) + Sync),
+    /// Fehler in Folge.
+    failures: AtomicUsize,
+    /// Nicht gesendete Nachrichten erneut senden.
+    resend: AtomicBool,
+    unsent: Mutex<broadcast::Receiver<SendQueueRoomError>>,
+}
+
+impl Online<'_> {
+    async fn reached(&self) {
+        self.failures.store(0, Ordering::Relaxed);
+        (self.on)(Status::Online);
+        {
+            let mut unsent = self.unsent.lock().unwrap_or_else(|e| e.into_inner());
+            while let Ok(e) = unsent.try_recv() {
+                self.resend.fetch_or(e.is_recoverable, Ordering::Relaxed);
+            }
+        }
+        // Nach einer Störung hält das SDK die Warteschlange an.
+        if self.resend.swap(false, Ordering::Relaxed) {
+            self.client.send_queue().set_enabled(true).await;
+        }
+    }
+}
+
 /// Hält den entsperrten Chat verbunden, bis der Tresor sperrt oder die Sitzung
 /// endet. `retry` beendet eine Wartezeit sofort.
-pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status)) -> End {
+pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status) + Sync) -> End {
     let Ok(client) = chat.client() else {
         return End::Stopped;
     };
     let mut changes = client.subscribe_to_session_changes();
-    let filter = FilterDefinition::with_lazy_loading();
-    let mut failures = 0;
-    // Der erste Abgleich wartet nicht, damit der Status sofort stimmt.
-    let mut wait = Duration::ZERO;
+    let online = Online {
+        client,
+        on: &on,
+        failures: AtomicUsize::new(0),
+        resend: AtomicBool::new(true),
+        unsent: Mutex::new(client.send_queue().subscribe_errors()),
+    };
     on(Status::Connecting);
     loop {
-        let started = Instant::now();
-        let settings = SyncSettings::new()
-            .filter(filter.clone().into())
-            .timeout(wait);
-        let sync: crate::Boxed<'_, _> = Box::pin(client.sync_once(settings));
-        let r = sync.await;
+        let sync: crate::Boxed<'_, _> = Box::pin(sync(client, &online));
+        let e = sync.await;
         if chat.check().is_err() {
             return End::Stopped;
         }
-        let e = match r {
-            Ok(_) => {
-                on(Status::Online);
-                (failures, wait) = (0, POLL);
-                tokio::time::sleep_until(started + GAP).await;
-                continue;
-            }
-            Err(e) => e,
-        };
         if let Some(keep) = signed_out(&e, &mut changes) {
             on(Status::Failed(Reason::SignedOut));
             return End::SignedOut { keep };
         }
-        failures += 1;
-        wait = Duration::ZERO;
+        // Der Server hat den Stand des Abgleichs verworfen: sofort neu.
+        if matches!(e.client_api_error_kind(), Some(ErrorKind::UnknownPos))
+            && online.failures.fetch_add(1, Ordering::Relaxed) == 0
+        {
+            continue;
+        }
+        let n = online.failures.fetch_add(1, Ordering::Relaxed) + 1;
+        online.resend.store(true, Ordering::Relaxed);
         on(if crate::is_certificate(&e) {
             Status::Failed(Reason::Certificate)
         } else {
             Status::Connecting
         });
         tokio::select! {
-            _ = tokio::time::sleep(pause(failures)) => {}
+            _ = tokio::time::sleep(pause(n)) => {}
             _ = retry.notified() => {}
         }
+    }
+}
+
+/// Gleicht ab, bis ein Fehler auftritt. Mit Sliding Sync kommen zuerst die
+/// neuesten Räume; ältere Server bekommen den klassischen Abgleich.
+async fn sync(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
+    // Fragt den Server nur, wenn nichts gespeichert ist.
+    let known = match client.supported_versions().await {
+        Ok(v) => v,
+        Err(e) => return e.into(),
+    };
+    match VersionBuilder::Discover.build(Some(&known)) {
+        Ok(v) => {
+            client.set_sliding_sync_version(v);
+            sliding(client, online).await
+        }
+        Err(_) => classic(client, online).await,
+    }
+}
+
+/// Raumliste und Schlüssel laufen getrennt, damit neue Nachrichten nicht auf
+/// Schlüssel warten und umgekehrt. Beide enden mit diesem Future.
+async fn sliding(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
+    use matrix_sdk_ui::{encryption_sync_service as keys, room_list_service as rooms};
+    let permit = Arc::new(tokio::sync::Mutex::new(
+        keys::EncryptionSyncPermit::new_for_testing(),
+    ));
+    let ended = || matrix_sdk::Error::UnknownError("Abgleich beendet".into());
+    let rooms = match rooms::RoomListService::new(client.clone()).await {
+        Ok(r) => r,
+        Err(rooms::Error::SlidingSync(e)) => return e,
+        Err(_) => return ended(),
+    };
+    let keys = match keys::EncryptionSyncService::new(client.clone(), None).await {
+        Ok(k) => k,
+        Err(
+            keys::Error::SlidingSync(e) | keys::Error::LockError(e) | keys::Error::ClientError(e),
+        ) => {
+            return e;
+        }
+    };
+    let mut rooms = std::pin::pin!(rooms.sync());
+    let mut keys = std::pin::pin!(keys.sync(permit.lock_owned().await));
+    loop {
+        tokio::select! {
+            r = rooms.next() => match r {
+                Some(Ok(())) => online.reached().await,
+                Some(Err(rooms::Error::SlidingSync(e))) => return e,
+                _ => return ended(),
+            },
+            r = keys.next() => match r {
+                Some(Ok(())) => {}
+                Some(Err(
+                    keys::Error::SlidingSync(e)
+                    | keys::Error::LockError(e)
+                    | keys::Error::ClientError(e),
+                )) => return e,
+                None => return ended(),
+            },
+        }
+    }
+}
+
+async fn classic(client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
+    let filter = FilterDefinition::with_lazy_loading();
+    // Der erste Abgleich wartet nicht, damit der Status sofort stimmt.
+    let mut wait = Duration::ZERO;
+    loop {
+        let started = Instant::now();
+        let settings = SyncSettings::new()
+            .filter(filter.clone().into())
+            .timeout(wait);
+        if let Err(e) = client.sync_once(settings).await {
+            return e;
+        }
+        online.reached().await;
+        wait = POLL;
+        tokio::time::sleep_until(started + GAP).await;
     }
 }
 
