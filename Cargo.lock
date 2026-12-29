@@ -600,6 +600,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
 
 [[package]]
+name = "bitfield"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5595862ba351abb946386ea2dd4ab4d1787f0b8fc4f5a9a9be3ce016d486841"
+dependencies = [
+ "bitfield-macros",
+]
+
+[[package]]
+name = "bitfield-macros"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ae4c881f64d1eaa303ef9d7ff1985eca1e03e6ff8d15c3ab949744cc4ad7e38"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6670,6 +6690,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sframe"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f881bde2810ca61070a2c07936d4b4fa328dd189273929579807efe07ab75b17"
+dependencies = [
+ "bitfield",
+ "cfg-if",
+ "cfg_aliases",
+ "log",
+ "ring",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7601,13 +7636,16 @@ dependencies = [
  "base64 0.22.1",
  "cpal",
  "getrandom 0.3.4",
+ "ring",
  "rsipstack",
  "rustls",
  "serde",
+ "sframe",
  "testserver",
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "vodozemac",
  "webrtc-srtp",
  "zeroize",
 ]

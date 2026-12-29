@@ -28,6 +28,7 @@ use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use telefon::audio::{Audio, DeviceList, Devices, SystemAudio, Tone};
+use telefon::e2e::E2e;
 use telefon::{CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -187,6 +188,8 @@ struct CallView {
     muted: bool,
     /// Ton bis zum Anbieter verschlüsselt.
     encrypted: bool,
+    /// Ton bis zur Gegenstelle verschlüsselt.
+    e2e: E2e,
 }
 
 #[derive(Clone, Serialize)]
@@ -216,6 +219,7 @@ fn view(i: &Inner, session: Option<u64>) -> PhoneView {
             since: c.since,
             muted: c.muted,
             encrypted: c.encrypted,
+            e2e: c.e2e.clone(),
         }),
     }
 }
@@ -392,7 +396,29 @@ fn resolve(state: &AppState, id: u64, number: &str) -> Option<(u64, Option<Strin
     }
     let (session, name) = find_name(state, number)?;
     state.phone.lock().name = Some((id, session, name.clone()));
+    secure_contact(state, id, number);
     Some((session, name))
+}
+
+/// Muss mit dieser Nummer verschlüsselt gesprochen werden? Lässt es sich
+/// nicht feststellen, gilt ja.
+fn wants_e2e(d: &VaultDb, number: &str) -> bool {
+    d.run(|c| sip::wants_e2e(c, number)).unwrap_or(true)
+}
+
+/// Verlangt der Kontakt Ende-zu-Ende, bleibt das Mikrofon bis dahin aus. Erst
+/// im laufenden Gespräch entsperrt: nur anfragen, nicht unterbrechen.
+fn secure_contact(state: &AppState, id: u64, number: &str) {
+    if !db(state).is_some_and(|d| wants_e2e(&d, number)) {
+        return;
+    }
+    let talking = {
+        let i = state.phone.lock();
+        i.snapshot.call.as_ref().is_some_and(|c| c.since.is_some())
+    };
+    if let Ok(p) = state.phone.phone() {
+        p.secure(id, !talking);
+    }
 }
 
 /// Schreibt beendete Anrufe in den Tresor; gesperrt bleiben sie im Speicher.
@@ -706,6 +732,20 @@ pub fn phone_mute(state: State<'_, Arc<AppState>>, id: u64, on: bool) -> CmdResu
     Ok(())
 }
 
+/// Fragt die Gegenseite nach Ende-zu-Ende-Verschlüsselung.
+#[tauri::command]
+pub fn phone_secure(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
+    state.phone.phone()?.secure(id, false);
+    Ok(())
+}
+
+/// Nach einem Fehlschlag bewusst unverschlüsselt weitersprechen.
+#[tauri::command]
+pub fn phone_unsecured(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
+    state.phone.phone()?.release(id);
+    Ok(())
+}
+
 /// Ton einer Taste im laufenden Gespräch.
 #[tauri::command]
 pub async fn phone_key(state: State<'_, Arc<AppState>>, id: u64, key: char) -> CmdResult<()> {
@@ -717,10 +757,26 @@ pub async fn phone_key(state: State<'_, Arc<AppState>>, id: u64, key: char) -> C
 
 #[tauri::command]
 pub async fn phone_dial(state: State<'_, Arc<AppState>>, number: String) -> CmdResult<()> {
-    unlocked_db(&state)?;
+    let d = unlocked_db(&state)?;
     let n = sip::dialable(&number).map_err(kern)?;
     let p = state.phone.phone()?;
-    p.dial(&n).await
+    let secure = wants_e2e(&d, &n);
+    p.dial(&n, secure).await
+}
+
+/// Mit diesem Kontakt nur Ende-zu-Ende verschlüsselt sprechen?
+#[tauri::command]
+pub fn phone_contact_e2e_get(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<bool> {
+    unlocked_db(&state)?
+        .run(|c| sip::contact_e2e(c, id))
+        .map_err(kern)
+}
+
+#[tauri::command]
+pub fn phone_contact_e2e_set(state: State<'_, Arc<AppState>>, id: i64, on: bool) -> CmdResult<()> {
+    unlocked_db(&state)?
+        .run(|c| sip::set_contact_e2e(c, id, on))
+        .map_err(kern)
 }
 
 #[tauri::command]
@@ -947,6 +1003,7 @@ mod tests {
                     since: None,
                     muted: false,
                     encrypted: false,
+                    e2e: E2e::Off,
                 }),
             },
             name: Some((7, 3, Some("Erika Muster".into()))),

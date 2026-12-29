@@ -70,10 +70,36 @@
         <p class="sr-only" role={ringing ? "alert" : "status"}>{ringing ? `Eingehender Anruf: ${who}` : ""}</p>
         <p class="name" data-testid="anruf-wer">{who}</p>
         <p class="sub">
-          {#if call.name && call.number}{call.number}&nbsp;·&nbsp;{/if}{#if !call.name && call.remoteName}laut Netz „{call.remoteName}“&nbsp;·&nbsp;{/if}<span data-testid="anruf-status">{status}</span>{#if call.muted}&nbsp;· Mikrofon aus{/if}{#if talking && call.encrypted}<span data-testid="anruf-verschluesselt">&nbsp;· bis zum Anbieter verschlüsselt</span>{/if}
+          {#if call.name && call.number}{call.number}&nbsp;·&nbsp;{/if}{#if !call.name && call.remoteName}laut Netz „{call.remoteName}“&nbsp;·&nbsp;{/if}<span data-testid="anruf-status">{status}</span>{#if call.muted}&nbsp;· Mikrofon aus{/if}{#if talking && call.encrypted && call.e2e.state !== "active"}<span data-testid="anruf-verschluesselt">&nbsp;· bis zum Anbieter verschlüsselt</span>{/if}
         </p>
       </div>
     </div>
+    {#if talking && call.e2e.state !== "off"}
+      <div class="e2e" class:ok={call.e2e.state === "active"} class:bad={call.e2e.state === "broken" || call.e2e.state === "failed"} role="status" data-testid="anruf-e2e">
+        {#if call.e2e.state === "pending"}
+          <p>Ende-zu-Ende-Verschlüsselung wird aufgebaut …</p>
+        {:else if call.e2e.state === "active"}
+          <p class="head"><Icon name="lock" size="s" /> Ende-zu-Ende verschlüsselt</p>
+          <p class="code" data-testid="anruf-code">{call.e2e.code}</p>
+          <p class="sub">Lest euch den Code vor. Nur wenn er auf beiden Seiten gleich ist, hört niemand mit.</p>
+        {:else if call.e2e.state === "broken"}
+          <p class="head">Verschlüsselung gestört</p>
+          <p class="sub">Es kommt kein gültiger Ton an. Dein Ton geht weiter nur verschlüsselt hinaus. Kommt die Verbindung nicht zurück, leg auf und ruf erneut an.</p>
+        {:else}
+          <p class="head">Nicht Ende-zu-Ende verschlüsselt</p>
+          <p class="sub">
+            Die Gegenseite kann es nicht, oder der Anbieter wandelt den Ton um.
+            {call.e2e.waiting ? "Dein Mikrofon ist aus, bis du entscheidest." : "Das Gespräch läuft ohne weiter."}
+          </p>
+          <div class="actions">
+            {#if call.e2e.waiting}
+              <button type="button" class="small danger" onclick={() => run(api.phoneUnsecured)} data-testid="anruf-e2e-ohne">Ohne Ende-zu-Ende sprechen</button>
+            {/if}
+            <button type="button" class="small secondary" onclick={() => run(api.phoneSecure)} data-testid="anruf-e2e-erneut">Erneut versuchen</button>
+          </div>
+        {/if}
+      </div>
+    {/if}
     <div class="actions">
       {#if ringing}
         <button type="button" disabled={call.phase === "answering"} onclick={() => run(api.phoneAnswer)} data-testid="anruf-annehmen">
@@ -90,6 +116,11 @@
           <button type="button" class="secondary" aria-expanded={keypad} onclick={() => (keypad = !keypad)} data-testid="anruf-tasten">
             <Icon name="keypad" /> Tasten
           </button>
+          {#if call.e2e.state === "off"}
+            <button type="button" class="secondary" title="Die Gegenseite braucht ebenfalls den Secure Mail Client" onclick={() => run(api.phoneSecure)} data-testid="anruf-e2e-an">
+              <Icon name="lock" /> Ende-zu-Ende verschlüsseln
+            </button>
+          {/if}
         {/if}
         <button type="button" class="danger" onclick={() => run(api.phoneHangup)} data-testid="anruf-auflegen">
           <Icon name="hangup" /> Auflegen
@@ -159,6 +190,34 @@
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
+  }
+  .e2e {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-m);
+    background: var(--bg-subtle);
+  }
+  .e2e.ok {
+    background: var(--ok-bg);
+  }
+  .e2e .head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-weight: 600;
+  }
+  .e2e.ok .head {
+    color: var(--ok);
+  }
+  .e2e.bad .head {
+    color: var(--danger);
+  }
+  .code {
+    font-family: var(--font-mono);
+    font-size: var(--fs-title);
+    letter-spacing: 0.04em;
+    user-select: text;
   }
   .actions button {
     display: inline-flex;

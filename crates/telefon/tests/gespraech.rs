@@ -10,6 +10,7 @@ use rsipstack::sip::Method;
 use rsipstack::sip::headers::auth::Algorithm;
 use telefon::audio::{Audio, CallAudio, Tone};
 use telefon::codec::Codec;
+use telefon::e2e::E2e;
 use telefon::media::Queue;
 use telefon::rtp;
 use telefon::srtp::{Crypto, Key, Protect, Unprotect};
@@ -418,7 +419,11 @@ impl Rig {
 
     /// Wählt und beantwortet die Anmeldeaufforderung des Servers.
     async fn dial(&mut self, number: &str) -> Msg {
-        self.phone.dial(number).await.unwrap();
+        self.dial_with(number, false).await
+    }
+
+    async fn dial_with(&mut self, number: &str, secure: bool) -> Msg {
+        self.phone.dial(number, secure).await.unwrap();
         loop {
             let m = self.server.until(|m| m.is("INVITE")).await;
             if self.server.authorized(&m, Method::Invite).await {
@@ -509,7 +514,7 @@ async fn anmelden_und_abmelden() {
     r.server.during(async move { p.stop().await }).await;
     assert_eq!(r.server.logouts, 1);
     assert_eq!(r.phone.snapshot().registration, Registration::Off);
-    assert!(r.phone.dial("123").await.is_err());
+    assert!(r.phone.dial("123", false).await.is_err());
 }
 
 /// Ein falsches Passwort wird nicht wiederholt versucht (Sperre beim Anbieter).
@@ -537,7 +542,10 @@ async fn falsches_passwort() {
         .during(tokio::time::sleep(Duration::from_secs(4)))
         .await;
     assert_eq!(server.registers, before);
-    assert!(phone.dial("123").await.is_err(), "wählen ohne Anmeldung");
+    assert!(
+        phone.dial("123", false).await.is_err(),
+        "wählen ohne Anmeldung"
+    );
     phone.retry();
     server
         .during(tokio::time::sleep(Duration::from_millis(500)))
@@ -593,7 +601,7 @@ async fn anrufen_sprechen_auflegen() {
         "{}",
         inv.start
     );
-    assert!(r.phone.dial("1").await.is_err(), "zweites Gespräch");
+    assert!(r.phone.dial("1", false).await.is_err(), "zweites Gespräch");
     r.server.respond(&inv, "180 Ringing", "peer", "", "").await;
     r.phase(Phase::Ringing).await;
     assert_eq!(*r.audio.tone.lock().unwrap(), Some(Tone::Ringback));
@@ -657,10 +665,10 @@ async fn ungueltige_nummern() {
         "1\r\nVia: x",
         &"9".repeat(41),
     ] {
-        assert!(r.phone.dial(n).await.is_err(), "{n:?}");
+        assert!(r.phone.dial(n, false).await.is_err(), "{n:?}");
     }
     *r.audio.broken.lock().unwrap() = true;
-    assert_eq!(r.phone.dial("1").await, Err("Kein Mikrofon.".into()));
+    assert_eq!(r.phone.dial("1", false).await, Err("Kein Mikrofon.".into()));
     assert!(r.phone.snapshot().call.is_none());
 }
 
@@ -1075,7 +1083,7 @@ async fn falsches_zertifikat() {
             .await;
         assert_eq!(server.registers, 0);
         assert!(front.seen.lock().unwrap().is_empty());
-        assert!(phone.dial("1").await.is_err());
+        assert!(phone.dial("1", false).await.is_err());
     }
 }
 
@@ -1334,4 +1342,44 @@ async fn unverschluesseltes_gespraech_wird_abgelehnt() {
     r.server.respond(&bye, "200 OK", "", "", "").await;
     r.idle().await;
     assert_eq!(r.last().outcome, Outcome::Failed);
+}
+
+/// Eine geforderte Ende-zu-Ende-Verschlüsselung hält das Mikrofon zurück,
+/// bis sie steht oder der Nutzer sie aufgibt; der Stand kommt im Gespräch an.
+#[tokio::test]
+async fn ende_zu_ende_verlangt() {
+    let mut r = rig().await;
+    let m = media().await;
+    let inv = r.dial_with("+4930999", true).await;
+    let extra = "Contact: <sip:x@127.0.0.1>\r\n";
+    let body = offer(m.local_addr().unwrap(), "sendrecv");
+    r.server.respond(&inv, "200 OK", "peer", extra, &body).await;
+    r.server.until(|m| m.is("ACK")).await;
+    let c = r.phase(Phase::Active).await;
+    let mut b = [0u8; 2048];
+    let mut loud = async || {
+        let n = tokio::time::timeout(WAIT, m.recv(&mut b)).await;
+        let p = rtp::parse(&b[..n.expect("kein Paket").unwrap()]).unwrap();
+        Codec::Pcma.decode(p.payload).iter().any(|s| s.abs() > 100)
+    };
+    let state = |r: &Rig| r.phone.snapshot().call.unwrap().e2e;
+    // Das nachgebildete Gegenüber antwortet nicht: nach 8 s aufgeben.
+    let mut packets = 0;
+    while state(&r) != (E2e::Failed { waiting: true }) {
+        assert!(!loud().await, "Mikrofon ohne Verschlüsselung");
+        packets += 1;
+        assert!(packets < 600, "kein Ergebnis: {:?}", state(&r));
+    }
+    r.phone.release(c.id);
+    wait(&r.phone, |s| {
+        s.call.as_ref().is_some_and(|c| c.e2e == E2e::Off)
+    })
+    .await;
+    let mic = r.audio.open.lock().unwrap().as_ref().unwrap().mic.clone();
+    mic.push(&vec![8_000; 80_000]);
+    let mut heard = false;
+    for _ in 0..20 {
+        heard |= loud().await;
+    }
+    assert!(heard, "Mikrofon bleibt aus");
 }

@@ -65,6 +65,8 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ![E-Mail mit zwei Telefonnummern in der Signatur, darüber je ein Knopf zum Anrufen](docs/bilder/nummer-in-mail.png)
 
+![Gespräch mit grüner Anzeige „Ende-zu-Ende verschlüsselt“ und Vergleichscode, dahinter ein Kontakt mit dem Schalter „Anrufe nur Ende-zu-Ende verschlüsselt“](docs/bilder/telefon-ende-zu-ende.png)
+
 ![Einstellungen, Reiter Telefon: Schalter „Telefon anzeigen“, darunter der SIP-Zugang über TLS mit verschlüsselten Gesprächen und grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
@@ -75,6 +77,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht nur dort, wo der Relay genutzt wird: bei Mail, Kalender und Kontakten sowie auf dem Sperrbildschirm.
 - **Telefon ausblenden:** Wer es nicht braucht, schaltet es in den Einstellungen ab. Dann fehlt der Reiter, und die App meldet sich nicht beim Anbieter an. Auch der Relay kann das vorgeben.
 - **Verschlüsselt, wenn der Anbieter es kann:** Verbindung über TLS (Standard), wahlweise TCP oder UDP, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
+- **Ende-zu-Ende verschlüsselt sprechen:** zwischen zwei Secure Mail Clients, unabhängig vom Anbieter. Im Gespräch per Knopf oder für einen Kontakt dauerhaft einschalten. Beide vergleichen einen kurzen Code; stimmt er überein, hört niemand mit.
 - **Direkt zum Anbieter**, nicht durch den Relay. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang samt Verschlüsselung vorgeben ([docs/telefon.md](docs/telefon.md)).
 
 ### Chat (im Aufbau)
@@ -127,7 +130,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 | Schlüsselableitung | Argon2id |
 | OpenPGP | Sequoia |
 | HTML-Bereinigung | ammonia |
-| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), cpal (Ton) |
+| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), sframe und vodozemac (Ende-zu-Ende), cpal (Ton) |
 | Chat (im Aufbau) | matrix-sdk (Matrix, Ende-zu-Ende-Verschlüsselung) |
 
 ## Aufbau

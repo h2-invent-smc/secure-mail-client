@@ -37,6 +37,24 @@ Einstellungen → Telefon → „Telefon anzeigen“. Standard ist an. Ausgescha
 - Es gibt ein Gespräch zur Zeit. Weitere Anrufer hören besetzt und stehen als verpasst in der Anrufliste.
 - Headset benutzen: Die App unterdrückt kein Echo.
 
+## Ende-zu-Ende verschlüsseln
+
+Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, dass weder Anbieter noch Anlage mithören. Server und Einstellungen müssen dafür nichts können.
+
+- **Im Gespräch:** „Ende-zu-Ende verschlüsseln“ drücken. Die Gegenseite muss nichts tun; ihre App macht von selbst mit. Bis der Austausch beginnt, geht dein Ton wie bisher hinaus.
+- **Bei einem Kontakt:** in der Kontaktansicht „Anrufe nur Ende-zu-Ende verschlüsselt“ einschalten. Das gilt für alle Nummern des Kontakts, ein- und ausgehend. Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Kann die Gegenseite es nicht, fragt die App, ob du ohne sprechen willst. Die Wahl liegt nur auf diesem Gerät im Tresor.
+- **Code vergleichen:** Steht die Verschlüsselung, zeigen beide Apps denselben Code aus drei Zahlen. Lest ihn euch vor. Ist er verschieden, hat sich jemand dazwischengeschaltet: auflegen. Ohne Vergleich schützt die Verschlüsselung nur vor einem Server, der bloß mithört.
+- Einmal verschlüsselt, wird das Gespräch nie wieder unverschlüsselt. Kommt kein gültiger Ton mehr an, steht „Verschlüsselung gestört“ da.
+
+Grenzen:
+
+- Beide Seiten brauchen eine Version mit dieser Funktion. Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
+- Der Server darf den Ton nicht umwandeln. Beide Seiten müssen denselben Codec bekommen (G.711 A-law oder µ-law). Konferenzen, Ansagen und Haltemusik der Anlage sind nicht zu hören. Geprüft mit Asterisk 20.6, mit und ohne `direct_media`; ob ein Anbieter den Ton unverändert weiterreicht, zeigt nur ein Versuch.
+- Wer wann mit wem wie lange telefoniert, sieht der Anbieter weiterhin, ebenso gedrückte Tasten.
+- Gesperrt angenommen, weiß die App nichts vom Schalter am Kontakt. Der Knopf im Gespräch geht auch dann; hat die Gegenseite den Schalter gesetzt, beginnt sie. Entsperrst du im Gespräch, fragt die App an, ohne das Mikrofon abzuschalten.
+
+Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Danach tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über den ganzen Austausch, mit vorheriger Festlegung auf den Schlüssel, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+
 ## Nummern aus E-Mails und anderen Programmen
 
 **In einer E-Mail** stehen gefundene Nummern als Knöpfe über der Nachricht; ein Klick ruft sofort an. Dafür muss ein SIP-Zugang eingerichtet sein. Erkannt werden:
@@ -68,7 +86,7 @@ Schutz:
 - **Direkt:** Anmeldung und Gespräche laufen nie durch den Relay, auch wenn er eingeschaltet ist. Anbieter und Netz sehen die IP-Adresse des Geräts.
 - **TLS** verschlüsselt Anmeldung und Rufnummern bis zum Anbieter. Zertifikat und Servername werden immer geprüft ([tls-profil.md](tls-profil.md)). Schlägt die Prüfung fehl, geht nichts hinaus, und der Status nennt den Grund.
 - **SRTP** (RFC 3711, `AES_CM_128_HMAC_SHA1_80`) verschlüsselt das Gespräch bis zum Anbieter und schützt es vor Veränderung und Wiederholung. Jedes Gespräch hat einen neuen Schlüssel. Er steht im SIP (SDES, RFC 4568), deshalb gibt es SRTP nur mit TLS. Im Gespräch steht „bis zum Anbieter verschlüsselt“.
-- **Nicht bis zur Gegenstelle:** Der Anbieter kann mithören; ob der weitere Weg verschlüsselt ist, weiß die App nicht.
+- **Nicht bis zur Gegenstelle:** Mit TLS und SRTP allein kann der Anbieter mithören; ob der weitere Weg verschlüsselt ist, weiß die App nicht. Dagegen hilft nur die [Ende-zu-Ende-Verschlüsselung](#ende-zu-ende-verschlüsseln).
 - **Kein Ausweichen:** Die App wechselt nie von selbst auf eine unverschlüsselte Verbindung. Mit SRTP werden unverschlüsselte Anrufe abgelehnt; eingehende stehen als verpasst in der Anrufliste, ausgehende als fehlgeschlagen.
 - **Ohne TLS und SRTP nicht verschlüsselt:** Über UDP oder TCP lassen sich SIP und Ton auf dem Weg zum Anbieter mitlesen: wer mit wem telefoniert und das Gespräch selbst. Das Passwort wird nicht übertragen, nur eine MD5-Antwort (Digest). Wer sie mitliest, kann schwache Passwörter erraten; deshalb ein langes, eigenes Passwort verwenden.
 - **Reißt eine TCP- oder TLS-Verbindung ab**, baut die App sie neu auf. Ein laufendes Gespräch bleibt bestehen, denn der Ton läuft getrennt über UDP.
@@ -119,6 +137,6 @@ Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern 
 
 ## Grenzen
 
-Kein Schlüsselaustausch über DTLS oder ZRTP und damit keine Ende-zu-Ende-Verschlüsselung, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
+Kein Schlüsselaustausch über DTLS oder ZRTP, Ende-zu-Ende daher nur zwischen zwei Secure Mail Clients, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
 
 Für signierte macOS-Builds mit Hardened Runtime wird zusätzlich das Recht `com.apple.security.device.audio-input` nötig.

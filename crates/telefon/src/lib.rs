@@ -14,6 +14,7 @@
 
 pub mod audio;
 pub mod codec;
+pub mod e2e;
 pub mod media;
 pub mod rtp;
 pub mod sdp;
