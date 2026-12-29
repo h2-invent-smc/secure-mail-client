@@ -36,7 +36,7 @@ pub const MEETLING_VERSION: u32 = 5;
 /// optionales Objekt `sip`. In älteren Versionen ist `sip` ein Fehler.
 pub const SIP_VERSION: u32 = 6;
 /// Schema-Version mit Verbindungsart (`smc-config.v7`): wie Version 6 plus
-/// `transport` und `srtp` in `sip`. In Version 6 sind beide ein Fehler.
+/// `transport` (ohne Angabe TLS) und `srtp` in `sip`. In Version 6 sind beide ein Fehler.
 pub const SIP_TRANSPORT_VERSION: u32 = 7;
 const MAX_ENTRIES: usize = 20;
 const MAX_PASSWORD: usize = 1024;
@@ -338,7 +338,14 @@ pub fn parse(data: &[u8]) -> Result<ClientConfig> {
         }
         Some(s) => {
             check_password(&s.password.0)?;
-            let transport = s.transport.unwrap_or_default();
+            // Bis Version 6 gab es nur UDP.
+            let transport = s
+                .transport
+                .unwrap_or(if raw.version < SIP_TRANSPORT_VERSION {
+                    SipTransport::Udp
+                } else {
+                    SipTransport::Tls
+                });
             let account = SipAccount {
                 server: s.server,
                 port: s.port.unwrap_or(transport.default_port()),
@@ -1084,7 +1091,9 @@ mod tests {
             parse(s.as_bytes()).map(|c| c.sip.unwrap().account)
         };
         for (extra, transport, srtp, port) in [
-            ("", SipTransport::Udp, false, 5060),
+            ("", SipTransport::Tls, false, 5061),
+            (r#""srtp":true,"#, SipTransport::Tls, true, 5061),
+            (r#""transport":"udp","#, SipTransport::Udp, false, 5060),
             (r#""transport":"tcp","#, SipTransport::Tcp, false, 5060),
             (r#""transport":"tls","#, SipTransport::Tls, false, 5061),
             (
@@ -1104,7 +1113,7 @@ mod tests {
             assert_eq!((a.transport, a.srtp, a.port), (transport, srtp, port));
         }
         for extra in [
-            r#""srtp":true,"#,
+            r#""transport":"udp","srtp":true,"#,
             r#""transport":"tcp","srtp":true,"#,
             r#""transport":"TLS","#,
             r#""transport":"ws","#,
@@ -1129,6 +1138,7 @@ mod tests {
         let c = parse(sip.as_bytes()).unwrap();
         let s = c.sip.as_ref().unwrap();
         assert_eq!((s.account.port, s.password.as_str()), (5060, "pw-3"));
+        assert_eq!(s.account.transport, SipTransport::Udp);
         let mut m = Managed::default();
         let p = preview(&c, &m);
         assert_eq!(p.sip.as_ref().unwrap().server, "sip.example.org:5060");
