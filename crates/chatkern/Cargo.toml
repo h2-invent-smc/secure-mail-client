@@ -15,6 +15,10 @@ chatspeicher = { path = "../chatspeicher" }
 # bis 0704; genau festgelegt wie der Speicher.
 matrix-sdk = { version = "=0.21.0", default-features = false, features = ["e2e-encryption"] }
 matrix-sdk-base = { version = "=0.21.0", features = ["e2e-encryption"] }
+# Raumliste (Sliding Sync) und Verlauf aus demselben Projekt, gleiche Fassung.
+matrix-sdk-ui = { version = "=0.21.0", default-features = false }
+eyeball-im = { version = "0.9", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # TLS baut der Aufrufer, mit derselben Prüfung wie für Mail.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

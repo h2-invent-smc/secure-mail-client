@@ -1,5 +1,5 @@
 //! Matrix-Chat: Konto, Verbindung und Status; der Kern steht in
-//! `crates/chatkern`. Räume und Nachrichten folgen.
+//! `crates/chatkern`. Räume und Nachrichten stehen in `chat_rooms`.
 //!
 //! - Ausgeschaltet (Standard) gibt es keinen Reiter und keine Verbindung.
 //! - Der Chat verbindet sich direkt mit dem Homeserver, auch bei
@@ -79,6 +79,8 @@ pub(crate) struct ChatState {
     switching: tokio::sync::Mutex<()>,
     /// Bricht eine laufende Anmeldung ab.
     cancel: Notify,
+    /// Raumliste, geöffneter Raum und Bilder; leer, wenn nichts verbunden ist.
+    pub(crate) rooms: crate::chat_rooms::RoomState,
 }
 
 #[derive(Default)]
@@ -110,6 +112,13 @@ enum Mode {
 }
 
 impl ChatState {
+    /// Offene Verbindung; `None`, solange gesperrt oder nicht angemeldet.
+    pub(crate) fn open(&self) -> Option<Arc<Chat>> {
+        let i = self.lock();
+        let slot = &i.running.as_ref()?.chat;
+        slot.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -149,7 +158,7 @@ fn kern(e: mailkern::Error) -> String {
     e.to_string()
 }
 
-fn msg(e: chatkern::Error) -> String {
+pub(crate) fn msg(e: chatkern::Error) -> String {
     e.to_string()
 }
 
@@ -343,6 +352,7 @@ async fn stop(state: &AppState) {
         let _ = r.stop.send(true);
         let _ = r.task.await;
     }
+    state.chat.rooms.clear();
 }
 
 /// `chat`: eben angemeldete Verbindung; sonst wird sie neu geöffnet.
@@ -395,7 +405,15 @@ fn start(
                         },
                     };
                     *slot2.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&chat));
-                    let end = connection::run(&chat, &retry2, report).await;
+                    // Läuft, solange die Verbindung besteht.
+                    let list = async {
+                        crate::chat_rooms::watch(&app, &chat).await;
+                        std::future::pending::<()>().await
+                    };
+                    let end = tokio::select! {
+                        e = connection::run(&chat, &retry2, report) => e,
+                        () = list => return,
+                    };
                     if end == (End::SignedOut { keep: false }) {
                         forget_device(&st, &acc);
                         // Eigener Auftrag: `refresh` wartet auf diesen hier.

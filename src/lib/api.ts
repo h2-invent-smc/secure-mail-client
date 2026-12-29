@@ -1,5 +1,5 @@
 // Schnittstelle zum Rust-Kern. Passwörter werden nur übergeben, nie gespeichert.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface Status {
@@ -805,6 +805,73 @@ export const chatLoginCancel = () => invoke<void>("chat_login_cancel");
 export const chatLogout = () => invoke<{ settings: ChatSettings; confirmed: boolean }>("chat_logout");
 export const onChatState = (cb: (v: ChatView) => void): Promise<UnlistenFn> =>
   listen<ChatView>("chat-status", (e) => cb(e.payload));
+
+/** Der Name ist frei wählbar; eindeutig ist nur `id`. */
+export interface ChatPerson {
+  id: string;
+  name: string;
+  avatar: string | null;
+}
+export interface ChatRoom {
+  id: string;
+  name: string;
+  direct: boolean;
+  encrypted: boolean;
+  avatar: string | null;
+  invited: boolean;
+  inviter: ChatPerson | null;
+  unread: number;
+  mentioned: boolean;
+  last: { sender: string; own: boolean; text: string; unsent: boolean } | null;
+  /** Millisekunden seit 1970. */
+  time: number | null;
+}
+export interface ChatMessage {
+  kind: "message";
+  key: string;
+  sender: ChatPerson;
+  own: boolean;
+  time: number;
+  text: string;
+  style: "text" | "emote" | "notice" | "placeholder";
+  /** Nur bis zu drei Emojis. */
+  big: boolean;
+  edited: boolean;
+  reply: [name: string, text: string] | null;
+  delivery: "sent" | "sending" | "failed";
+  error: string | null;
+  seen: boolean;
+  warning: string | null;
+}
+export type ChatItem =
+  | ChatMessage
+  | { kind: "info"; key: string; time: number; text: string }
+  | { kind: "day"; key: string; time: number }
+  | { kind: "unread" | "start" | "hidden"; key: string };
+export type ChatChange =
+  | { op: "reset"; items: ChatItem[] }
+  | { op: "splice"; at: number; remove: number; items: ChatItem[] };
+
+export const chatRooms = () => invoke<ChatRoom[]>("chat_rooms");
+export const onChatRooms = (cb: (l: ChatRoom[]) => void): Promise<UnlistenFn> =>
+  listen<ChatRoom[]>("chat-rooms", (e) => cb(e.payload));
+/** Öffnet einen Raum statt des bisherigen; `cb` erhält Verlauf und Änderungen. */
+export function chatRoomOpen(room: string, cb: (c: ChatChange[]) => void): Promise<void> {
+  const changes = new Channel<ChatChange[]>();
+  changes.onmessage = cb;
+  return invoke<void>("chat_room_open", { room, changes });
+}
+export const chatRoomClose = (room: string) => invoke<void>("chat_room_close", { room });
+/** `true`: Es gibt keine älteren Nachrichten. */
+export const chatRoomOlder = (room: string) => invoke<boolean>("chat_room_older", { room });
+export const chatRoomRead = (room: string) => invoke<void>("chat_room_read", { room });
+export const chatSend = (room: string, text: string) => invoke<void>("chat_send", { room, text });
+export const chatSendRetry = (room: string, key: string) => invoke<void>("chat_send_retry", { room, key });
+export const chatSendDiscard = (room: string, key: string) => invoke<void>("chat_send_discard", { room, key });
+export const chatInviteAccept = (room: string) => invoke<void>("chat_invite_accept", { room });
+export const chatInviteDecline = (room: string) => invoke<void>("chat_invite_decline", { room });
+/** Profilbild als Bildpunkte: 96 × 96, RGBA. */
+export const chatAvatar = (uri: string) => invoke<ArrayBuffer>("chat_avatar", { uri });
 
 export const phoneStatus = () => invoke<PhoneView>("phone_status");
 export const phoneAnswer = (id: number) => invoke<void>("phone_answer", { id });

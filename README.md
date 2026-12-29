@@ -82,9 +82,18 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ### Chat (im Aufbau)
 
-![Einstellungen, Reiter Chat: Schalter „Chat anzeigen“, angemeldetes Matrix-Konto mit grünem Punkt „Chat verbunden“ und Schalter „Verbunden bleiben“ für den gesperrten Zustand](docs/bilder/chat-einstellungen.png)
+![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](docs/bilder/chat.png)
 
-- **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter. Räume und Nachrichten folgen.
+<table>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-emojis.png" alt="Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen"></td>
+<td width="50%"><img src="docs/bilder/chat-einstellungen.png" alt="Einstellungen, Reiter Chat: Schalter „Chat anzeigen“, angemeldetes Matrix-Konto mit grünem Punkt „Chat verbunden“ und Schalter „Verbunden bleiben“ für den gesperrten Zustand"></td>
+</tr>
+</table>
+
+- **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter.
+- **Räume und Direktnachrichten:** lesen, schreiben, Einladungen annehmen oder ablehnen, mit Profilbildern und Emojis (deutsche Suche). Eine Nachricht, die nicht hinausging, lässt sich erneut senden oder verwerfen.
+- **Noch nicht enthalten:** Mitteilungen, Suche, Dateien, Reaktionen und die Bestätigung von Geräten. In verschlüsselten Räumen kann die App deshalb noch nicht senden, und manche Nachrichten bleiben unlesbar.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
 - **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, ruft dann aber keine Nachrichten ab ([docs/chat.md](docs/chat.md)).
 
@@ -141,8 +150,9 @@ crates/mailkern/ Mail-, Kalender- und Kontaktkern: IMAP/SMTP, DAV, OpenPGP, Such
 crates/testserver/  Nachgestellte Mail- und DAV-Server für Tests (eigene Test-CA je Lauf)
 crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
 crates/telefon/  SIP-Telefon: Anmeldung, Anrufe, RTP, Ton
-crates/chatkern/ Matrix-Chat (im Aufbau): Anmeldung, Verbindung und Sitzung, siehe docs/chat.md
+crates/chatkern/ Matrix-Chat (im Aufbau): Verbindung, Räume und Verlauf, siehe docs/chat.md
 crates/chatspeicher/  Speicher des Matrix-SDK im Tresor
+crates/bild/     Wandelt fremde Bilder in einem eigenen Prozess um
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)
