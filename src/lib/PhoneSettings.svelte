@@ -9,8 +9,8 @@
   let settings = $state<api.PhoneSettings | null>(null);
   let devices = $state<api.PhoneDeviceList | null>(null);
   let server = $state("");
-  let port = $state<number | null>(5060);
-  let transport = $state<api.SipTransport>("udp");
+  let port = $state<number | null>(5061);
+  let transport = $state<api.SipTransport>("tls");
   let srtp = $state(false);
   let domain = $state("");
   let username = $state("");
@@ -28,8 +28,8 @@
     settings = s;
     const a = s.account;
     server = a?.server ?? "";
-    port = a?.port ?? 5060;
-    transport = a?.transport ?? "udp";
+    port = a?.port ?? 5061;
+    transport = a?.transport ?? "tls";
     srtp = a?.srtp ?? false;
     domain = a?.domain ?? "";
     username = a?.username ?? "";
@@ -167,9 +167,9 @@
         </div>
         <label>Verbindung
           <select value={transport} onchange={(e) => setTransport(e.currentTarget.value as api.SipTransport)} data-testid="telefon-verbindung">
-            <option value="udp">UDP</option>
-            <option value="tcp">TCP</option>
             <option value="tls">TLS (verschlüsselt)</option>
+            <option value="tcp">TCP</option>
+            <option value="udp">UDP</option>
           </select>
         </label>
         <label class="check">

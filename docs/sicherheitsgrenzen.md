@@ -105,8 +105,8 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 ## Telefon
 
 - SIP und Ton laufen direkt zum Anbieter, auch bei eingeschaltetem Relay (Entscheidung des Inhabers).
-  Standard ist UDP ohne Verschlüsselung. Wählbar oder vom Relay vorgegeben sind TLS für SIP und SRTP
-  für den Ton. Beides reicht bis zum Anbieter, nicht bis zur Gegenstelle.
+  Standard für neue Zugänge ist TLS für SIP; TCP und UDP ohne Verschlüsselung sind wählbar, ebenso SRTP
+  für den Ton. Ältere Zugänge und `smc-config.v6` bleiben bei UDP. Beides reicht bis zum Anbieter, nicht bis zur Gegenstelle.
 - Gewählte Verschlüsselung wird nie weggelassen: ohne gültiges Zertifikat keine Anmeldung, ohne SRTP
   kein Gespräch. Der Eintrag im Schlüsselbund ist an TLS und SRTP gebunden; eine geänderte
   `telefon.json` führt nicht zu einer unverschlüsselten Anmeldung.

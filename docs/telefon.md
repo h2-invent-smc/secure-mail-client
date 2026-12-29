@@ -5,7 +5,7 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 ## Einrichten
 
 1. Einstellungen → Telefon: Server, Benutzername oder Rufnummer und Passwort eintragen. Weicht der Benutzername der Anmeldung oder die SIP-Domain ab, stehen die Felder unter „Weitere Angaben“.
-   - **Verbindung:** UDP (Standard, Port 5060), TCP (5060) oder TLS (5061). Welche der Anbieter bietet und unter welchem Servernamen, steht in seiner Anleitung.
+   - **Verbindung:** TLS (Standard, Port 5061), TCP oder UDP (beide 5060). Welche der Anbieter bietet und unter welchem Servernamen, steht in seiner Anleitung. Vor der Einführung von TLS eingerichtete Zugänge bleiben bei UDP, bis du sie umstellst.
    - **Gespräche verschlüsseln (SRTP):** nur mit TLS. Manche Anbieter verlangen mit TLS auch SRTP; ohne scheitern dann die Anrufe.
    - Nach einem Wechsel von Server, Port oder zwischen TLS und einer anderen Verbindung ist das Passwort neu einzugeben.
 2. Mikrofon, Lautsprecher und Gerät für den Klingelton wählen. Ohne Auswahl gilt das Standardgerät des Systems.
@@ -91,7 +91,7 @@ Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern 
 ```
 
 - Pflicht sind `server`, `username` und `password`. Version 6 enthält alles aus Version 5, also auch `meetling`.
-- Verbindung und Verschlüsselung gibt es ab `smc-config.v7` (Version 6 plus zwei Felder in `sip`): `"transport": "udp" | "tcp" | "tls"` (Standard `"udp"`) und `"srtp": true` (nur mit `"tls"`). Ohne `port` gilt 5060, bei TLS 5061.
+- Verbindung und Verschlüsselung gibt es ab `smc-config.v7` (Version 6 plus zwei Felder in `sip`): `"transport": "tls" | "tcp" | "udp"` (Standard `"tls"`) und `"srtp": true` (nur mit `"tls"`). Ohne `port` gilt 5061, bei TCP und UDP 5060. Version 6 bedeutet immer UDP.
 - Nach dem Anwenden ist der Zugang schreibgeschützt; das setzt der Kern durch. Ein selbst eingetragener Zugang wird ersetzt. Tongeräte und das Verhalten bei Sperre bleiben wählbar.
 - Fehlt `sip` beim nächsten Anwenden, bleibt der Zugang erhalten und ist wieder bearbeitbar.
 - Remote-Wipe „bereitgestellte Konten“ entfernt auch diesen Zugang.
