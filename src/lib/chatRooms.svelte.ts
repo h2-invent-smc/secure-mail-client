@@ -38,6 +38,12 @@ export class RoomStore {
   /** Namen der Mitglieder, sobald sie gebraucht wurden. */
   members = $state.raw<api.ChatMembers | null>(null);
   private asking = false;
+  /** Der Detailbereich ist offen. */
+  details = $state(false);
+  /** Zählt eigene Änderungen am Raum, damit der Detailbereich neu lädt. */
+  touched = $state(0);
+  /** Gerade angelegter oder betretener Raum, der noch nicht in der Liste steht. */
+  private awaited: string | null = null;
   readonly room = $derived(this.list.find((r) => r.id === this.id) ?? null);
 
   follow(): () => void {
@@ -74,6 +80,14 @@ export class RoomStore {
     this.list = l;
     // Verlassen, abgelehnt oder abgemeldet.
     if (this.id && !l.some((r) => r.id === this.id)) this.close();
+    if (this.awaited) this.enter(this.awaited);
+  }
+
+  /** Öffnet einen Raum, sobald er in der Liste steht. */
+  enter(id: string) {
+    const there = this.list.some((r) => r.id === id && !r.invited);
+    this.awaited = there ? null : id;
+    if (there) void this.open(id);
   }
 
   /** Entwurf aus dem Tresor, wenn hier noch keiner steht. */
@@ -105,6 +119,7 @@ export class RoomStore {
 
   reset() {
     this.close();
+    this.awaited = null;
     for (const t of this.unsaved.values()) clearTimeout(t);
     this.unsaved.clear();
     this.list = [];
@@ -127,6 +142,7 @@ export class RoomStore {
   async open(id: string, at: string | null = null): Promise<void> {
     if (this.id === id && this.at === at) return;
     const n = ++this.opening;
+    this.awaited = null;
     this.id = id;
     this.at = at;
     this.items = [];

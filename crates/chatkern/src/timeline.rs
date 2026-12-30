@@ -191,6 +191,10 @@ pub struct Members {
     pub people: Vec<Person>,
     /// `@room` benachrichtigt alle; dazu braucht es ein Recht.
     pub everyone: bool,
+    /// Ich darf fremde Nachrichten löschen.
+    pub redact: bool,
+    /// Ich darf Nachrichten anheften.
+    pub pin: bool,
 }
 
 /// Geöffneter Raum.
@@ -446,12 +450,14 @@ impl Timeline {
             })
             .collect();
         people.sort_by_cached_key(|p| p.name.to_lowercase());
+        let mine = list.iter().find(|m| m.user_id() == me);
+        let can = |f: &dyn Fn(&matrix_sdk::room::RoomMember) -> bool| mine.is_some_and(f);
         Ok(Members {
             me: me.to_string(),
             people,
-            everyone: list
-                .iter()
-                .any(|m| m.user_id() == me && m.can_trigger_room_notification()),
+            everyone: can(&|m| m.can_trigger_room_notification()),
+            redact: can(&|m| m.can_redact_other()),
+            pin: can(&|m| m.can_pin_or_unpin_event()),
         })
     }
 

@@ -9,6 +9,7 @@ mod autoconfig;
 mod backup;
 mod chat;
 mod chat_files;
+mod chat_manage;
 mod chat_rooms;
 mod chat_search;
 mod chat_trust;
@@ -836,6 +837,23 @@ pub fn run() {
             chat_files::chat_pick_remove,
             chat_files::chat_drop,
             chat_files::chat_send_files,
+            chat_manage::chat_create,
+            chat_manage::chat_join,
+            chat_manage::chat_public,
+            chat_manage::chat_details,
+            chat_manage::chat_mode,
+            chat_manage::chat_keywords,
+            chat_manage::chat_keyword_set,
+            chat_manage::chat_pin,
+            chat_manage::chat_name,
+            chat_manage::chat_topic,
+            chat_manage::chat_invite,
+            chat_manage::chat_kick,
+            chat_manage::chat_ban,
+            chat_manage::chat_role,
+            chat_manage::chat_leave,
+            chat_manage::chat_at_time,
+            chat_manage::chat_direct,
             chat_trust::chat_trust,
             chat_trust::chat_devices,
             chat_trust::chat_compare_start,

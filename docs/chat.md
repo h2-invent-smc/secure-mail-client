@@ -20,6 +20,19 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 - Kann der Server Sliding Sync, kommen die neuesten Räume zuerst, sonst gleicht die App klassisch ab.
 - Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen. „Ablehnen und blockieren“ blendet die Person zugleich aus.
 
+## Räume anlegen und verwalten
+
+![Raum „Team Matrix“ mit geöffnetem Detailbereich: Thema, Mitteilungen, Sprung zu einem Datum, angeheftete Nachricht und Mitglieder mit Rollen](bilder/chat-details.png)
+
+![Dialog „Neuer Chat“, Reiter „Neuer Raum“: Name, Thema, Einladungen und Schalter für „Öffentlich“ und „Ende-zu-Ende verschlüsselt“](bilder/chat-neu.png)
+
+- **Neuer Chat** (Stift über der Raumliste): eine Person anschreiben, einen Raum anlegen oder einem beitreten. Neue Räume sind verschlüsselt, wenn man es nicht abwählt, und nur mit Einladung zugänglich. Für einen öffentlichen Raum schlägt die App keine Verschlüsselung vor, weil ohnehin jeder mitlesen kann.
+- **Beitreten** über Adresse (`#name:server`), Link (`matrix.to`, `matrix:`) oder Suche im Verzeichnis des eigenen oder eines anderen Servers. Ob ein öffentlicher Raum im Verzeichnis erscheint, entscheidet der Homeserver.
+- **Schnell wechseln:** Strg/⌘ + K, dann tippen, Pfeiltasten und Enter.
+- **Details** (Knopf oben rechts): Name und Thema, Mitglieder mit Rollen, Einladen, Entfernen, Ausschließen, angeheftete Nachrichten, Sprung zu einem Datum und Verlassen. Angeboten wird nur, was die eigene Rolle erlaubt; entscheiden muss der Homeserver. Vor dem Ausschließen, dem Vergeben der Admin-Rolle und dem Verlassen fragt die App nach.
+- **Mitteilungen je Raum:** wie im Konto, alle, Erwähnungen und Stichwörter oder stumm. Stichwörter stehen unter Einstellungen → Chat. Beides liegt im Matrix-Konto und gilt auf allen Geräten.
+- **Anheften** und fremde Nachrichten **löschen** kann, wem der Raum es erlaubt. Die Knöpfe stehen dann neben der Nachricht.
+
 ## Nachrichten
 
 - Beim Öffnen lädt die App das Ende des Verlaufs, weiter oben jeweils 40 ältere Nachrichten.
@@ -54,7 +67,7 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 - **Antworten** zitiert die Nachricht und erwähnt ihren Absender. Ein Klick auf ein Zitat springt zur Nachricht; ist sie nicht geladen, holt die App die Stelle vom Server. Esc verwirft den Bezug.
 - **Reagieren:** sechs Emojis direkt, alle anderen über „+“. Der Hinweis an einer Reaktion nennt die Personen, ein Klick setzt oder nimmt die eigene.
 - **Bearbeiten:** eigene Texte und Bildunterschriften, auch mit Pfeil nach oben im leeren Eingabefeld. Andere sehen „bearbeitet“.
-- **Löschen:** eigene Nachrichten nach Rückfrage, für alle.
+- **Löschen:** eigene Nachrichten nach Rückfrage, für alle. In der Moderation auch fremde.
 - **Tippanzeige:** Die App zeigt, wer gerade schreibt, und meldet das eigene Schreiben dem Raum, bis nach fünf Sekunden Pause, dem Senden oder Verlassen.
 
 ## Bilder, PDF und Dateien
@@ -164,6 +177,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 
 - `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Suche (`search.rs`), Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
 - `crates/chatkern/src/talk.rs`: Antworten, Reaktionen, Bearbeiten, Löschen, Tippanzeige
+- `crates/chatkern/src/manage.rs`, `src-tauri/src/chat_manage.rs`: Räume anlegen, finden und verwalten, Mitteilungen je Raum
 - `crates/chatkern/src/files.rs`, `src-tauri/src/chat_files.rs`: Dateien laden, speichern, senden
 - `crates/bild`: Bilder und PDF in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status

@@ -55,6 +55,7 @@
   let editing = $state.raw<api.ChatMessage | null>(null);
   /** Für welche Nachricht die Emoji-Auswahl offen ist. */
   let reacting = $state.raw<api.ChatMessage | null>(null);
+  export const showPerson = (p: api.ChatPerson) => (person = p);
   /** Angefangener Text, solange eine andere Nachricht bearbeitet wird. */
   let before = "";
   /** Kurz hervorgehobene Nachricht. */
@@ -287,9 +288,14 @@
     void store.act((r) => api.chatReact(r, m.key, key));
   };
 
+  async function pin(m: api.ChatMessage) {
+    const event = m.event;
+    if (event && (await store.act((r) => api.chatPin(r, event, true)))) store.touched++;
+  }
+
   /** Zeigt eine Nachricht: im geladenen Verlauf oder vom Server. */
   let fading: ReturnType<typeof setTimeout> | undefined;
-  async function show(event: string) {
+  export async function show(event: string) {
     const m = items.find((i) => i.kind === "message" && i.event === event);
     const el = m && [...(scroller?.querySelectorAll<HTMLElement>("[data-key]") ?? [])].find((e) => e.dataset.key === m.key);
     if (!el) return void store.open(id, event);
@@ -402,6 +408,9 @@
         <span class="enc"><Icon name="unlock" size="s" /> Nicht verschlüsselt</span>
       {/if}
     </div>
+    {#if !room.invited}
+      <button type="button" class="iconbtn info-btn" title="Details zum Raum" aria-label="Details zum Raum" aria-pressed={store.details} onclick={() => (store.details = !store.details)} data-testid="chat-details-knopf"><Icon name="pane" /></button>
+    {/if}
   </header>
 
   {#if room.invited}
@@ -418,7 +427,7 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="scroll" bind:this={scroller} {onscroll} tabindex="0" role="log" aria-label="Verlauf" data-testid="chat-verlauf">
+    <div class="scroll" bind:this={scroller} {onscroll} onpointerenter={() => store.loadMembers()} onfocusin={() => store.loadMembers()} tabindex="0" role="log" aria-label="Verlauf" data-testid="chat-verlauf">
       {#if store.loading || older}<div class="older"><Loading text="Nachrichten werden geladen …" /></div>{/if}
       {#each items as i, n (i.key)}
         {#if i.kind === "message"}
@@ -461,11 +470,14 @@
             {#if i.style !== "placeholder"}
               <ChatActions
                 message={i}
+                redact={store.members?.redact}
+                pin={store.members?.pin}
                 onreact={(k) => react(i, k)}
                 onmore={() => (reacting = i)}
                 onreply={() => answer(i)}
                 onedit={() => edit(i)}
                 ondelete={() => store.act((r) => api.chatDelete(r, i.key))}
+                onpin={() => pin(i)}
                 onforward={() => (forward = i)}
                 onreport={() => (report = i)}
               />
@@ -582,6 +594,7 @@
     background: var(--bg-toolbar);
   }
   .t {
+    flex: 1;
     min-width: 0;
   }
   h2 {

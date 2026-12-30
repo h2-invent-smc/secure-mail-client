@@ -20,7 +20,7 @@ vi.mock("./api", async (orig) => ({
   chatRoomClose: vi.fn(async () => {}),
   chatRoomOlder: vi.fn(async () => true),
   chatRoomRead: vi.fn(async () => {}),
-  chatMembers: vi.fn(async () => ({ me: "@ich:example.org", people: [], everyone: false })),
+  chatMembers: vi.fn(async () => ({ me: "@ich:example.org", people: [], everyone: false, redact: false, pin: false })),
   chatDraft: vi.fn(async () => ""),
   chatDraftSet: vi.fn(async () => {}),
   chatSend: vi.fn(async () => {}),
@@ -51,6 +51,7 @@ const RAUM: api.ChatRoom = {
   inviter: null,
   unread: 0,
   mentioned: false,
+  muted: false,
   last: null,
   time: 1_700_000_000_000,
 };

@@ -23,6 +23,7 @@ pub mod files;
 pub mod format;
 mod http;
 pub mod login;
+pub mod manage;
 pub mod rooms;
 pub mod search;
 pub mod talk;
@@ -38,11 +39,12 @@ use matrix_sdk::Client;
 use matrix_sdk::config::{RequestConfig, StoreConfig};
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
+use matrix_sdk::notification_settings::NotificationSettings;
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId};
 use matrix_sdk::{AuthSession, SessionMeta, SessionTokens};
 use matrix_sdk_base::crypto::CollectStrategy;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
 use tresor::Vault;
 use url::Url;
 use zeroize::Zeroizing;
@@ -123,6 +125,18 @@ pub enum Error {
         "Der Direktchat mit dieser Person ist nicht verschlüsselt. Bitte den Raum unter „Chats“ auswählen."
     )]
     OpenDirect,
+    #[error("Der Raum braucht einen Namen.")]
+    NoName,
+    #[error("Der Raum lässt sich gerade nicht anlegen.")]
+    Create,
+    #[error("Das ist keine Raumadresse, z. B. #name:example.org.")]
+    BadRoom,
+    #[error("Der Servername ist ungültig, z. B. example.org.")]
+    BadServer,
+    #[error("Das Verzeichnis dieses Servers ist nicht erreichbar.")]
+    Directory,
+    #[error("Das hat nicht geklappt. Vielleicht fehlt das Recht dazu oder die Verbindung.")]
+    Manage,
     #[error("Das Bild lässt sich nicht laden.")]
     Picture,
     #[error("Die Datei lässt sich nicht laden.")]
@@ -232,6 +246,8 @@ pub struct Chat {
     search: chatspeicher::Search,
     /// So viele Vergleiche laufen gerade über einen Raum.
     comparing: AtomicUsize,
+    /// Mitteilungsregeln des Kontos; hält sich selbst aktuell.
+    rules: OnceCell<NotificationSettings>,
 }
 
 impl Chat {
@@ -300,6 +316,7 @@ impl Chat {
             focus: watch::Sender::new(None),
             search,
             comparing: AtomicUsize::new(0),
+            rules: OnceCell::new(),
         };
         chat.check()?;
         Ok(chat)
@@ -340,6 +357,14 @@ impl Chat {
     pub fn client(&self) -> Result<&Client> {
         self.check()?;
         Ok(&self.client)
+    }
+
+    /// Mitteilungsregeln. Eine frisch geladene Fassung kennte eigene Änderungen
+    /// erst nach dem nächsten Abgleich.
+    pub(crate) async fn rules(&self) -> Result<&NotificationSettings> {
+        self.check()?;
+        let load = || self.client.notification_settings();
+        Ok(self.rules.get_or_init(load).await)
     }
 
     /// Kein Raum ist mehr geöffnet.

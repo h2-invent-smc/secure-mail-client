@@ -2,11 +2,14 @@
   // Bereich Chat (Matrix): Räume, Einladungen und der geöffnete Raum (#215).
   import { onMount, untrack } from "svelte";
   import ChatAvatar from "./ChatAvatar.svelte";
+  import ChatDetails from "./ChatDetails.svelte";
+  import ChatNew from "./ChatNew.svelte";
   import ChatSearch from "./ChatSearch.svelte";
   import ChatRoom from "./ChatRoom.svelte";
   import { RoomStore } from "./chatRooms.svelte";
   import { chat } from "./chatStore.svelte";
   import ChatStatus from "./ChatStatus.svelte";
+  import ChatSwitch from "./ChatSwitch.svelte";
   import { listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
@@ -41,6 +44,9 @@
   let kind = $state<Kind>("all");
   let filter = $state("");
   let limit = $state(PAGE);
+  let creating = $state(false);
+  let switching = $state(false);
+  let view = $state<ReturnType<typeof ChatRoom> | null>(null);
   let listEl = $state<HTMLElement | null>(null);
 
   const joined = $derived(store.list.filter((r) => !r.invited));
@@ -69,6 +75,13 @@
     kind = k;
     limit = PAGE;
   }
+  // Strg/⌘ + K, außer über einem offenen Dialog.
+  function shortcut(e: KeyboardEvent) {
+    if (e.key.toLowerCase() !== "k" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if (!chat.view.account || document.querySelector("[aria-modal=true]")) return;
+    e.preventDefault();
+    switching = true;
+  }
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     const rows = [...(listEl?.querySelectorAll<HTMLButtonElement>("button.row") ?? [])];
@@ -79,6 +92,8 @@
     next.focus();
   }
 </script>
+
+<svelte:window onkeydown={shortcut} />
 
 {#snippet row(r: (typeof store.list)[number])}
   <li>
@@ -95,6 +110,7 @@
         <span class="l1">
           <span class="name">{r.name}</span>
           {#if r.encrypted}<span class="lk" title="Verschlüsselt"><Icon name="lock" size="s" /><span class="sr-only">verschlüsselt</span></span>{/if}
+          {#if r.muted}<span class="lk" title="Stumm"><Icon name="bellOff" size="s" /><span class="sr-only">stumm</span></span>{/if}
           {#if r.time && !r.invited}<span class="when">{listDate(r.time / 1000)}</span>{/if}
         </span>
         <span class="l2">
@@ -155,6 +171,7 @@
           <span class="sr-only">Räume und Nachrichten durchsuchen</span>
           <input type="search" placeholder="Suchen" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} data-testid="chat-suchfeld" />
         </label>
+        <button type="button" class="iconbtn" title="Neuer Chat" aria-label="Neuer Chat" onclick={() => (creating = true)} data-testid="chat-neu-knopf"><Icon name="compose" /></button>
       </div>
       {#if trust.view.device === "unconfirmed"}
         <div class="confirm" role="status" data-testid="chat-unbestaetigt">
@@ -187,7 +204,14 @@
 
   <div class="main">
     {#if chat.view.account && store.room}
-      {#key `${store.room.id} ${store.at ?? ""}`}<ChatRoom {store} room={store.room} />{/key}
+      <div class="open">
+        {#key `${store.room.id} ${store.at ?? ""}`}<ChatRoom bind:this={view} {store} room={store.room} />{/key}
+        {#if store.details && !store.room.invited}
+          {#key store.room.id}
+            <ChatDetails {store} room={store.room} onshow={(e) => view?.show(e)} onperson={(p) => view?.showPerson(p)} onclose={() => (store.details = false)} />
+          {/key}
+        {/if}
+      </div>
     {:else}
       <div class="mhead" data-tauri-drag-region></div>
       <div class="empty">
@@ -203,7 +227,28 @@
   </div>
 </div>
 
+{#if creating}<ChatNew {store} onclose={() => (creating = false)} />{/if}
+{#if switching}<ChatSwitch {store} onclose={() => (switching = false)} />{/if}
+
 <style>
+  .open {
+    position: relative;
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    container-type: inline-size;
+  }
+  .open > :global(.room) {
+    flex: 1;
+  }
+  /* Zu schmal für beides: Der Detailbereich liegt über dem Verlauf. */
+  @container (max-width: 640px) {
+    .open > :global(aside) {
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: 3;
+    }
+  }
   .chat {
     display: grid;
     grid-template-columns: var(--col-sidebar) minmax(0, var(--col-list)) 0 minmax(0, 1fr);

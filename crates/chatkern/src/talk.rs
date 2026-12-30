@@ -171,12 +171,15 @@ impl Timeline {
         chat.check()
     }
 
-    /// Löscht eine eigene Nachricht für alle.
+    /// Löscht eine Nachricht für alle: eigene oder, mit dem Recht dazu, fremde.
     pub async fn delete(&self, chat: &Chat, key: &str) -> Result<()> {
         chat.check()?;
         let e = self.event(key).await?;
         if !e.is_own() {
-            return Err(Error::Change);
+            let power = self.room.power_levels_or_default().await;
+            if !power.user_can_redact_event_of_other(self.room.own_user_id()) {
+                return Err(Error::Change);
+            }
         }
         let id = e.identifier();
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.redact(&id, None));

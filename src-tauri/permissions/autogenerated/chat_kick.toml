@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-kick"
+description = "Enables the chat_kick command without any pre-configured scope."
+commands.allow = ["chat_kick"]
+
+[[permission]]
+identifier = "deny-chat-kick"
+description = "Denies the chat_kick command without any pre-configured scope."
+commands.deny = ["chat_kick"]
