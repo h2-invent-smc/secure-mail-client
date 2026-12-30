@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chatkern::alerts::Alert;
 use chatkern::rooms::{self, Room};
-use chatkern::timeline::{Change, Members, Timeline};
+use chatkern::timeline::{Change, Members, Person, Timeline};
+use chatkern::trust::{self, Known};
 use chatkern::{Chat, avatar};
 use mailkern::chat::ChatContact;
 use mailkern::store::Db;
+use serde::Serialize;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Semaphore;
@@ -19,6 +21,8 @@ use crate::{AppState, CmdResult};
 
 /// Neue Raumliste (`Vec<Room>`).
 const EVENT_ROOMS: &str = "chat-rooms";
+/// Personen mit neuer Identität im geöffneten Raum ([`Changed`]).
+const EVENT_CHANGED: &str = "chat-changed";
 /// So viele Profilbilder lädt die App gleichzeitig.
 const LOADS: usize = 4;
 
@@ -37,6 +41,12 @@ struct Inner {
     wanted: Option<String>,
     /// Eigener Prozess für fremde Bilder.
     images: Option<Arc<bild::Converter>>,
+}
+
+#[derive(Clone, Serialize)]
+struct Changed<'a> {
+    room: &'a str,
+    people: Vec<(Person, Known)>,
 }
 
 /// Der geöffnete Raum.
@@ -151,6 +161,7 @@ pub fn chat_rooms(state: State<'_, Arc<AppState>>) -> Vec<Room> {
 /// Verlauf, dann jede Änderung. `at`: Fundstelle, bei der er beginnt.
 #[tauri::command]
 pub async fn chat_room_open(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     room: String,
     at: Option<String>,
@@ -171,12 +182,19 @@ pub async fn chat_room_open(
             .await
             .map_err(msg)?,
     );
-    let (t, c2) = (Arc::clone(&timeline), Arc::clone(&c));
+    let (t, c2, r) = (Arc::clone(&timeline), Arc::clone(&c), room.clone());
     let task = tauri::async_runtime::spawn(async move {
         let send = |l: Vec<Change>| {
             let _ = changes.send(l);
         };
-        tokio::join!(t.follow(&c2, send), t.members());
+        let changed = |people| {
+            let _ = app.emit(EVENT_CHANGED, Changed { room: &r, people });
+        };
+        tokio::join!(
+            t.follow(&c2, send),
+            t.members(),
+            trust::changed(&c2, &r, changed)
+        );
     });
     let open = Open {
         room,

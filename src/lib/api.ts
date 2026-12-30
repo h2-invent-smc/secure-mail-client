@@ -938,6 +938,55 @@ export const onChatSearch = (cb: (v: ChatSearchView) => void): Promise<UnlistenF
 export const chatSearch = (text: string, room: string | null, sender: string | null) =>
   invoke<ChatHit[]>("chat_search", { text, room, sender });
 /** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
+/** Stand der Geräte und Schlüssel des eigenen Kontos. */
+export interface ChatTrust {
+  device: "unknown" | "confirmed" | "unconfirmed";
+  recovery: "unknown" | "off" | "on" | "incomplete";
+  /** Nachrichtenschlüssel liegen verschlüsselt auf dem Server. */
+  backup: boolean;
+  /** Es gibt ein anderes bestätigtes Gerät zum Vergleichen. */
+  others: boolean;
+  compare: ChatCompare | null;
+}
+export type ChatCancelled = "here" | "there" | "timeout" | "mismatch" | "elsewhere" | "other";
+/** Ein Vergleich mit einem eigenen Gerät (`own`) oder einer Person. */
+export type ChatCompare = { person: ChatPerson; own: boolean; incoming: boolean } & (
+  | { stage: "asked" | "waiting" | "matched" | "done" }
+  | { stage: "compare"; with: [string, string][] }
+  | { stage: "cancelled"; with: ChatCancelled }
+);
+export interface ChatDevice {
+  id: string;
+  name: string | null;
+  this: boolean;
+  confirmed: boolean;
+  /** Millisekunden; `null`: Der Server nennt keinen Zeitpunkt. */
+  seen: number | null;
+}
+/** `changed`: neue Identität; `broken`: dasselbe bei einer bestätigten Person. */
+export type ChatKnown = "none" | "seen" | "confirmed" | "changed" | "broken";
+export const chatTrust = () => invoke<ChatTrust>("chat_trust");
+export const onChatTrust = (cb: (v: ChatTrust) => void): Promise<UnlistenFn> => listen<ChatTrust>("chat-trust", (e) => cb(e.payload));
+export const chatDevices = () => invoke<ChatDevice[]>("chat_devices");
+/** `null`: mit den eigenen anderen Geräten. */
+export const chatCompareStart = (person: string | null) => invoke<void>("chat_compare_start", { person });
+export const chatCompareAccept = () => invoke<void>("chat_compare_accept");
+export const chatCompareAnswer = (same: boolean) => invoke<void>("chat_compare_answer", { same });
+export const chatCompareClose = () => invoke<void>("chat_compare_close");
+/** Antwort: der Wiederherstellungsschlüssel, nur dieses eine Mal. */
+export const chatRecoveryCreate = (replace: boolean) => invoke<string>("chat_recovery_create", { replace });
+export const chatRecover = (key: string) => invoke<void>("chat_recover", { key });
+export const chatReset = () => invoke<"done" | "password" | "browser">("chat_reset");
+export const chatResetFinish = (password: string | null) => invoke<void>("chat_reset_finish", { password });
+export const chatResetCancel = () => invoke<void>("chat_reset_cancel");
+export const chatKnown = (person: string) => invoke<ChatKnown>("chat_known", { person });
+export const chatKnownAccept = (person: string) => invoke<void>("chat_known_accept", { person });
+export interface ChatChanged {
+  room: string;
+  people: [ChatPerson, "changed" | "broken"][];
+}
+export const onChatChanged = (cb: (v: ChatChanged) => void): Promise<UnlistenFn> => listen<ChatChanged>("chat-changed", (e) => cb(e.payload));
+
 export const chatContacts = () => invoke<{ id: string; name: string }[]>("chat_contacts");
 /** Profilbild als Bildpunkte: 96 × 96, RGBA. */
 export const chatAvatar = (uri: string) => invoke<ArrayBuffer>("chat_avatar", { uri });

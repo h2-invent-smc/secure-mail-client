@@ -356,6 +356,22 @@
         {/if}
       {/each}
     </div>
+    {#each store.changed as [p, how] (p.id)}
+      <div class="changed" role="alert" data-testid="chat-identitaet">
+        <span>
+          <Icon name="warning" size="s" />
+          {#if how === "broken"}
+            Die Identität von <b>{p.name}</b> hat sich geändert, obwohl du sie bestätigt hattest. Verschlüsselte Nachrichten gehen erst wieder raus, wenn du entscheidest.
+          {:else}
+            Die Identität von <b>{p.name}</b> hat sich geändert. Das passiert nach dem Zurücksetzen oder wenn sich jemand anderes ausgibt.
+          {/if}
+        </span>
+        <span class="btns">
+          <button type="button" class="link" onclick={() => store.act(() => api.chatCompareStart(p.id))} data-testid="identitaet-vergleichen">Neu vergleichen</button>
+          <button type="button" class="link" onclick={() => store.act(() => api.chatKnownAccept(p.id))} data-testid="identitaet-annehmen">{how === "broken" ? "Ohne Vergleich fortfahren" : "Verstanden"}</button>
+        </span>
+      </div>
+    {/each}
     {#if missed > 0}
       <button type="button" class="jump" disabled={jumping} onclick={jump} data-testid="chat-sprung">
         <Icon name="chevronUp" size="s" /> {jumping ? "Wird geladen …" : missed === 1 ? "1 ungelesene Nachricht" : `${missed} ungelesene Nachrichten`}
@@ -451,6 +467,20 @@
     overflow-y: auto;
     padding: var(--sp-3) var(--sp-4);
     overflow-anchor: none;
+  }
+  .changed {
+    display: grid;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--line);
+    background: var(--warn-bg);
+    color: var(--warn);
+    font-size: var(--fs-s);
+    overflow-wrap: anywhere;
+  }
+  .changed .btns {
+    display: flex;
+    gap: var(--sp-3);
   }
   .older {
     display: grid;

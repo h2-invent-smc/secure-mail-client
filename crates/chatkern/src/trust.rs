@@ -14,7 +14,8 @@ use std::time::Duration;
 use futures_util::{Stream, StreamExt, stream_select};
 use matrix_sdk::encryption::backups::BackupState;
 use matrix_sdk::encryption::identities::UserIdentity;
-use matrix_sdk::encryption::recovery::{IdentityResetHandle, RecoveryError, RecoveryState};
+pub use matrix_sdk::encryption::recovery::IdentityResetHandle;
+use matrix_sdk::encryption::recovery::{RecoveryError, RecoveryState};
 use matrix_sdk::encryption::secret_storage::SecretStorageError;
 use matrix_sdk::encryption::verification::{
     CancelInfo, SasState, SasVerification, Verification, VerificationRequest,
@@ -534,13 +535,28 @@ pub async fn requests(chat: &Chat, on: impl Fn(Compare)) {
         let Some(r) = e.get_verification_request(&sender, &flow).await else {
             continue;
         };
-        if r.we_started() || !matches!(r.state(), VerificationRequestState::Requested { .. }) {
+        if !wanted(chat, &r).await || !matches!(r.state(), VerificationRequestState::Requested { .. }) {
             continue;
         }
         if let Ok(c) = Compare::new(chat, r).await {
             on(c);
         }
     }
+}
+
+/// Eigene Geräte und nicht blockierte Personen aus Direktchats. Andere könnten
+/// sonst über jeden gemeinsamen Raum ein Fenster öffnen.
+async fn wanted(chat: &Chat, r: &VerificationRequest) -> bool {
+    if r.we_started() || r.is_self_verification() {
+        return !r.we_started();
+    }
+    let who = r.other_user_id();
+    let room = r.room_id().and_then(|r| chat.client.get_room(r));
+    let direct = match room {
+        Some(r) => r.is_direct().await.unwrap_or(false),
+        None => false,
+    };
+    direct && !chat.client.is_user_ignored(who).await
 }
 
 // ---------------------------------------------------------------- Personen

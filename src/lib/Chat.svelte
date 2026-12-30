@@ -11,6 +11,7 @@
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
   import { LIST_DEFAULT, LIST_MAX, LIST_MIN, prefs } from "./prefs.svelte";
+  import { trust } from "./trustStore.svelte";
   import Splitter from "./Splitter.svelte";
 
   let {
@@ -155,6 +156,12 @@
           <input type="search" placeholder="Suchen" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} data-testid="chat-suchfeld" />
         </label>
       </div>
+      {#if trust.view.device === "unconfirmed"}
+        <div class="confirm" role="status" data-testid="chat-unbestaetigt">
+          <span><Icon name="warning" size="s" /> Dieses Gerät ist noch nicht bestätigt. Verschlüsselte Räume sind nur eingeschränkt nutzbar.</span>
+          <button type="button" class="link" onclick={() => onsettings("chat")}>Bestätigen …</button>
+        </div>
+      {/if}
       <div class="chips" role="group" aria-label="Filter">
         {#each KINDS as [k, label] (k)}
           <button type="button" class="chip" aria-pressed={kind === k} onclick={() => choose(k)}>{label}</button>
@@ -249,6 +256,15 @@
   .t span {
     font-size: var(--fs-xs);
     color: var(--text-2);
+  }
+  .confirm {
+    display: grid;
+    gap: var(--sp-1);
+    justify-items: start;
+    padding: var(--sp-2) var(--sp-4);
+    background: var(--warn-bg);
+    color: var(--warn);
+    font-size: var(--fs-s);
   }
   .search {
     display: flex;

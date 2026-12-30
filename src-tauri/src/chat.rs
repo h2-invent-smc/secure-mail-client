@@ -83,6 +83,7 @@ pub(crate) struct ChatState {
     /// Raumliste, geöffneter Raum und Bilder; leer, wenn nichts verbunden ist.
     pub(crate) rooms: crate::chat_rooms::RoomState,
     pub(crate) search: crate::chat_search::SearchState,
+    pub(crate) trust: crate::chat_trust::TrustState,
 }
 
 #[derive(Default)]
@@ -312,6 +313,7 @@ pub(crate) async fn restart(app: &AppHandle) {
     let _one = state.chat.switching.lock().await;
     stop(&state).await;
     crate::chat_rooms::gone(app);
+    crate::chat_trust::emit(app);
     switch(app, &state).await;
 }
 
@@ -365,6 +367,7 @@ async fn stop(state: &AppState) {
     }
     state.chat.rooms.clear();
     state.chat.search.clear();
+    state.chat.trust.clear();
 }
 
 /// `chat`: eben angemeldete Verbindung; sonst wird sie neu geöffnet.
@@ -442,10 +445,15 @@ fn start(
                         crate::chat_search::run(&app, &chat).await;
                         std::future::pending::<()>().await
                     };
+                    let trust = async {
+                        crate::chat_trust::run(&app, &chat).await;
+                        std::future::pending::<()>().await
+                    };
                     let end = tokio::select! {
                         e = connection::run(&chat, &retry2, report) => e,
                         () = list => return,
                         () = search => return,
+                        () = trust => return,
                     };
                     if end == (End::SignedOut { keep: false }) {
                         forget_device(&st, &acc);

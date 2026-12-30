@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let onRooms: ((l: api.ChatRoom[]) => void) | undefined;
 let onItems: ((c: api.ChatChange[]) => void) | undefined;
 
+let onChanged: ((v: api.ChatChanged) => void) | undefined;
 let onSearch: ((v: api.ChatSearchView) => void) | undefined;
 const view = (more: Partial<api.ChatSearchView["progress"]> = {}): api.ChatSearchView => ({
   settings: { range: "6", limit: "2", paused: false },
@@ -19,6 +20,13 @@ vi.mock("./api", async (orig) => ({
     onRooms = cb;
     return () => {};
   }),
+  onChatChanged: vi.fn(async (cb: (v: api.ChatChanged) => void) => {
+    onChanged = cb;
+    return () => {};
+  }),
+  chatKnown: vi.fn(async () => "seen"),
+  chatKnownAccept: vi.fn(async () => {}),
+  chatCompareStart: vi.fn(async () => {}),
   chatRoomOpen: vi.fn(),
   chatRoomClose: vi.fn(async () => {}),
   chatRoomOlder: vi.fn(async () => true),
