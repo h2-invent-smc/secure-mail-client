@@ -547,7 +547,7 @@ async fn suche_laedt_verlauf_nach_und_springt() {
     });
     let state = |what: &'static str, f: fn(&Progress) -> bool| {
         let (q, p) = (progress.clone(), progress.clone());
-        let get = move || (*q.lock().unwrap()).filter(|x| f(x));
+        let get = move || (*q.lock().unwrap()).filter(f);
         async move { wait(what, get, || format!("{:?}", p.lock().unwrap())).await }
     };
     // Angehalten lädt nichts nach.
