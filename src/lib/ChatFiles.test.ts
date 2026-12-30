@@ -27,6 +27,7 @@ vi.mock("./api", async (orig) => ({
   chatDraftSet: vi.fn(async () => {}),
   chatSend: vi.fn(async () => {}),
   chatFileView: vi.fn(),
+  chatFileKind: vi.fn(),
   chatFileSave: vi.fn(async () => ({ saved: true, path: "/tmp/Plan.pdf" })),
   chatPick: vi.fn(),
   chatPaste: vi.fn(),
@@ -106,6 +107,7 @@ beforeEach(() => {
   onItems = onFiles = undefined;
   chat.view = { enabled: true, account: true, connection: { state: "online" } };
   vi.mocked(api.chatFileView).mockImplementation(async () => pixels(2, 1, 3));
+  vi.mocked(api.chatFileKind).mockImplementation(async (_r, key) => (key === "2" ? "pdf" : "other"));
   vi.stubGlobal(
     "ImageData",
     class {
@@ -146,6 +148,17 @@ describe("Anzeigen", () => {
     expect(plan!.getByText("Plan.pdf")).toBeTruthy();
     expect(zip!.queryByTestId("datei-anzeigen")).toBeNull();
     expect(zip!.getByText("Daten.zip")).toBeTruthy();
+  });
+
+  it("der Inhalt entscheidet, nicht Name und Angaben des Absenders", async () => {
+    vi.mocked(api.chatFileKind).mockImplementation(async (_r, key) => (key === "3" ? "image" : "other"));
+    await open(msg("2", PLAN), msg("3", ZIP), msg("4", { ...ZIP, size: 90_000_000 }));
+    await waitFor(() => expect(api.chatFileView).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.chatFileView).mock.lastCall?.[1]).toBe("3");
+    const [plan, zip] = screen.getAllByTestId("chat-datei").map((e) => within(e));
+    expect(zip!.getByTestId("datei-anzeigen")).toBeTruthy();
+    expect(plan!.queryByTestId("datei-anzeigen")).toBeNull();
+    expect(plan!.getByTestId("datei-speichern")).toBeTruthy();
   });
 
   it("nicht Darstellbares wird zur Karte mit Grund", async () => {

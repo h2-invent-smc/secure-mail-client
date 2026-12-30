@@ -22,6 +22,9 @@ use crate::{Chat, Error, Result, http};
 /// So lange darf der Server zwischen zwei Stücken schweigen.
 const SILENCE: Duration = Duration::from_secs(30);
 
+/// So viele Bytes braucht [`crate::files::detect`].
+const HEAD: usize = 16;
+
 /// Grenzen eines Ladevorgangs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
@@ -44,48 +47,58 @@ pub(crate) async fn load(
     chat.bound(load).await?
 }
 
+/// Die ersten Bytes einer Datei, höchstens [`HEAD`], um ihre Art zu erkennen.
+/// Mehr lädt sie nicht; die Prüfsumme bleibt ungeprüft.
+pub(crate) async fn head(chat: &Chat, source: &MediaSource) -> Result<Vec<u8>> {
+    let request = MediaRequestParameters {
+        source: source.clone(),
+        format: MediaFormat::File,
+    };
+    let load: crate::Boxed<'_, _> = Box::pin(async {
+        if let Ok(Some(f)) = cached(chat, &request, 1_000_000).await {
+            return Ok(f[..f.len().min(HEAD)].to_vec());
+        }
+        let file = download(chat, &request, HEAD as u64, true).await?;
+        let mut out = vec![0; file.len()];
+        match source {
+            MediaSource::Plain(_) => out.copy_from_slice(&file),
+            MediaSource::Encrypted(info) => {
+                let mut from: &[u8] = &file;
+                let info = info.as_ref().clone().into();
+                let mut from =
+                    AttachmentDecryptor::new(&mut from, info).map_err(|_| Error::File)?;
+                from.read_exact(&mut out).map_err(|_| Error::File)?;
+            }
+        }
+        Ok(out)
+    });
+    let load = tokio::time::timeout(SILENCE, load);
+    chat.bound(load).await?.map_err(|_| Error::File)?
+}
+
+/// Aus dem Speicher im Tresor. Größeres als `max` liest er gar nicht erst.
+async fn cached(
+    chat: &Chat,
+    request: &MediaRequestParameters,
+    max: u64,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    match chat.media.bounded(request, max).await {
+        Ok(Some(Some(f))) => Ok(Some(Zeroizing::new(f))),
+        Ok(Some(None)) => Err(large(max)),
+        Ok(None) => Ok(None),
+        Err(_) => Err(Error::File),
+    }
+}
+
 async fn fetch(
     chat: &Chat,
     request: &MediaRequestParameters,
     max: u64,
 ) -> Result<Zeroizing<Vec<u8>>> {
-    let client = chat.client()?;
-    let stored = client.media().get_cached_media_content(request).await;
-    if let Some(f) = stored.map_err(|_| Error::File)? {
-        let f = Zeroizing::new(f);
-        return if f.len() as u64 > max {
-            Err(large(max))
-        } else {
-            Ok(f)
-        };
+    if let Some(f) = cached(chat, request, max).await? {
+        return Ok(f);
     }
-    let uri = match &request.source {
-        MediaSource::Plain(u) => u,
-        MediaSource::Encrypted(f) => &f.url,
-    };
-    let versions = client.supported_versions().await;
-    let versions = versions.map_err(|_| Error::File)?;
-    // Der Server verkleinert nur, was er lesen kann.
-    let thumbnail = match (&request.source, &request.format) {
-        (MediaSource::Plain(_), MediaFormat::Thumbnail(t)) => Some(t),
-        _ => None,
-    };
-    let (url, signed) = address(&chat.homeserver, uri, thumbnail, &versions)?;
-    let file = match get(chat, &url, signed, max).await {
-        // Abgelaufenes Token: einmal erneuern.
-        Err(Failed::Token) if signed => {
-            client
-                .refresh_access_token()
-                .await
-                .map_err(|_| Error::File)?;
-            get(chat, &url, signed, max).await
-        }
-        r => r,
-    };
-    let file = file.map_err(|f| match f {
-        Failed::Token => Error::File,
-        Failed::Other(e) => e,
-    })?;
+    let file = download(chat, request, max, false).await?;
     let file = match &request.source {
         MediaSource::Plain(_) => file,
         MediaSource::Encrypted(info) => {
@@ -100,11 +113,49 @@ async fn fetch(
     };
     chat.check()?;
     // Ohne Platz im Speicher lädt die App beim nächsten Mal neu.
-    if let Ok(store) = client.media_store().lock().await {
+    if let Ok(store) = chat.client()?.media_store().lock().await {
         let keep = IgnoreMediaRetentionPolicy::No;
         let _ = store.add_media_content(request, file.to_vec(), keep).await;
     }
     Ok(file)
+}
+
+/// Lädt vom Homeserver, noch verschlüsselt. `cut`: Nach `max` Bytes ist
+/// Schluss, statt dass Größeres ein Fehler wäre.
+async fn download(
+    chat: &Chat,
+    request: &MediaRequestParameters,
+    max: u64,
+    cut: bool,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let client = chat.client()?;
+    let uri = match &request.source {
+        MediaSource::Plain(u) => u,
+        MediaSource::Encrypted(f) => &f.url,
+    };
+    let versions = client.supported_versions().await;
+    let versions = versions.map_err(|_| Error::File)?;
+    // Der Server verkleinert nur, was er lesen kann.
+    let thumbnail = match (&request.source, &request.format) {
+        (MediaSource::Plain(_), MediaFormat::Thumbnail(t)) => Some(t),
+        _ => None,
+    };
+    let (url, signed) = address(&chat.homeserver, uri, thumbnail, &versions)?;
+    let file = match get(chat, &url, signed, max, cut).await {
+        // Abgelaufenes Token: einmal erneuern.
+        Err(Failed::Token) if signed => {
+            client
+                .refresh_access_token()
+                .await
+                .map_err(|_| Error::File)?;
+            get(chat, &url, signed, max, cut).await
+        }
+        r => r,
+    };
+    file.map_err(|f| match f {
+        Failed::Token => Error::File,
+        Failed::Other(e) => e,
+    })
 }
 
 fn large(max: u64) -> Error {
@@ -122,6 +173,7 @@ async fn get(
     url: &Url,
     signed: bool,
     max: u64,
+    cut: bool,
 ) -> std::result::Result<Zeroizing<Vec<u8>>, Failed> {
     let other = |e| Failed::Other(e);
     // Statt der Zeitgrenze der übrigen Anfragen gelten [`Bounds`].
@@ -141,7 +193,7 @@ async fn get(
         StatusCode::UNAUTHORIZED => return Err(Failed::Token),
         _ => return Err(quiet()),
     }
-    if answer.content_length().is_some_and(|l| l > max) {
+    if !cut && answer.content_length().is_some_and(|l| l > max) {
         return Err(other(large(max)));
     }
     let mut file = Zeroizing::new(Vec::new());
@@ -151,6 +203,11 @@ async fn get(
             return Ok(file);
         };
         if (file.len() + c.len()) as u64 > max {
+            if cut {
+                let left = max as usize - file.len();
+                file.extend_from_slice(&c[..left]);
+                return Ok(file);
+            }
             return Err(other(large(max)));
         }
         file.extend_from_slice(&c);
@@ -324,6 +381,32 @@ mod tests {
             assert!(sent < most + 12_000_000, "{sent}");
             let kept = chat.client.media().get_cached_media_content(&request).await;
             assert!(kept.unwrap().is_none());
+
+            if !pause.is_zero() {
+                continue;
+            }
+            // Für die Art genügt der Anfang, egal wie lang die Datei ist.
+            let first = super::head(&chat, &request.source).await.unwrap();
+            assert_eq!(first.len(), HEAD);
+            assert!(first.ends_with(&[7; 10]), "{first:?}");
+            // Nach dem Speichern liegt Größeres im Tresor; von selbst lädt der
+            // Verlauf es trotzdem nicht, auch nicht noch einmal vom Server.
+            let store = chat.client.media_store().lock().await.unwrap();
+            let keep = IgnoreMediaRetentionPolicy::No;
+            store
+                .add_media_content(&request, vec![1; 3_000_001], keep)
+                .await
+                .unwrap();
+            drop(store);
+            let r = load(&chat, &request, max).await;
+            assert!(matches!(r, Err(Error::TooLarge(3))), "{r:?}");
+            let more = Bounds {
+                bytes: 3_000_001,
+                ..max
+            };
+            assert_eq!(load(&chat, &request, more).await.unwrap().len(), 3_000_001);
+            let store = chat.client.media_store().lock().await.unwrap();
+            store.remove_media_content(&request).await.unwrap();
         }
     }
 }

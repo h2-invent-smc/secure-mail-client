@@ -111,17 +111,18 @@ pub async fn chat_search_set(
     state: State<'_, Arc<AppState>>,
     settings: SearchSettings,
 ) -> CmdResult<SearchView> {
+    // Aufräumen geht nur beim Öffnen des Speichers; ist er zu, geschieht es
+    // dann ohnehin. Gemessen wird vor dem Speichern: Scheitert das, bleibt die
+    // Einstellung, wie sie war.
+    let over = match state.chat.open() {
+        Some(c) => search::exceeds(&c, settings.limit).await.map_err(msg)?,
+        None => false,
+    };
     let text = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     chat::db(&state)?
         .run(|c| set_setting(c, KEY, &text))
         .map_err(chat::kern)?;
-    // Aufräumen geht nur beim Öffnen des Speichers; ist er zu, geschieht es
-    // dann ohnehin.
-    let used = match state.chat.open() {
-        Some(c) => search::used(&c).await.unwrap_or(0),
-        None => 0,
-    };
-    if settings.limit.exceeded(used) {
+    if over {
         chat::restart(&app).await;
     }
     state.chat.search.plan.send_replace(plan_of(settings));

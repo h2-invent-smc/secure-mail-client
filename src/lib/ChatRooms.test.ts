@@ -10,7 +10,7 @@ let onChanged: ((v: api.ChatChanged) => void) | undefined;
 let onSearch: ((v: api.ChatSearchView) => void) | undefined;
 const view = (more: Partial<api.ChatSearchView["progress"]> = {}): api.ChatSearchView => ({
   settings: { range: "6", limit: "2", paused: false },
-  progress: { since: Date.UTC(2026, 9, 5, 12), complete: false, full: false, over: false, used: 5e6, unreadable: 0, ...more },
+  progress: { since: Date.UTC(2026, 9, 5, 12), complete: false, full: false, over: false, tight: false, used: 5e6, unreadable: 0, ...more },
 });
 
 vi.mock("./api", async (orig) => ({

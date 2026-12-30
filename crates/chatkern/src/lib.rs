@@ -266,6 +266,11 @@ pub struct Chat {
     /// Geöffneter Raum: Der Abgleich holt ihn vollständig.
     focus: watch::Sender<Option<OwnedRoomId>>,
     search: chatspeicher::Search,
+    /// Beim Öffnen blieb nach dem Aufräumen mehr als das Ziel belegt.
+    tight: bool,
+    media: chatspeicher::MediaStore,
+    /// Art geladener Dateien nach ihrem Inhalt, je Adresse.
+    kinds: std::sync::Mutex<std::collections::HashMap<String, files::Kind>>,
     /// So viele Vergleiche laufen gerade über einen Raum.
     comparing: AtomicUsize,
     /// Mitteilungsregeln des Kontos; hält sich selbst aktuell.
@@ -288,10 +293,11 @@ impl Chat {
             _ => Error::Store,
         })?;
         let search = chatspeicher::Search::open(vault.clone(), session);
+        let mut tight = false;
         if let Some(max) = limit.bytes() {
             // Nur jetzt: Danach hält das SDK den Verlauf im Arbeitsspeicher.
             let trim = search.trim(max, search::goal(max)).await;
-            trim.map_err(|_| Error::Store)?;
+            tight = !trim.map_err(|_| Error::Store)?;
         }
         let http = http::builder(net.into())
             .redirect(reqwest::redirect::Policy::none())
@@ -307,7 +313,7 @@ impl Chat {
             .state_store(chatspeicher::StateStore::open(vault.clone(), session))
             .crypto_store(chatspeicher::CryptoStore::open(vault.clone(), session))
             .event_cache_store(chatspeicher::EventCacheStore::open(vault.clone(), session))
-            .media_store(media);
+            .media_store(media.clone());
         let client = Client::builder()
             .homeserver_url(homeserver)
             .disable_well_known_lookup(true)
@@ -335,6 +341,9 @@ impl Chat {
             homeserver: homeserver.clone(),
             focus: watch::Sender::new(None),
             search,
+            tight,
+            media,
+            kinds: Default::default(),
             comparing: AtomicUsize::new(0),
             rules: OnceCell::new(),
         };

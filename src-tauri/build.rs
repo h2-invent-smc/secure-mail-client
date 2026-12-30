@@ -133,6 +133,7 @@ const COMMANDS: &[&str] = &[
     "chat_search",
     "chat_search_set",
     "chat_search_state",
+    "chat_file_kind",
     "chat_file_view",
     "chat_file_save",
     "chat_pick",

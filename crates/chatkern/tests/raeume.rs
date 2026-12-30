@@ -1050,6 +1050,36 @@ async fn sperre_beendet_einen_laufenden_vergleich() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn sperre_beendet_das_annehmen_eines_vergleichs() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let one = User::new(&ca, &front, "Anna").await;
+    one.device_is(Device::Confirmed).await;
+    let (hold, held) = tokio::sync::watch::channel(false);
+    let slow = slow_front(&ca, held).await;
+    let two = one.device(&ca, &slow).await;
+    two.device_is(Device::Unconfirmed).await;
+    let a = one.ask(With::Own).await;
+    let b = two.asked().await;
+
+    hold.send(true).unwrap();
+    let (c, chat) = (b.c.clone(), two.chat.clone());
+    let step = tokio::spawn(async move { c.accept(&chat).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!step.is_finished());
+    two.vault.lock();
+    let r = tokio::time::timeout(Duration::from_secs(1), step).await;
+    assert!(matches!(r.unwrap().unwrap(), Err(Error::Locked)));
+    hold.send(false).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Der Schlüssel des zweiten Geräts kam nie an, also auch keine Symbole.
+    let l = a.stages.lock().unwrap();
+    assert!(!l.iter().any(|s| matches!(s, Stage::Compare(_))), "{l:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
 async fn sperre_beendet_laufende_aenderungen() {
     let ca = TestCa::new("Test-CA");
     let (hold, held) = tokio::sync::watch::channel(false);
@@ -1174,6 +1204,31 @@ async fn dateien_senden_laden_und_weiterleiten() {
     assert_eq!(plan.text, "");
     let odd = get(&b, "kaputt.png").await;
     assert_eq!(odd.file.unwrap().kind, Kind::Other);
+
+    // Fremde Apps nennen Falsches: Es zählt nur der Inhalt.
+    let client = anna.chat.client().unwrap();
+    let room = client.get_room(id.as_str().try_into().unwrap()).unwrap();
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0 kein ganzes Foto, aber der Anfang";
+    for (name, mime, data, kind) in [
+        ("Rechnung.pdf", "application/pdf", JPEG, Kind::Image),
+        ("Notiz.txt", "text/plain", b"%PDF-1.7 Inhalt", Kind::Pdf),
+        ("Falsch.pdf", "application/pdf", b"MZ Programm", Kind::Other),
+    ] {
+        let config = Default::default();
+        room.send_attachment(name, &mime.parse().unwrap(), data.to_vec(), config)
+            .await
+            .unwrap();
+        let m = get(&b, name).await;
+        // Zweimal: vom Server und gemerkt.
+        for _ in 0..2 {
+            let k = b.t.kind(&bernd.chat, &m.key).await.unwrap();
+            assert_eq!(k, kind, "{name}");
+        }
+        assert_eq!(&b.t.view(&bernd.chat, &m.key).await.unwrap()[..], data);
+    }
+    // Als Bild Geschicktes behält seine Art; anzeigen lässt sich nur Lesbares.
+    let k = b.t.kind(&bernd.chat, &foto.key).await.unwrap();
+    assert_eq!(k, Kind::Image);
 
     // Weiterleiten: dieselbe Datei in einem anderen Raum, ohne Absender.
     let mut create = CreateRoom::new();

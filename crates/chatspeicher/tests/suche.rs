@@ -447,3 +447,92 @@ async fn kuerzerer_zeitraum_leert_den_index() {
     assert_eq!(count(0).await, 2_500);
     assert_eq!(t.ids(room, "geändert").await, ["$n5"]);
 }
+
+/// Bricht jeden der Schritte einmal ab. Der nächste Aufruf mit demselben
+/// Zeitraum muss alles nachholen.
+#[tokio::test(flavor = "multi_thread")]
+async fn zeitraum_holt_nach_einem_fehler_alles_nach() {
+    const DAY: u64 = 86_400_000;
+    let fail = [
+        "BEFORE DELETE ON chat_search_messages WHEN OLD.time < 15 * 86400000",
+        "BEFORE INSERT ON chat_event_cache_kv WHEN NEW.key = 'smc_search_floor'",
+        "BEFORE INSERT ON chat_search_queue",
+    ];
+    // Kürzer, dann wieder länger; gestört wird jeweils ein Schritt.
+    for (since, left, steps) in [(20u64, 11, &fail[..2]), (0, 30, &fail[1..])] {
+        for step in steps {
+            let t = setup();
+            let room = room_id!("!a:example.org");
+            for n in 1..=30u64 {
+                let e = text(&format!("$n{n}"), n * DAY, &format!("Tag {n}"));
+                t.store.save_event(room, e).await.unwrap();
+            }
+            while t.search.index(1_000).await.unwrap() {}
+            if since == 0 {
+                t.search.window(20 * DAY).await.unwrap();
+            }
+            let sql = |s: String| {
+                let r = t
+                    .vault
+                    .with_chat_conn(t.session, |c| Ok(c.execute_batch(&s)?));
+                r.unwrap();
+            };
+            sql(format!(
+                "CREATE TRIGGER stoerung {step} BEGIN SELECT RAISE(ABORT, 'Test'); END"
+            ));
+            for _ in 0..2 {
+                assert!(t.search.window(since * DAY).await.is_err(), "{step}");
+            }
+            sql("DROP TRIGGER stoerung".into());
+            t.search.window(since * DAY).await.unwrap();
+            while t.search.index(1_000).await.unwrap() {}
+            assert_eq!(t.ids(room, "tag").await.len(), left, "{step}");
+            // Auch gespeichert: Neu geöffnet gilt dasselbe.
+            let s = Search::open(t.vault.clone(), t.session);
+            s.window(0).await.unwrap();
+            while s.index(1_000).await.unwrap() {}
+            assert_eq!(t.ids(room, "tag").await.len(), 30, "{step}");
+        }
+    }
+}
+
+/// Zwischen Ziel und Grenze ist das Aufräumen unvollständig, und wer nicht
+/// messen kann, meldet nie „passt“.
+#[tokio::test(flavor = "multi_thread")]
+async fn unvollstaendiges_aufraeumen_und_messfehler() {
+    let t = setup();
+    let room = room_id!("!a:example.org");
+    let mut chunk = Chunk::new_with_update_history();
+    paged(&t, room, &mut chunk, 20).await;
+    let full = t.search.used().await.unwrap();
+    assert!(t.search.exceeds(full - 1).await.unwrap());
+    assert!(!t.search.exceeds(full).await.unwrap());
+    // Die neueste Seite muss bleiben und belegt mehr als das Ziel.
+    assert!(!t.search.trim(full - 1, 1).await.unwrap());
+    assert!(!t.search.exceeds(full - 1).await.unwrap());
+    t.vault.lock();
+    assert!(t.search.exceeds(u64::MAX).await.is_err());
+}
+
+/// Gespeicherte Dateien über der Grenze kommen nicht in den Arbeitsspeicher.
+#[tokio::test(flavor = "multi_thread")]
+async fn gespeicherte_datei_nur_bis_zur_grenze() {
+    let t = setup();
+    let store = MediaStore::open(t.vault.clone(), t.session).await.unwrap();
+    let request = MediaRequestParameters {
+        source: MediaSource::Plain(mxc_uri!("mxc://example.org/a").to_owned()),
+        format: MediaFormat::File,
+    };
+    assert_eq!(store.bounded(&request, 10).await.unwrap(), None);
+    let keep = IgnoreMediaRetentionPolicy::No;
+    let data = vec![1; 1_000];
+    store
+        .add_media_content(&request, data.clone(), keep)
+        .await
+        .unwrap();
+    assert_eq!(store.bounded(&request, 999).await.unwrap(), Some(None));
+    assert_eq!(
+        store.bounded(&request, 1_000).await.unwrap(),
+        Some(Some(data))
+    );
+}

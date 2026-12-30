@@ -836,6 +836,7 @@ pub fn run() {
             chat_search::chat_search,
             chat_search::chat_search_set,
             chat_search::chat_search_state,
+            chat_files::chat_file_kind,
             chat_files::chat_file_view,
             chat_files::chat_file_save,
             chat_files::chat_pick,

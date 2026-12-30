@@ -89,13 +89,13 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 ![Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern](bilder/chat-pdf.png)
 
 - **Bilder** (PNG, JPEG, GIF, WebP) und die erste Seite eines **PDF** stehen direkt im Verlauf. Ein Klick öffnet die große Ansicht: Seiten mit Pfeiltasten oder Bild auf/ab, Größe mit `+` und `-`, schließen mit Esc.
-- Geladen wird, was in die Nähe des Fensters kommt. Dateien über 20 MB und solche ohne Angabe der Größe lädt erst ein Klick. Die große Ansicht nimmt höchstens 52 MB an, das Speichern 200 MB. Liefert der Server mehr als erlaubt, bricht das Laden an der Grenze ab. Von animierten GIF erscheint nur das erste Bild.
+- Geladen wird, was in die Nähe des Fensters kommt. Dateien über 20 MB und solche ohne Angabe der Größe lädt erst ein Klick. Die große Ansicht nimmt höchstens 52 MB an, das Speichern 200 MB. Liefert der Server mehr als erlaubt, bricht das Laden an der Grenze ab. Das gilt auch für Dateien, die schon im Tresor liegen. Von animierten GIF erscheint nur das erste Bild.
 - **Alles andere**, auch Video und Ton, erscheint mit Name und Größe zum Speichern.
 - **Speichern** erst nach dem Hinweis, dass die Datei ungeprüft ist und die Kopie unverschlüsselt außerhalb des Tresors liegt. Ort wählt der Systemdialog.
 - **Senden** über „+“, durch Ziehen in den Raum oder Einfügen eines Bilds. Bis zu zehn Dateien auf einmal, je höchstens 100 MB oder die Grenze des Homeservers. Der Text gehört zur ersten Datei.
 - Bis zum Senden liegt die Auswahl nur im Arbeitsspeicher; beim Wechsel des Raums und beim Sperren verfällt sie.
 - **Fotos gehen unverändert hinaus**, auch mit Aufnahmeort und Kameradaten, falls die Datei sie enthält.
-- Ob eine Datei Bild oder PDF ist, entscheidet ihr Inhalt, nie Name oder Endung, beim Anzeigen wie beim Senden. Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
+- Ob eine Datei Bild oder PDF ist, entscheidet ihr Inhalt, nie Name oder Endung, beim Anzeigen wie beim Senden. Bei allgemeinen Dateien lädt die App dafür nur die ersten 16 Bytes. Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
 
 ## Meetling, Termine und Kontakte
 ![Dialog „Meetling-Konferenz starten“ über dem Raum „Team Matrix“ mit der Auswahl „Meetling-Server“ und den Knöpfen „Abbrechen“ und „Anlegen und einladen“](bilder/chat-konferenz.png)
@@ -140,7 +140,7 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 
 - 1, 2 (Standard), 5, 10 GB oder alle Nachrichten. Die Grenze gilt für die ganze Datei `chat.db`: Nachrichten, Suchindex, Bilder und Verwaltungsdaten.
 - Ist sie überschritten, räumt die App beim Entsperren und beim Ändern der Einstellung auf, bis 90 % erreicht sind: zuerst Bilder und Dateien, dann die ältesten Nachrichten aller Räume und Threads. Dateien, die noch gesendet werden, bleiben. Dazwischen kann der Chat durch neue Nachrichten etwas darüber liegen.
-- Schlüssel, Raumdaten und die neuesten Nachrichten je Raum bleiben immer. Auch damit kann die Grenze überschritten sein; die Einstellungen zeigen dann einen Hinweis.
+- Schlüssel, Raumdaten und die neuesten Nachrichten je Raum bleiben immer. Auch damit kann die Grenze überschritten oder das Ziel von 90 % verfehlt sein; die Einstellungen zeigen dann einen Hinweis. Lässt sich der belegte Platz nicht messen, ändert die App die Einstellung nicht und meldet den Fehler.
 - Entferntes lädt beim Hochscrollen vom Homeserver nach. Dafür merkt sich die App dessen Marken im Verlauf. Nimmt er eine alte Marke nicht mehr an, lädt der Raum an dieser Stelle nicht weiter.
 - Das Laden für die Suche hält bei 90 % der Grenze an.
 

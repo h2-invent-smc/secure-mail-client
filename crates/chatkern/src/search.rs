@@ -92,7 +92,7 @@ pub enum Limit {
 
 impl Limit {
     /// Belegt der Chat mehr als erlaubt?
-    pub fn exceeded(self, used: u64) -> bool {
+    fn exceeded(self, used: u64) -> bool {
         self.bytes().is_some_and(|l| used > l)
     }
 
@@ -136,6 +136,9 @@ pub struct Progress {
     /// Der Chat belegt mehr als die Grenze: Was immer bleibt, braucht mehr, oder
     /// seit dem Entsperren kam viel dazu.
     pub over: bool,
+    /// Das Aufräumen beim Entsperren kam nicht bis zum Ziel: Was immer bleibt,
+    /// belegt mehr.
+    pub tight: bool,
     /// Belegter Platz in Bytes.
     pub used: u64,
     /// Nachrichten im Zeitraum, für die der Schlüssel fehlt.
@@ -251,11 +254,6 @@ pub async fn run(chat: &Chat, plan: watch::Receiver<Plan>, on: impl Fn(Progress)
     let Some(cache) = client.event_cache() else {
         return;
     };
-    let news = cache.subscribe_to_room_generic_updates();
-    let since = plan.borrow().range.since().unwrap_or(0);
-    if chat.search.window(since).await.is_err() {
-        return;
-    }
     let last = Mutex::new(None);
     // Nur Änderungen melden.
     let report = |p: Progress| {
@@ -265,9 +263,18 @@ pub async fn run(chat: &Chat, plan: watch::Receiver<Plan>, on: impl Fn(Progress)
             on(p);
         }
     };
-    tokio::select! {
-        _ = follow(chat, news) => {}
-        _ = load(chat, plan, &report) => {}
+    // Nach einem Fehler des Speichers, z. B. bei voller Platte, geht es später
+    // weiter, solange der Tresor offen ist.
+    while chat.check().is_ok() {
+        let news = cache.subscribe_to_room_generic_updates();
+        let since = plan.borrow().range.since().unwrap_or(0);
+        if chat.search.window(since).await.is_ok() {
+            tokio::select! {
+                _ = follow(chat, news) => {}
+                _ = load(chat, plan.clone(), &report) => {}
+            }
+        }
+        let _ = chat.bound(tokio::time::sleep(RETRY)).await;
     }
 }
 
@@ -275,6 +282,15 @@ pub async fn run(chat: &Chat, plan: watch::Receiver<Plan>, on: impl Fn(Progress)
 /// veraltet sein.
 pub async fn used(chat: &Chat) -> Result<u64> {
     chat.search.used().await.map_err(|_| Error::Locked)
+}
+
+/// Belegt der Chat jetzt mehr als `limit`? Lässt sich das nicht messen, ist es
+/// ein Fehler.
+pub async fn exceeds(chat: &Chat, limit: Limit) -> Result<bool> {
+    match limit.bytes() {
+        Some(l) => chat.search.exceeds(l).await.map_err(|_| Error::Store),
+        None => Ok(false),
+    }
 }
 
 /// Trägt Neues in den Index ein.
@@ -331,6 +347,7 @@ async fn load(chat: &Chat, mut plan: watch::Receiver<Plan>, on: &impl Fn(Progres
             complete: gaps.is_empty(),
             full: full && !gaps.is_empty(),
             over: p.limit.exceeded(used),
+            tight: chat.tight && full,
             used,
             unreadable: unreadable.map_err(|_| Error::Locked)?,
         });

@@ -144,6 +144,24 @@ pub async fn chat_file_view(
     Ok(answer(&p, kind == Some(Kind::Pdf)))
 }
 
+/// Art einer Datei nach ihrem Inhalt; lädt dafür nur die ersten Bytes.
+#[tauri::command]
+pub async fn chat_file_kind(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+) -> CmdResult<Kind> {
+    let (c, t) = opened(&state, &room)?;
+    let _one = state
+        .chat
+        .files
+        .loads
+        .acquire()
+        .await
+        .map_err(|_| msg(chatkern::Error::File))?;
+    t.kind(&c, &key).await.map_err(msg)
+}
+
 /// Speichert die Datei einer Nachricht; der Kern öffnet den Dialog.
 #[tauri::command]
 pub async fn chat_file_save(

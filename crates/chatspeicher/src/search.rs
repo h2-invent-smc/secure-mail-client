@@ -5,7 +5,7 @@
 //! deren Schlüssel erst später kommt, und keine gelöschten.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use matrix_sdk_base::deserialized_responses::TimelineEvent;
 use matrix_sdk_base::linked_chunk::LinkedChunkId;
@@ -43,8 +43,16 @@ pub const MARK: (char, char) = ('\u{2}', '\u{3}');
 #[derive(Clone)]
 pub struct Search {
     db: Db,
-    /// Älteres nimmt der Index nicht auf, siehe [`Search::window`].
-    floor: Arc<Mutex<Option<u64>>>,
+    window: Arc<Mutex<Window>>,
+}
+
+/// Stand von [`Search::window`].
+#[derive(Default)]
+struct Window {
+    /// Älteres nimmt der Index nicht auf.
+    floor: Option<u64>,
+    /// Für `floor` ist alles entfernt und vorgemerkt.
+    done: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -85,7 +93,7 @@ impl Search {
     pub fn open(vault: Arc<Vault>, session: u64) -> Self {
         Search {
             db: Db::new(vault, session),
-            floor: Arc::default(),
+            window: Arc::default(),
         }
     }
 
@@ -111,22 +119,35 @@ impl Search {
     }
 
     fn floor(&self) -> Option<u64> {
-        *self.floor.lock().unwrap_or_else(|e| e.into_inner())
+        self.state().floor
+    }
+
+    fn state(&self) -> MutexGuard<'_, Window> {
+        self.window.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Beschränkt den Index auf Nachrichten ab `since` (Millisekunden): Ältere
     /// Einträge verschwinden, und nach einer Verlängerung merkt er fehlende
     /// vor. Die Nachrichten selbst bleiben. Gleichzeitig darf nur [`index`]
-    /// laufen, kein zweiter Aufruf.
+    /// laufen, kein zweiter Aufruf. Nach einem Fehler holt der nächste Aufruf
+    /// alles Fehlende nach.
     ///
     /// [`index`]: Search::index
     pub async fn window(&self, since: u64) -> Result<()> {
         let since = since - since % DAY;
-        if self.floor() == Some(since) {
-            return Ok(());
-        }
-        // Ab jetzt nimmt der Index nichts Älteres mehr auf.
-        *self.floor.lock().unwrap_or_else(|e| e.into_inner()) = Some(since);
+        let again = {
+            let mut w = self.state();
+            let same = w.floor == Some(since);
+            if same && w.done {
+                return Ok(());
+            }
+            // Ab jetzt nimmt der Index nichts Älteres mehr auf.
+            *w = Window {
+                floor: Some(since),
+                done: false,
+            };
+            same
+        };
         let done = self.run(|c| floor(c)).await?;
         if since > done {
             // Erst merken, dann entfernen: Nach einem Abbruch dazwischen darf
@@ -174,10 +195,11 @@ impl Search {
             }
             self.run(move |c| set_floor(c, since)).await?;
         }
-        if removed > 0 {
+        if removed > 0 || again {
             self.tidy().await?;
             self.shrink().await?;
         }
+        self.state().done = true;
         Ok(())
     }
 
@@ -226,6 +248,12 @@ impl Search {
     /// Belegter Platz in Bytes, ohne freie Seiten.
     pub async fn used(&self) -> Result<u64> {
         self.run(|c| used(c)).await
+    }
+
+    /// Belegt die Datenbank jetzt mehr als `limit`? Ein Messfehler ist ein
+    /// Fehler, nie ein Nein.
+    pub async fn exceeds(&self, limit: u64) -> Result<bool> {
+        Ok(self.used().await? > limit)
     }
 
     /// Verkleinert die Datenbank auf `goal`, wenn sie mehr als `limit` belegt:
