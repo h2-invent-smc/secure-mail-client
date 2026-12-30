@@ -5,7 +5,7 @@ Konferenzen einer Meetling-Installation (jitsi-admin) lassen sich in Kalenderter
 ## Bedienung
 
 1. Einstellungen → Meetling: Adresse der Installation eingeben und anmelden. Es öffnet sich ein eigenes Fenster mit der gewohnten Anmeldung, auch mit SSO und zweitem Faktor.
-2. Termin anlegen oder bearbeiten und den Knopf „Meetling-Konferenz“ einschalten. Er ist standardmäßig aus; ohne ihn entsteht keine Konferenz. Bei mehreren Servern erscheint eine Auswahl. Ohne Anmeldung steht dort „Bei Meetling anmelden“, die Eingaben im Termin bleiben dabei erhalten.
+2. Termin anlegen oder bearbeiten und den Knopf „Meetling-Konferenz“ einschalten. Er ist standardmäßig aus; ohne ihn entsteht keine Konferenz. Darunter steht, auf welchem Server sie entsteht. Bei mehreren Servern ist keiner vorgewählt; ohne Wahl wird der Termin nicht gespeichert. Ohne Anmeldung steht dort „Bei Meetling anmelden“, die Eingaben im Termin bleiben dabei erhalten.
 3. Termin speichern. Dabei entsteht die Konferenz: Teilnahmelink, Einwahl und Bearbeitungslink kommen in die Notiz, „Meetling Konferenz“ in den Ort, falls er leer ist. Eingeladene erhalten den Link mit der Einladung.
 4. Teilnehmen: „Öffnen“ unter „Links in diesem Termin“ startet die Konferenz im Browser des Systems.
 

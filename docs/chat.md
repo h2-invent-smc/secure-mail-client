@@ -98,9 +98,9 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 - Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
 
 ## Meetling, Termine und Kontakte
-![Dialog „Meetling-Konferenz starten“ über dem Raum „Team Matrix“ mit den Knöpfen „Abbrechen“ und „Anlegen und einladen“](bilder/chat-konferenz.png)
+![Dialog „Meetling-Konferenz starten“ über dem Raum „Team Matrix“ mit der Auswahl „Meetling-Server“ und den Knöpfen „Abbrechen“ und „Anlegen und einladen“](bilder/chat-konferenz.png)
 
-- **Meetling-Konferenz:** Das Kamerasymbol im Kopf des Raums legt nach Rückfrage eine Konferenz an und schickt Link und Einwahl in den Raum. Der Bearbeitungslink für Moderatoren geht nie hinaus. Das Symbol erscheint nur mit einer Anmeldung bei [Meetling](meetling.md).
+- **Meetling-Konferenz:** Das Kamerasymbol im Kopf des Raums fragt, auf welchem Meetling-Server die Konferenz entstehen soll, legt sie an und schickt Link und Einwahl in den Raum. Bei mehreren Servern ist keiner vorgewählt. Der Bearbeitungslink für Moderatoren geht nie hinaus. Das Symbol erscheint nur mit einer Anmeldung bei [Meetling](meetling.md).
 - **Termin aus einer Nachricht:** Das Kalendersymbol neben einer Nachricht öffnet einen neuen Termin. Titel ist die erste Zeile; Text, Absender und Raum stehen in der Notiz. Gespeichert wird erst auf Klick. Dann liegt der Text auf dem Kalenderserver, auch wenn der Raum verschlüsselt ist.
 - **Direkt schreiben:** In Kontakten mit Matrix-Adresse öffnet das Chatsymbol den Direktchat. Gibt es keinen, legt die App einen verschlüsselten an und lädt die Person ein.
 

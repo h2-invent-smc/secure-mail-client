@@ -150,6 +150,24 @@ describe("Meetling-Konferenz", () => {
     expect(api.chatSend).toHaveBeenCalledTimes(2);
   });
 
+  it("fragt bei mehreren Servern, welcher es sein soll", async () => {
+    vi.mocked(api.meetlingServers).mockResolvedValueOnce([
+      { id: "1", name: "Haupt" },
+      { id: "2", name: "Zweit" },
+    ]);
+    await start();
+    await fireEvent.click(screen.getByText("Team"));
+    await fireEvent.click(await screen.findByTestId("chat-konferenz"));
+    const wahl = (await screen.findByTestId("konferenz-server")) as HTMLSelectElement;
+    const yes = screen.getByTestId("konferenz-ja") as HTMLButtonElement;
+    expect(wahl.selectedOptions[0]!.textContent).toBe("Bitte wählen");
+    expect(yes.disabled).toBe(true);
+    await fireEvent.change(wahl, { target: { value: "2" } });
+    await waitFor(() => expect(yes.disabled).toBe(false));
+    await fireEvent.click(yes);
+    await waitFor(() => expect(api.meetlingCreate).toHaveBeenCalledExactlyOnceWith("2"));
+  });
+
   it("fehlt ohne Anmeldung bei Meetling", async () => {
     vi.mocked(api.meetlingGet).mockResolvedValueOnce({ url: null, name: null, window: true });
     await start();
