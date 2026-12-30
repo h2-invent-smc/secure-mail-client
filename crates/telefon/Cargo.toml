@@ -25,6 +25,12 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["net", "time", "rt", "macros", "sync"] }
 tokio-util = "0.7"
 zeroize = "1.8"
+# Ende-zu-Ende: Schlüsseltausch (Olm) und Vergleichscode (SAS), wie im Chat.
+vodozemac = "0.12"
+# Ende-zu-Ende: Ton (SFrame, RFC 9605), Rechenteil aus `ring`.
+sframe = "2.1"
+# SHA-256 für die Festlegung beim Vergleichscode; über rustls ohnehin dabei.
+ring = "0.17"
 
 [dev-dependencies]
 testserver = { path = "../testserver" }
