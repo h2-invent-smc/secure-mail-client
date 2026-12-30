@@ -747,8 +747,10 @@ pub async fn chat_relay_set(
 pub struct ChatServer {
     homeserver: String,
     user: Option<String>,
-    /// Anmeldung im Browser, sonst mit Passwort.
+    /// Anmeldung im Browser möglich.
     browser: bool,
+    /// Anmeldung mit Passwort möglich.
+    password: bool,
 }
 
 /// Eingabe oder, wenn vorgegeben, der Homeserver des Relays.
@@ -788,7 +790,8 @@ pub async fn chat_find(state: State<'_, Arc<AppState>>, input: String) -> CmdRes
         user: s
             .user
             .or_else(|| Some(typed.to_owned()).filter(|t| t.starts_with('@'))),
-        browser: s.method == Method::Browser,
+        browser: matches!(s.method, Method::Browser | Method::Choice),
+        password: matches!(s.method, Method::Password | Method::Choice),
     })
 }
 

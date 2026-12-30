@@ -8,7 +8,16 @@
 
 1. Einstellungen → Chat → „Chat anzeigen“. Standard ist aus: kein Reiter, keine Verbindung.
 2. Matrix-Adresse (`@name:example.org`) oder Server eingeben. Die App sucht den Homeserver über `/.well-known/matrix/client`.
-3. Bietet der Server OAuth 2.0 an, öffnet sich der Browser; sonst fragt die App Benutzername und Passwort ab. Server, die nur das ältere SSO anbieten, gehen nicht.
+3. Je nach Server:
+   - OAuth 2.0 oder nur SSO (z. B. Synapse mit Keycloak): Der Browser öffnet sich.
+   - SSO und Passwort: Auswahl zwischen „Im Browser anmelden“ und Benutzername mit Passwort.
+   - Nur Passwort: Benutzername und Passwort.
+
+![Einstellungen, Reiter Chat: Anmeldung mit dem Knopf „Im Browser anmelden“ und darunter Benutzername und Passwort](bilder/chat-anmeldung.png)
+
+Meldet die App, dass kein Matrix-Server zu finden ist, fehlt meist der Eintrag auf der Domain. Dann die Adresse des Homeservers eingeben, z. B. `matrix.example.org`, oder unter `https://example.org/.well-known/matrix/client` eintragen: `{"m.homeserver": {"base_url": "https://matrix.example.org"}}`.
+
+Mit SSO lässt sich die digitale Identität nur in einer anderen App zurücksetzen, wenn der Server dafür kein Passwort zulässt.
 
 Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Chat-Daten auf dem Gerät. Ausschalten trennt nur die Verbindung. Ist die Sitzung abgelaufen, meldet man sich mit demselben Konto neu an und behält die Daten; hat der Server das Gerät gelöscht, beginnt der Chat neu.
 
