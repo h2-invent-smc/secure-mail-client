@@ -2,6 +2,9 @@
 // solange der Bereich Chat angezeigt wird; eine Sperre verwirft ihn.
 import * as api from "./api";
 
+/** So lange nach dem letzten Zeichen speichert die App den Entwurf. */
+const DRAFT_DELAY = 600;
+
 /** Wendet Änderungen aus dem Kern der Reihe nach an. */
 export function applyChanges(items: api.ChatItem[], changes: api.ChatChange[]): api.ChatItem[] {
   let out = [...items];
@@ -19,8 +22,9 @@ export class RoomStore {
   items = $state.raw<api.ChatItem[]>([]);
   loading = $state(false);
   error = $state("");
-  /** Angefangene Nachrichten je Raum. */
+  /** Angefangene Nachrichten je Raum; der Kern legt sie in den Tresor. */
   readonly drafts = new Map<string, string>();
+  private readonly unsaved = new Map<string, ReturnType<typeof setTimeout>>();
   readonly room = $derived(this.list.find((r) => r.id === this.id) ?? null);
 
   follow(): () => void {
@@ -47,8 +51,37 @@ export class RoomStore {
     if (this.id && !l.some((r) => r.id === this.id)) this.close();
   }
 
+  /** Entwurf aus dem Tresor, wenn hier noch keiner steht. */
+  async loadDraft(id: string): Promise<string> {
+    const known = this.drafts.get(id);
+    if (known !== undefined) return known;
+    const text = await api.chatDraft(id).catch(() => null);
+    if (text === null) return "";
+    // Inzwischen kann schon getippt worden sein.
+    if (!this.drafts.has(id)) this.drafts.set(id, text);
+    return this.drafts.get(id) ?? "";
+  }
+
+  setDraft(id: string, text: string) {
+    if ((this.drafts.get(id) ?? "") === text) return;
+    this.drafts.set(id, text);
+    clearTimeout(this.unsaved.get(id));
+    this.unsaved.set(id, setTimeout(() => this.saveDraft(id), DRAFT_DELAY));
+  }
+
+  /** Speichert sofort, was noch wartet. */
+  saveDraft(id: string) {
+    const waiting = this.unsaved.get(id);
+    if (waiting === undefined) return;
+    clearTimeout(waiting);
+    this.unsaved.delete(id);
+    void api.chatDraftSet(id, this.drafts.get(id) ?? "").catch(() => {});
+  }
+
   reset() {
     this.close();
+    for (const t of this.unsaved.values()) clearTimeout(t);
+    this.unsaved.clear();
     this.list = [];
     this.drafts.clear();
     this.pictures.clear();

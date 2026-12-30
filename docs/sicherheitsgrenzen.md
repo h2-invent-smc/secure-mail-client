@@ -126,8 +126,11 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 
 - Der Chat verbindet sich direkt mit dem Homeserver, auch bei eingeschaltetem Relay (Entscheidung des
   Inhabers). Der Homeserver sieht die IP-Adresse des Geräts.
-- Gesperrt bleibt er verbunden (abschaltbar), prüft aber nur, ob die Sitzung noch gilt. Nachrichten
-  und Schlüssel ruft er nicht ab. Dafür liest der Kern gesperrt das Token aus dem Schlüsselbund;
+- Gesperrt bleibt er verbunden (abschaltbar) und prüft jede Minute, ob die Sitzung noch gilt. Für
+  Mitteilungen fragt er dabei die letzten drei Einträge von `/notifications` ab (getrennt
+  abschaltbar). Die Antwort kann Text aus unverschlüsselten Räumen enthalten; ausgewertet werden nur
+  Zeit und Gelesen-Status, gespeichert und angezeigt wird davon nichts. Schlüssel ruft er nicht ab.
+  Dafür liest der Kern gesperrt das Token aus dem Schlüsselbund;
   Homeserver, Matrix-Adresse und Gerätekennung liegen außerhalb des Tresors in `chat.json`.
 - Das Token ist im Schlüsselbund an Homeserver, Nutzer und Gerät gebunden. Eine geänderte `chat.json`
   schickt es an keinen anderen Server.
@@ -137,6 +140,10 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bilddecoder bliebe aus dem
   Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems fehlt.
 - Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.
+- Entsperrt zeigt das System in Mitteilungen Absender, Raum und Textanfang auch aus verschlüsselten
+  Räumen. Der Text liegt dann in der Mitteilungszentrale des Systems, außerhalb des Tresors.
+- Eine Meldung schickt die Begründung und die Kennung der Nachricht an den Homeserver, nicht den
+  entschlüsselten Text.
 - Einzelheiten: [chat.md](chat.md).
 
 ## Relay (#184, Relay #28/#29)

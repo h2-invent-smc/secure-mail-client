@@ -18,6 +18,8 @@
   let askLogout = $state(false);
   let error = $state("");
   let info = $state("");
+  /** `null`: noch nicht geladen, z. B. ohne Verbindung. */
+  let blocked = $state<string[] | null>(null);
 
   const account = $derived(settings?.account ?? null);
   const expired = $derived(chat.view.connection.state === "failed" && chat.view.connection.reason === "signedOut");
@@ -45,6 +47,19 @@
   onDestroy(() => {
     if (signingIn) void api.chatLoginCancel();
   });
+
+  $effect(() => {
+    if (chat.view.connection.state !== "online" || !account) return;
+    void api
+      .chatBlocked()
+      .then((l) => (blocked = l))
+      .catch(() => {});
+  });
+  const unblock = (id: string) =>
+    run(async () => {
+      await api.chatBlock(id, false);
+      blocked = (blocked ?? []).filter((b) => b !== id);
+    });
 
   const setEnabled = (on: boolean) => run(async () => apply(await api.chatEnabledSet(on)));
   const setLocked = (on: boolean) => run(async () => apply(await api.chatLockedSet(on)));
@@ -193,6 +208,16 @@
       </p>
     </section>
   {/if}
+  {#if settings?.enabled && account && blocked?.length}
+    <section class="card" aria-labelledby="chat-blockiert-titel">
+      <h2 id="chat-blockiert-titel">Blockierte Personen</h2>
+      <ul>
+        {#each blocked as id (id)}
+          <li><span>{id}</span><button type="button" class="secondary" disabled={busy} onclick={() => unblock(id)} aria-label={`Blockierung von ${id} aufheben`} data-testid="chat-freigeben">Aufheben</button></li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if info}<p class="hint" role="status">{info}</p>{/if}
 </div>
@@ -227,6 +252,20 @@
     gap: var(--sp-2);
     font-size: var(--fs-base);
     color: var(--text);
+  }
+  ul {
+    display: grid;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    overflow-wrap: anywhere;
   }
   .managed {
     padding: var(--sp-2) var(--sp-3);

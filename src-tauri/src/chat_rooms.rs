@@ -4,8 +4,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use chatkern::alerts::Alert;
 use chatkern::rooms::{self, Room};
-use chatkern::timeline::{Change, Timeline};
+use chatkern::timeline::{Change, Members, Timeline};
 use chatkern::{Chat, avatar};
 use mailkern::chat::ChatContact;
 use mailkern::store::Db;
@@ -43,6 +44,14 @@ struct Open {
     room: String,
     timeline: Arc<Timeline>,
     task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl Open {
+    /// Hält fest, bis wohin gelesen ist.
+    fn leave(self) {
+        let t = Arc::clone(&self.timeline);
+        tauri::async_runtime::spawn(async move { t.leave().await });
+    }
 }
 
 impl Drop for Open {
@@ -94,6 +103,19 @@ pub(crate) async fn watch(app: &AppHandle, chat: &Chat) {
     .await;
 }
 
+/// Zeigt eine Systemmeldung, außer der Raum liegt gerade offen vorn. `session`:
+/// Nach einer Sperre erscheint nichts mehr aus der alten Sitzung.
+pub(crate) fn announce(app: &AppHandle, session: u64, a: Alert) {
+    let state = app.state::<Arc<AppState>>();
+    let front = app
+        .get_webview_window("main")
+        .is_some_and(|w| w.is_focused().unwrap_or(false));
+    if front && state.chat.rooms.lock().wanted.as_ref() == Some(&a.room) {
+        return;
+    }
+    crate::notify::new_chat(app, session, &a);
+}
+
 fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
     state
         .chat
@@ -131,7 +153,9 @@ pub async fn chat_room_open(
     let c = chat(&state)?;
     let opening = {
         let mut i = state.chat.rooms.lock();
-        i.open = None;
+        if let Some(o) = i.open.take() {
+            o.leave();
+        }
         i.wanted = Some(room.clone());
         i.opening += 1;
         i.opening
@@ -166,7 +190,9 @@ pub async fn chat_room_open(
 pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
     let mut i = state.chat.rooms.lock();
     if i.wanted.as_ref() == Some(&room) {
-        i.open = None;
+        if let Some(o) = i.open.take() {
+            o.leave();
+        }
         i.wanted = None;
         i.opening += 1;
     }
@@ -225,6 +251,59 @@ pub async fn chat_invite_accept(state: State<'_, Arc<AppState>>, room: String) -
 pub async fn chat_invite_decline(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<()> {
     let c = chat(&state)?;
     rooms::decline(&c, &room).await.map_err(msg)
+}
+
+/// Wen eine Nachricht im geöffneten Raum erwähnen kann.
+#[tauri::command]
+pub async fn chat_members(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<Members> {
+    let (c, t) = opened(&state, &room)?;
+    t.people(&c).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_draft(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<String> {
+    let (c, t) = opened(&state, &room)?;
+    t.draft(&c).await.map_err(msg)
+}
+
+/// Speichert den Entwurf eines Raums, auch wenn er nicht mehr geöffnet ist.
+#[tauri::command]
+pub async fn chat_draft_set(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    text: String,
+) -> CmdResult<()> {
+    let c = chat(&state)?;
+    rooms::set_draft(&c, &room, &text).await.map_err(msg)
+}
+
+/// Meldet eine Nachricht dem Betreiber des eigenen Servers.
+#[tauri::command]
+pub async fn chat_report(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    reason: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.report(&c, &key, &reason).await.map_err(msg)
+}
+
+/// Matrix-Adressen der blockierten Personen.
+#[tauri::command]
+pub async fn chat_blocked(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<String>> {
+    let c = chat(&state)?;
+    rooms::blocked(&c).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_block(
+    state: State<'_, Arc<AppState>>,
+    person: String,
+    on: bool,
+) -> CmdResult<()> {
+    let c = chat(&state)?;
+    rooms::block(&c, &person, on).await.map_err(msg)
 }
 
 /// Leitet eine Textnachricht aus dem geöffneten Raum weiter: in einen Raum

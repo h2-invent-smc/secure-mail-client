@@ -2,6 +2,7 @@
   // Person aus dem Chat: Name, Matrix-Adresse und Übernahme ins Adressbuch.
   import { onMount } from "svelte";
   import * as api from "./api";
+  import { focusNow } from "./focus";
   import ChatAvatar from "./ChatAvatar.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
   import { copyText } from "./clipboard";
@@ -11,6 +12,10 @@
 
   let known = $state<string[]>([]);
   let saving = $state(false);
+  let blocked = $state(false);
+  let asking = $state(false);
+  let busy = $state(false);
+  let error = $state("");
 
   /** Bei gleichen Namen hängt der Kern die Adresse an. */
   const name = $derived(person.name === person.id ? "" : person.name.replace(` (${person.id})`, ""));
@@ -20,7 +25,27 @@
       .chatContacts()
       .then((l) => (known = l.filter((c) => c.id === person.id).map((c) => c.name)))
       .catch(() => {});
-  onMount(load);
+  onMount(() => {
+    void load();
+    void api
+      .chatBlocked()
+      .then((l) => (blocked = l.includes(person.id)))
+      .catch(() => {});
+  });
+
+  async function block(on: boolean) {
+    busy = true;
+    error = "";
+    try {
+      await api.chatBlock(person.id, on);
+      blocked = on;
+      asking = false;
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
 
   function key(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
@@ -33,7 +58,7 @@
   <SaveContact {name} chat={person.id} onclose={onclose} />
 {:else}
   <div class="modal-backdrop" role="presentation">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="person-titel" tabindex="-1" onkeydown={key} data-testid="chat-person">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="person-titel" tabindex="-1" use:focusNow onkeydown={key} data-testid="chat-person">
       <div class="who">
         <ChatAvatar {store} id={person.id} name={person.name} uri={person.avatar} />
         <div>
@@ -46,10 +71,19 @@
       {:else}
         <p class="hint">Name und Bild sind frei wählbar. Eindeutig ist nur die Matrix-Adresse.</p>
       {/if}
+      {#if blocked}<p role="status">Blockiert. Du siehst keine Nachrichten und Einladungen dieser Person.</p>{/if}
+      {#if asking}<p>Nach dem Blockieren siehst du keine Nachrichten und Einladungen dieser Person mehr, auf allen deinen Geräten. Sie erfährt davon nichts.</p>{/if}
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
-        <!-- svelte-ignore a11y_autofocus -->
-        {#if !known.length}<button type="button" autofocus onclick={() => (saving = true)} data-testid="person-speichern">Im Adressbuch speichern</button>{/if}
+            {#if !known.length}<button type="button" onclick={() => (saving = true)} data-testid="person-speichern">Im Adressbuch speichern</button>{/if}
         <button type="button" class="secondary" onclick={() => copyText(person.id, "Adresse")}>Adresse kopieren</button>
+        {#if blocked}
+          <button type="button" class="secondary" disabled={busy} onclick={() => block(false)} data-testid="person-freigeben">Blockierung aufheben</button>
+        {:else if asking}
+          <button type="button" class="danger" disabled={busy} onclick={() => block(true)} data-testid="person-blockieren-ja">Blockieren</button>
+        {:else}
+          <button type="button" class="secondary" onclick={() => (asking = true)} data-testid="person-blockieren">Blockieren …</button>
+        {/if}
         <button type="button" class="secondary" onclick={onclose}>Schließen</button>
       </div>
     </div>
