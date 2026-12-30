@@ -171,10 +171,12 @@ impl Timeline {
             let size = UInt::try_from(f.data.len() as u64).ok();
             config.info = Some(match f.picture {
                 Some(p) => {
-                    let mut i = BaseImageInfo::default();
-                    i.width = Some(p.width.into());
-                    i.height = Some(p.height.into());
-                    i.size = size;
+                    let i = BaseImageInfo {
+                        width: Some(p.width.into()),
+                        height: Some(p.height.into()),
+                        size,
+                        ..Default::default()
+                    };
                     config.thumbnail = p.preview.map(|(data, width, height)| Thumbnail {
                         size: UInt::try_from(data.len() as u64).unwrap_or_default(),
                         data,
@@ -184,11 +186,7 @@ impl Timeline {
                     });
                     AttachmentInfo::Image(i)
                 }
-                None => {
-                    let mut i = BaseFileInfo::default();
-                    i.size = size;
-                    AttachmentInfo::File(i)
-                }
+                None => AttachmentInfo::File(BaseFileInfo { size }),
             });
             // Ohne lesbares Bild als Datei senden: Andere zeigen es sonst als
             // kaputtes Bild an.

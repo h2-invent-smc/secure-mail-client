@@ -19,6 +19,8 @@ use mailkern::{export, mime};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
+use tresor::Vault;
+use zeroize::Zeroizing;
 
 use crate::{AppState, CmdResult};
 
@@ -61,7 +63,7 @@ pub async fn export_attachment(
         .map_err(|_| "Interner Fehler.".to_owned())?
         .map_err(kern)?;
 
-    save(&app, &vault, session, att.name, Zeroizing::new(att.data)).await
+    save(&app, &vault, session, att.name, att.data).await
 }
 
 /// Fragt im Systemdialog nach dem Ort und schreibt die Datei. Wird dabei

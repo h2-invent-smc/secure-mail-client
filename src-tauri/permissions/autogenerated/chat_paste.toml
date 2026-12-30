@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-paste"
+description = "Enables the chat_paste command without any pre-configured scope."
+commands.allow = ["chat_paste"]
+
+[[permission]]
+identifier = "deny-chat-paste"
+description = "Denies the chat_paste command without any pre-configured scope."
+commands.deny = ["chat_paste"]

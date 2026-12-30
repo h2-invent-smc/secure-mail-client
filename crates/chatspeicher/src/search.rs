@@ -128,7 +128,8 @@ impl Search {
 
     /// Verkleinert die Datenbank auf `goal`, wenn sie mehr als `limit` belegt:
     /// erst Medien, dann die ältesten Nachrichten. Schlüssel und Raumdaten
-    /// bleiben immer, ebenso Dateien, die noch hinausgehen sollen. Entferntes lädt beim Hochscrollen nach.
+    /// bleiben immer, ebenso Dateien, die noch hinausgehen sollen. Entferntes
+    /// lädt beim Hochscrollen nach.
     ///
     /// Nur aufrufen, solange kein [`crate::EventCacheStore`] benutzt wird: Das
     /// SDK hält einen Teil des Verlaufs im Arbeitsspeicher.

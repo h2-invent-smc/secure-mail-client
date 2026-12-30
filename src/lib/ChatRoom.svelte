@@ -109,9 +109,10 @@
     el.scrollTop += a.top - b.top - Math.max(0, (b.height - a.height) / 2);
   }
 
-  // Die Warnung nimmt unten Platz weg.
+  // Warnung und ausgewählte Dateien nehmen unten Platz weg.
   $effect(() => {
     void store.changed;
+    void store.picks;
     const el = scroller;
     if (el && untrack(() => below && latest)) el.scrollTop = el.scrollHeight;
   });

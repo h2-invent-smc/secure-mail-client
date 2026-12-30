@@ -99,7 +99,7 @@
     height: calc(100vh - 2 * var(--sp-6));
     border: 1px solid var(--line);
     border-radius: var(--radius-l);
-    background: var(--bg);
+    background: var(--bg-content);
     overflow: hidden;
   }
   header {

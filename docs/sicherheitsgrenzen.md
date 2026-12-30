@@ -136,9 +136,14 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   schickt es an keinen anderen Server.
 - Remote-Wipe und Zurücksetzen löschen Token und Daten nur auf dem Gerät. Die Sitzung beim Homeserver
   endet erst, wenn sie dort beendet wird.
-- Profilbilder sind fremde Dateien. Ein eigener Prozess ohne Schlüssel wandelt sie um und gibt nur
-  Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bilddecoder bliebe aus dem
-  Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems fehlt.
+- Profilbilder, Bilder und PDF sind fremde Dateien. Ein eigener Prozess ohne Schlüssel wandelt sie um und gibt nur
+  Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bild- oder PDF-Decoder bliebe aus dem
+  Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems und eine Grenze für seinen
+  Arbeitsspeicher fehlen; nach Zeitablauf wird er beendet.
+- Bilder und PDF lädt die App ohne Nachfrage vom eigenen Homeserver, sobald sie sichtbar werden. Die
+  Größe nennt der Absender; der Kern lädt eine Datei vollständig in den Arbeitsspeicher.
+- Gesendete Fotos behalten ihre Metadaten, auch den Aufnahmeort.
+- Gespeicherte Dateien sind ungeprüft und liegen unverschlüsselt außerhalb des Tresors.
 - Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.
 - Entsperrt zeigt das System in Mitteilungen Absender, Raum und Textanfang auch aus verschlüsselten
   Räumen. Der Text liegt dann in der Mitteilungszentrale des Systems, außerhalb des Tresors.

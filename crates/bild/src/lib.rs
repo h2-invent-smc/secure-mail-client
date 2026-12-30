@@ -110,7 +110,7 @@ impl Job {
 
 fn three(a: u32, b: u32, c: u32) -> [u8; 12] {
     let mut out = [0; 12];
-    for (o, v) in out.chunks_exact_mut(4).zip([a, b, c]) {
+    for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip([a, b, c]) {
         o.copy_from_slice(&v.to_le_bytes());
     }
     out

@@ -56,7 +56,8 @@
       phase = "bad";
     }
   }
-  const icon = $derived(file.kind === "video" ? "video" : file.kind === "audio" ? "phone" : file.kind === "image" ? "eye" : "note");
+
+  const icon = $derived(file.kind === "video" ? "video" : file.kind === "image" ? "eye" : "note");
 </script>
 
 <div class="file" bind:this={holder} data-testid="chat-datei">
@@ -115,7 +116,7 @@
     padding: var(--sp-2) var(--sp-3);
     border: 1px solid var(--line);
     border-radius: var(--radius-m);
-    background: var(--bg);
+    background: var(--bg-content);
     color: var(--text);
   }
   .t {

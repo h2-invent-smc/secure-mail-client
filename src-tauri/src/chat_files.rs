@@ -151,7 +151,8 @@ pub async fn chat_file_save(
     let session = vault.current_session();
     let (c, t) = opened(&state, &room)?;
     let (f, data) = t.file(&c, &key).await.map_err(msg)?;
-    crate::attachments::save(&app, &vault, session, f.name, data).await
+    let name = mailkern::mime::clean_filename(&f.name);
+    crate::attachments::save(&app, &vault, session, name, data).await
 }
 
 #[derive(Clone, Serialize)]
@@ -209,6 +210,10 @@ async fn add(
         // Inzwischen gesperrt: nichts aufheben.
         c.client().map_err(msg)?;
         let mut i = s.lock();
+        // Raum inzwischen verlassen: Die Auswahl gilt nicht mehr.
+        if i.drop.as_deref() != Some(room) {
+            return Ok(Vec::new());
+        }
         if i.picks.iter().filter(|p| p.room == room).count() >= MAX_PICKS {
             return Err(format!("Höchstens {MAX_PICKS} Dateien auf einmal."));
         }
@@ -306,7 +311,7 @@ pub fn chat_pick_remove(state: State<'_, Arc<AppState>>, id: u64) {
 #[tauri::command]
 pub fn chat_drop(state: State<'_, Arc<AppState>>, room: Option<String>) {
     let mut i = state.chat.files.lock();
-    if room.is_none() {
+    if i.drop != room {
         i.picks.clear();
     }
     i.drop = room;

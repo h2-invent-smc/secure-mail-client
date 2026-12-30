@@ -49,6 +49,8 @@ vi.mock("./api", async (orig) => ({
   chatOpenLink: vi.fn(async () => {}),
   chatContacts: vi.fn(async () => []),
   chatMembers: vi.fn(async () => ({ people: [], everyone: false })),
+  chatDrop: vi.fn(async () => {}),
+  onChatFiles: vi.fn(async () => () => {}),
   chatDraft: vi.fn(async () => ""),
   chatDraftSet: vi.fn(async () => {}),
   chatReport: vi.fn(async () => {}),
