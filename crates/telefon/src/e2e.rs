@@ -12,13 +12,16 @@
 //!   für ihren Ton und schicken ihn über eine Olm-Sitzung (RFC 9605
 //!   Abschn. 5.1: Schlüssel je Sender über einen sicheren Kanal). Alle
 //!   Schlüssel gelten nur für dieses Gespräch und werden nie gespeichert.
+//! - **Post-Quanten-Schutz:** Zusätzlich vereinbaren beide ein Geheimnis mit
+//!   ML-KEM-768 ([`crate::pq`]). Die Tonschlüssel entstehen aus beidem. Es
+//!   gibt keinen Austausch ohne diesen Teil.
 //! - **Vergleichscode:** nach dem SAS-Verfahren von Matrix mit vorheriger
 //!   Festlegung (Commitment). Ein Server, der sich dazwischenschaltet, hat
 //!   einen Rateversuch bei 2^39 Möglichkeiten; der Code geht über den ganzen
 //!   Austausch.
 //! - **Ton:** SFrame (RFC 9605) mit AES-128-GCM.
 //!
-//! Alle Verfahren kommen aus `vodozemac`, `sframe` und `ring`; hier steht nur
+//! Alle Verfahren kommen aus `vodozemac`, `libcrux`, `sframe` und `ring`; hier steht nur
 //! der Ablauf. Einmal verschlüsselt, geht in diesem Gespräch nie wieder
 //! lesbarer Ton hinaus.
 //!
@@ -34,9 +37,10 @@
 //!
 //! Ablauf (I: kleinere Kennung, R: größere):
 //! 1. beide: Kennung
-//! 2. R → I: Olm-Schlüssel, Festlegung auf den SAS-Schlüssel
-//! 3. I → R: SAS-Schlüssel, Olm-Nachricht mit dem Tonschlüssel von I
-//! 4. R → I: SAS-Schlüssel, Olm-Nachricht mit dem Tonschlüssel von R
+//! 2. R → I: Olm-Schlüssel, ML-KEM-Schlüssel, Festlegung auf den SAS-Schlüssel
+//! 3. I → R: SAS-Schlüssel, ML-KEM-Geheimnis, Olm-Nachricht mit dem Geheimnis
+//!    für den Ton von I
+//! 4. R → I: SAS-Schlüssel, Olm-Nachricht mit dem Geheimnis für den Ton von R
 
 use ring::digest;
 use serde::Serialize;
@@ -50,6 +54,7 @@ use vodozemac::sas::Sas;
 use zeroize::Zeroizing;
 
 use crate::codec::{Codec, FRAME};
+use crate::pq::{self, Secret};
 
 /// Stand der Ende-zu-Ende-Verschlüsselung.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -91,21 +96,23 @@ pub enum Rule {
     Required,
 }
 
-const MAGIC: [u8; 8] = *b"SMC-E2E2";
+const MAGIC: [u8; 8] = *b"SMC-E2E4";
 const SUITE: CipherSuite = CipherSuite::AesGcm128Sha256;
 /// Rolle als SFrame-Schlüsselnummer.
 const KID: [u64; 2] = [0, 1];
 /// Kopf eines Austauschpakets: Kennwort, Art, Absender, Teil, Anzahl, Länge.
 const HEAD: usize = MAGIC.len() + 1 + 8 + 3;
 const PART: usize = FRAME - HEAD;
-/// Größte Nachricht des Austauschs: 8 Teile.
-const PARTS_MAX: usize = 8;
+/// Größte Nachricht des Austauschs: 12 Teile.
+const PARTS_MAX: usize = 12;
+/// Nachricht 2: zwei Olm-Schlüssel, ML-KEM-Schlüssel, Festlegung.
+const OFFER: usize = 64 + pq::PUBLIC + 32;
 /// Takte (20 ms) zwischen zwei Kennungen bzw. Wiederholungen.
 const HELLO_EVERY: u32 = 5;
 /// Solange das Mikrofon noch zu hören ist, seltener: Jede Kennung ersetzt
 /// 20 ms Ton.
 const HELLO_CLEAR: u32 = 25;
-const REPEAT_EVERY: u32 = 10;
+const REPEAT_EVERY: u32 = 15;
 /// So lange hat die Gegenseite Zeit zuzustimmen: 30 s.
 const ASK_LIMIT: u32 = 1500;
 /// Schlüsseltausch ohne Ergebnis nach 8 s: aufgeben.
@@ -312,6 +319,7 @@ enum Step {
     Accept {
         collect: Collect,
         account: Box<Account>,
+        kem: pq::Private,
         sas: Sas,
     },
     /// I: hat 3 gesendet, wartet auf 4.
@@ -322,6 +330,7 @@ enum Step {
         /// Erhaltene Nachricht 2 und eigene Nachricht 3.
         offer: Vec<u8>,
         answer: Vec<u8>,
+        kem: Secret,
         sealer: Sealer,
     },
 }
@@ -646,15 +655,18 @@ impl Secure {
         let mut account = Account::new();
         account.generate_one_time_keys(1);
         let once = *account.one_time_keys().values().next()?;
+        let (kem, public) = pq::generate()?;
         let sas = Sas::new();
         let mut body = account.curve25519_key().to_bytes().to_vec();
         body.extend_from_slice(once.as_bytes());
+        body.extend_from_slice(&public);
         let hash = commitment(&sas.public_key(), &body);
         body.extend_from_slice(hash.as_ref());
         a.repeat = split(2, &a.id, &body);
         a.step = Step::Accept {
             collect: Collect::new(3, peer),
             account: Box::new(account),
+            kem,
             sas,
         };
         Some(())
@@ -681,19 +693,25 @@ impl Secure {
                 a.age = 0;
                 None
             }),
-            Step::Accept { account, sas, .. } => {
-                // Eigene Nachricht 2 steht noch in `repeat` (ein Paket).
+            Step::Accept {
+                account, kem, sas, ..
+            } => {
+                // Eigene Nachricht 2 steht noch in `repeat`.
                 let offer = join(&a.repeat);
-                accept(own, peer, *account, sas, &offer, &body).map(Some)
+                accept(own, peer, *account, &kem, sas, &offer, &body).map(Some)
             }
             Step::Reveal {
                 session,
                 sas,
                 offer,
                 answer,
+                kem,
                 sealer,
                 ..
-            } => reveal(own, peer, *session, sas, &offer, &answer, sealer, &body).map(Some),
+            } => reveal(
+                own, peer, *session, sas, &offer, &answer, &kem, sealer, &body,
+            )
+            .map(Some),
         };
         match next {
             Some(Some(s)) => self.state = State::Secured(Box::new(s)),
@@ -706,13 +724,12 @@ impl Secure {
 
 /// Paket, das in Takt `at` zu wiederholen ist.
 fn pick(repeat: &[Vec<u8>], at: u32) -> Option<Vec<u8>> {
-    let i = (at % REPEAT_EVERY).checked_sub(1)?;
-    // Takt 5 gehört der Kennung.
-    let i = match i {
-        0..=3 => i,
-        4 => return None,
-        _ => i - 1,
-    };
+    let t = at % REPEAT_EVERY;
+    // Jeder fünfte Takt gehört der Kennung.
+    if t.is_multiple_of(HELLO_EVERY) {
+        return None;
+    }
+    let i = t - t / HELLO_EVERY - 1;
     repeat.get(i as usize).cloned()
 }
 
@@ -726,7 +743,7 @@ fn join(packets: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn commitment(sas: &Curve25519PublicKey, keys: &[u8]) -> digest::Digest {
-    sha256(&[b"SMC-E2E2 commitment", sas.as_bytes(), keys])
+    sha256(&[b"SMC-E2E4 commitment", sas.as_bytes(), keys])
 }
 
 /// Was der Vergleichscode festhält: Kennungen, Nachrichten 2 und 3 und aus
@@ -739,7 +756,7 @@ fn commitment(sas: &Curve25519PublicKey, keys: &[u8]) -> digest::Digest {
 fn transcript(i: &Id, r: &Id, offer: &[u8], answer: &[u8], reveal: &[u8]) -> Option<String> {
     use base64::Engine as _;
     let hash = sha256(&[
-        b"SMC-E2E2 transcript",
+        b"SMC-E2E4 transcript",
         i,
         r,
         offer,
@@ -747,13 +764,26 @@ fn transcript(i: &Id, r: &Id, offer: &[u8], answer: &[u8], reveal: &[u8]) -> Opt
         reveal.get(..32)?,
     ]);
     let hash = base64::engine::general_purpose::STANDARD.encode(hash);
-    Some(format!("SMC-E2E2 SAS|{hash}"))
+    Some(format!("SMC-E2E4 SAS|{hash}"))
 }
 
 /// Vergleichscode aus dem SAS-Geheimnis.
 fn code(own: Sas, theirs: Curve25519PublicKey, info: &str) -> Option<String> {
     let (a, b, c) = own.diffie_hellman(theirs).ok()?.bytes(info).decimals();
     Some(format!("{a} {b} {c}"))
+}
+
+/// Tonschlüssel der Rolle `role` aus ihrem Geheimnis aus der Olm-Sitzung und
+/// dem gemeinsamen aus ML-KEM, gebunden an die Nachrichten 2 und 3.
+fn media_key(
+    olm: &[u8; 32],
+    kem: &Secret,
+    role: usize,
+    ids: [&Id; 2],
+    before: [&[u8]; 2],
+) -> Option<Secret> {
+    let context = sha256(&[b"SMC-E2E4 context", ids[0], ids[1], before[0], before[1]]);
+    pq::combine(olm, kem, KID[role] as u8, context.as_ref())
 }
 
 fn secured(code: String, sealer: Sealer, opener: Opener) -> Secured {
@@ -771,9 +801,10 @@ fn secured(code: String, sealer: Sealer, opener: Opener) -> Secured {
 
 /// Schritt 3 (I): Angebot annehmen, eigenen Tonschlüssel schicken.
 fn answer(own: Id, peer: Id, offer: Vec<u8>) -> Option<(Step, Vec<Vec<u8>>)> {
-    if offer.len() != 96 {
+    if offer.len() != OFFER {
         return None;
     }
+    let (sealed, kem) = pq::seal(&offer[64..64 + pq::PUBLIC])?;
     let base = Zeroizing::new(random::<32>()?);
     let account = Account::new();
     let mut session = account
@@ -789,14 +820,17 @@ fn answer(own: Id, peer: Id, offer: Vec<u8>) -> Option<(Step, Vec<Vec<u8>>)> {
     }
     let sas = Sas::new();
     let mut body = sas.public_key().to_bytes().to_vec();
+    body.extend_from_slice(&sealed);
     body.extend_from_slice(&message);
+    let key = media_key(&base, &kem, 0, [&own, &peer], [&offer, &body])?;
     let step = Step::Reveal {
         collect: Collect::new(4, peer),
         session: Box::new(session),
         sas,
         offer,
         answer: body.clone(),
-        sealer: Sealer::new(KID[0], base.as_slice())?,
+        kem,
+        sealer: Sealer::new(KID[0], key.as_slice())?,
     };
     Some((step, split(3, &own, &body)))
 }
@@ -807,19 +841,23 @@ fn accept(
     own: Id,
     peer: Id,
     mut account: Account,
+    kem: &pq::Private,
     sas: Sas,
     offer: &[u8],
     answer: &[u8],
 ) -> Option<Secured> {
     let theirs = key_at(answer, 0)?;
-    let OlmMessage::PreKey(m) = OlmMessage::from_parts(0, &answer[32..]).ok()? else {
+    let (sealed, message) = answer[32..].split_at_checked(pq::SEALED)?;
+    let kem = pq::open(kem, sealed)?;
+    let OlmMessage::PreKey(m) = OlmMessage::from_parts(0, message).ok()? else {
         return None;
     };
     let r = account
         .create_inbound_session(SessionConfig::version_1(), m.identity_key(), &m)
         .ok()?;
     let mut session = r.session;
-    let opener = Opener::new(KID[0], &base_key(r.plaintext)?)?;
+    let key = |base: &[u8; 32], role| media_key(base, &kem, role, [&peer, &own], [offer, answer]);
+    let opener = Opener::new(KID[0], key(&*base_key(r.plaintext)?, 0)?.as_slice())?;
     let base = Zeroizing::new(random::<32>()?);
     let (kind, message) = session.encrypt(base.as_slice()).ok()?.to_parts();
     if kind != 1 {
@@ -830,7 +868,11 @@ fn accept(
     let code = code(sas, theirs, &transcript(&peer, &own, offer, answer, &body)?)?;
     Some(Secured {
         repeat: split(4, &own, &body),
-        ..secured(code, Sealer::new(KID[1], base.as_slice())?, opener)
+        ..secured(
+            code,
+            Sealer::new(KID[1], key(&base, 1)?.as_slice())?,
+            opener,
+        )
     })
 }
 
@@ -843,22 +885,25 @@ fn reveal(
     sas: Sas,
     offer: &[u8],
     answer: &[u8],
+    kem: &Secret,
     sealer: Sealer,
     body: &[u8],
 ) -> Option<Secured> {
     let theirs = key_at(body, 0)?;
-    if commitment(&theirs, &offer[..64]).as_ref() != &offer[64..] {
+    if commitment(&theirs, &offer[..OFFER - 32]).as_ref() != &offer[OFFER - 32..] {
         return None;
     }
     let m = OlmMessage::from_parts(1, &body[32..]).ok()?;
-    let opener = Opener::new(KID[1], &base_key(session.decrypt(&m).ok()?)?)?;
+    let base = base_key(session.decrypt(&m).ok()?)?;
+    let key = media_key(&base, kem, 1, [&own, &peer], [offer, answer])?;
+    let opener = Opener::new(KID[1], key.as_slice())?;
     let code = code(sas, theirs, &transcript(&own, &peer, offer, answer, body)?)?;
     Some(secured(code, sealer, opener))
 }
 
-fn base_key(plain: Vec<u8>) -> Option<Zeroizing<Vec<u8>>> {
+fn base_key(plain: Vec<u8>) -> Option<Secret> {
     let k = Zeroizing::new(plain);
-    (k.len() == 32).then_some(k)
+    Some(Zeroizing::new(k.as_slice().try_into().ok()?))
 }
 
 #[cfg(test)]
@@ -1300,6 +1345,7 @@ mod tests {
         let sas_key = sas.public_key().to_bytes();
         let mut offer = account.curve25519_key().to_bytes().to_vec();
         offer.extend_from_slice(once.as_bytes());
+        offer.extend_from_slice(&pq::generate().unwrap().1);
         let hash = commitment(&sas.public_key(), &offer);
         offer.extend_from_slice(hash.as_ref());
         a.receive(C, &hello(C, &server));
@@ -1310,7 +1356,8 @@ mod tests {
             panic!()
         };
         let answer = join(&x.repeat);
-        let OlmMessage::PreKey(m) = OlmMessage::from_parts(0, &answer[32..]).unwrap() else {
+        let OlmMessage::PreKey(m) = OlmMessage::from_parts(0, &answer[32 + pq::SEALED..]).unwrap()
+        else {
             panic!()
         };
         let config = SessionConfig::version_1();
@@ -1363,6 +1410,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Ein Angreifer, der X25519 später bricht, kennt beide Geheimnisse aus
+    /// der Olm-Sitzung. Ohne das von ML-KEM öffnet er den Ton nicht.
+    #[test]
+    fn gebrochenes_x25519_reicht_nicht() {
+        let (i, r) = ([1; 8], [2; 8]);
+        let (offer, body) = (vec![3; OFFER], vec![4; 1400]);
+        let (private, public) = pq::generate().unwrap();
+        let (sealed, kem) = pq::seal(&public).unwrap();
+        let olm = [5; 32];
+        let key = |kem: &Secret| media_key(&olm, kem, 0, [&i, &r], [&offer, &body]).unwrap();
+        let load = voice();
+        let mut s = Sealer::new(KID[0], key(&kem).as_slice()).unwrap();
+        let p = s.seal(&load).unwrap();
+        let open = |k: &[u8]| Opener::new(KID[0], k).unwrap().open(&p);
+        assert!(open(&olm).is_none(), "nur der Olm-Teil");
+        for guess in [[0; 32], olm] {
+            assert!(open(key(&Zeroizing::new(guess)).as_slice()).is_none());
+        }
+        let (other, _) = pq::generate().unwrap();
+        assert!(open(key(&pq::open(&other, &sealed).unwrap()).as_slice()).is_none());
+        let own = key(&pq::open(&private, &sealed).unwrap());
+        assert_eq!(open(own.as_slice()).unwrap().1, load);
+    }
+
+    /// Kein Austausch ohne den Post-Quanten-Teil: fehlend, genullt oder
+    /// ausgetauscht führt nie zu einem Gespräch.
+    #[test]
+    fn kein_ausweichen_auf_x25519() {
+        let (_, public) = pq::generate().unwrap();
+        for swap in [&public[..], &[0; pq::PUBLIC], &[0xff; pq::PUBLIC]] {
+            let (mut a, mut b) = (Secure::new(), Secure::new());
+            a.request(false);
+            b.request(false);
+            for _ in 0..2 * GIVE_UP {
+                step(&mut a, &mut b, |_, mut p| {
+                    if p.starts_with(&MAGIC) && p[8] == 2 {
+                        let at = usize::from(p[17]) * PART;
+                        for n in 0..usize::from(p[19]) {
+                            if let Some(b) = (at + n).checked_sub(64).and_then(|x| swap.get(x)) {
+                                p[HEAD + n] = *b;
+                            }
+                        }
+                    }
+                    Some(p)
+                });
+                for s in [&a, &b] {
+                    assert!(!matches!(s.state(), E2e::Active { .. }));
+                }
+            }
+            for s in [&mut a, &mut b] {
+                assert_ne!(s.send(C, &voice(), true), Outgoing::Clear);
+            }
+        }
+        // Nachricht der alten Länge, ohne ML-KEM.
+        assert!(answer([1; 8], [2; 8], vec![9; 96]).is_none());
+    }
+
+    /// Alle Teile werden wiederholt, keins verdrängt die Kennung.
+    #[test]
+    fn jedes_teil_kommt_an_die_reihe() {
+        let parts: Vec<Vec<u8>> = (0..PARTS_MAX as u8).map(|n| vec![n]).collect();
+        let sent: Vec<_> = (0..REPEAT_EVERY).map(|t| pick(&parts, t)).collect();
+        for p in &parts {
+            assert_eq!(sent.iter().flatten().filter(|x| *x == p).count(), 1);
+        }
+        assert!(
+            (0..100)
+                .step_by(HELLO_EVERY as usize)
+                .all(|t| pick(&parts, t).is_none())
+        );
     }
 
     /// Nach dem Einschalten zählt nur echter Ton: nichts Lesbares, nichts
