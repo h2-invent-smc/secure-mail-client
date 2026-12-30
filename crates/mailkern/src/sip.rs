@@ -326,6 +326,11 @@ pub fn set_contact_e2e(conn: &Connection, item: i64, on: bool) -> Result<()> {
     set_setting(conn, E2E_KEY, &v)
 }
 
+/// Gibt es überhaupt Kontakte, die Ende-zu-Ende verlangen?
+pub fn any_e2e(conn: &Connection) -> Result<bool> {
+    Ok(!e2e_uids(conn)?.is_empty())
+}
+
 /// Gehört die Rufnummer zu einem Kontakt, der Ende-zu-Ende verlangt?
 pub fn wants_e2e(conn: &Connection, number: &str) -> Result<bool> {
     let all = e2e_uids(conn)?;
@@ -528,9 +533,11 @@ mod tests {
         add(2, 1, "UID:zwei\r\n", "030 777");
         add(3, 1, "", "030 888");
         assert!(!wants_e2e(&c, "+4930123456").unwrap());
+        assert!(!any_e2e(&c).unwrap());
         set_contact_e2e(&c, 1, true).unwrap();
         set_contact_e2e(&c, 1, true).unwrap();
         assert!(contact_e2e(&c, 1).unwrap() && !contact_e2e(&c, 2).unwrap());
+        assert!(any_e2e(&c).unwrap());
         assert!(wants_e2e(&c, "+4930123456").unwrap());
         for n in ["030777", "", "123456"] {
             assert!(!wants_e2e(&c, n).unwrap(), "{n:?}");
@@ -550,5 +557,6 @@ mod tests {
         // Beschädigte Angabe: nicht als „aus“ behandeln.
         set_setting(&c, E2E_KEY, "kaputt").unwrap();
         assert!(wants_e2e(&c, "030777").is_err());
+        assert!(any_e2e(&c).is_err());
     }
 }

@@ -7,7 +7,8 @@
 //!
 //! Ende-zu-Ende-Verschlüsselung (`e2e`) liegt innerhalb davon: Sie schützt
 //! den Inhalt der Tonpakete, SRTP zusätzlich den Weg bis zum Anbieter.
-//! Tastentöne sind für die Anlage bestimmt und nur mit SRTP geschützt.
+//! Tastentöne sind für die Anlage bestimmt und nur mit SRTP geschützt;
+//! solange kein lesbarer Ton hinausgehen darf, werden sie verworfen.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -44,18 +45,18 @@ pub struct Control {
     pub muted: bool,
 }
 
+type Change = Box<dyn FnOnce(&mut Secure) + Send>;
+
 enum Cmd {
     Key(char),
-    /// Ende-zu-Ende anfragen; `true`: vorher kein Ton vom Mikrofon.
-    Secure(bool),
-    /// Nach einem Fehlschlag unverschlüsselt weitersprechen.
-    Release,
+    /// Eingriff in die Ende-zu-Ende-Verschlüsselung.
+    Secure(Change),
 }
 
 /// Laufende Übertragung; endet beim Verwerfen.
 pub struct Media {
     control: watch::Sender<Control>,
-    cmds: mpsc::Sender<Cmd>,
+    cmds: mpsc::UnboundedSender<Cmd>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -68,24 +69,20 @@ impl Drop for Media {
 impl Media {
     /// Mit `key` ist der Ton in beide Richtungen verschlüsselt (SRTP);
     /// unverschlüsselte Pakete werden dann weder gesendet noch angenommen.
-    /// `secure`: gleich Ende-zu-Ende anfragen (siehe [`Media::secure`]).
-    /// `changed` meldet deren Stand; `lost` wird gerufen, wenn das Gegenüber
+    /// `e2e`: Ausgangslage der Ende-zu-Ende-Verschlüsselung; `changed` meldet
+    /// ihren Stand. `lost` wird gerufen, wenn das Gegenüber
     /// dauerhaft verstummt.
     pub fn start(
         socket: Arc<UdpSocket>,
         control: Control,
         key: Option<Key>,
-        secure: Option<bool>,
+        e2e: Secure,
         audio: CallAudio,
         changed: impl Fn(E2e) + Send + Sync + 'static,
         lost: impl FnOnce() + Send + 'static,
     ) -> Media {
         let (ctl, ctl_rx) = watch::channel(control);
-        let (cmds, cmds_rx) = mpsc::channel(32);
-        let mut e2e = Secure::new();
-        if let Some(required) = secure {
-            e2e.request(required);
-        }
+        let (cmds, cmds_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             run(
                 &socket,
@@ -107,15 +104,9 @@ impl Media {
         }
     }
 
-    /// Ende-zu-Ende-Verschlüsselung anfragen. `required`: Bis sie steht,
-    /// bleibt das Mikrofon aus.
-    pub fn secure(&self, required: bool) {
-        let _ = self.cmds.try_send(Cmd::Secure(required));
-    }
-
-    /// Nach einem Fehlschlag unverschlüsselt weitersprechen.
-    pub fn release(&self) {
-        let _ = self.cmds.try_send(Cmd::Release);
+    /// Ändert die Ende-zu-Ende-Verschlüsselung.
+    pub fn secure(&self, f: impl FnOnce(&mut Secure) + Send + 'static) {
+        let _ = self.cmds.send(Cmd::Secure(Box::new(f)));
     }
 
     pub fn update(&self, f: impl FnOnce(&mut Control)) {
@@ -124,7 +115,7 @@ impl Media {
 
     /// Taste senden; `false`: nicht möglich (Gegenüber ohne Tonwahl).
     pub fn key(&self, key: char) -> bool {
-        self.control.borrow().remote.dtmf.is_some() && self.cmds.try_send(Cmd::Key(key)).is_ok()
+        self.control.borrow().remote.dtmf.is_some() && self.cmds.send(Cmd::Key(key)).is_ok()
     }
 }
 
@@ -142,7 +133,7 @@ const SEALED: u32 = 0;
 async fn run(
     socket: &UdpSocket,
     mut control: watch::Receiver<Control>,
-    mut cmds: mpsc::Receiver<Cmd>,
+    mut cmds: mpsc::UnboundedReceiver<Cmd>,
     key: Option<Key>,
     mut e2e: Secure,
     audio: &CallAudio,
@@ -203,8 +194,7 @@ async fn run(
                 match c {
                     Cmd::Key(k) if queue.len() < 32 => queue.push_back(k),
                     Cmd::Key(_) => {}
-                    Cmd::Secure(required) => e2e.request(required),
-                    Cmd::Release => e2e.release(),
+                    Cmd::Secure(f) => f(&mut e2e),
                 }
                 continue;
             }
@@ -239,6 +229,11 @@ async fn run(
 
         // Aufnahme immer abholen, auch wenn nichts gesendet wird.
         let mic = audio.mic.take(FRAME);
+        // Tastentöne sind für den Server lesbar.
+        if e2e.held() {
+            queue.clear();
+            tone = None;
+        }
         if ctl.live
             && ctl.remote.receives
             && tone.is_none()
@@ -421,7 +416,7 @@ mod tests {
             live: false,
             muted: false,
         };
-        let m = Media::start(own, ctl, None, None, a, |_| {}, || {});
+        let m = Media::start(own, ctl, None, Secure::new(), a, |_| {}, || {});
         for _ in 0..5 {
             assert!(quiet(&recv(&peer).await.1));
         }
@@ -452,7 +447,15 @@ mod tests {
             live: true,
             muted: false,
         };
-        let m = Media::start(Arc::clone(&own), ctl, None, None, a.clone(), |_| {}, || {});
+        let m = Media::start(
+            Arc::clone(&own),
+            ctl,
+            None,
+            Secure::new(),
+            a.clone(),
+            |_| {},
+            || {},
+        );
         let mut s = rtp::Sender::new();
         let load = Codec::Pcma.encode(&[8_000; FRAME]);
         for _ in 0..10 {
@@ -481,7 +484,7 @@ mod tests {
             live: true,
             muted: false,
         };
-        let m = Media::start(own, ctl, None, None, audio(), |_| {}, || {});
+        let m = Media::start(own, ctl, None, Secure::new(), audio(), |_| {}, || {});
         assert!(m.key('5'));
         let mut ends = 0;
         for _ in 0..30 {
@@ -502,7 +505,7 @@ mod tests {
             live: true,
             muted: false,
         });
-        let (_k, k_rx) = mpsc::channel(1);
+        let (_k, k_rx) = mpsc::unbounded_channel();
         let a = audio();
         let r = run(
             &own,
@@ -538,7 +541,15 @@ mod tests {
             live: true,
             muted: false,
         };
-        let m = Media::start(own, ctl, Some(mine), None, a.clone(), |_| {}, || {});
+        let m = Media::start(
+            own,
+            ctl,
+            Some(mine),
+            Secure::new(),
+            a.clone(),
+            |_| {},
+            || {},
+        );
         let mut rx = Unprotect::new(mine);
         let mut b = [0u8; 2048];
         for _ in 0..5 {
@@ -598,25 +609,40 @@ mod tests {
         let (ta, mut ra) = watch::channel(E2e::Off);
         let (tb, mut rb) = watch::channel(E2e::Off);
         let (ca, cb) = (ctl(&pa), ctl(&pb));
-        let a = Media::start(sa, ca, None, None, aa, move |s| drop(ta.send(s)), || {});
-        let _b = Media::start(
+        let a = Media::start(
+            sa,
+            ca,
+            None,
+            Secure::new(),
+            aa.clone(),
+            move |s| drop(ta.send(s)),
+            || {},
+        );
+        let b = Media::start(
             sb,
             cb,
             None,
-            None,
+            Secure::new(),
             ab.clone(),
             move |s| drop(tb.send(s)),
             || {},
         );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        let tones = Arc::new(Mutex::new(Vec::new()));
+        let keys = Arc::clone(&tones);
         let relay = tokio::spawn(async move {
             let (mut x, mut y) = ([0u8; 2048], [0u8; 2048]);
             let (mut out_a, mut out_b) = (rtp::Sender::new(), rtp::Sender::new());
             loop {
                 tokio::select! {
                     Ok(n) = pa.recv(&mut x) => {
-                        let load = rtp::parse(&x[..n]).unwrap().payload.to_vec();
+                        let p = rtp::parse(&x[..n]).unwrap();
+                        if p.payload_type == 101 {
+                            keys.lock().unwrap().push(p.payload[0]);
+                            continue;
+                        }
+                        let load = p.payload.to_vec();
                         let p = out_b.packet(8, false, 0, &load);
                         log.lock().unwrap().push(load);
                         pb.send_to(&p, to_b).await.unwrap();
@@ -633,9 +659,16 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(seen.lock().unwrap().iter().any(|p| !quiet(p)));
         assert_eq!(*ra.borrow(), E2e::Off);
-        a.secure(false);
-        let active = |s: &E2e| matches!(s, E2e::Active { .. });
+        assert!(a.key('1'));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(tones.lock().unwrap().contains(&1));
+        // Eine Anfrage allein ändert für die Gegenseite nichts.
+        a.secure(|s| s.request(false));
         let limit = Duration::from_secs(5);
+        let asked = rb.wait_for(|s| *s == E2e::Asked);
+        tokio::time::timeout(limit, asked).await.unwrap().unwrap();
+        b.secure(|s| s.request(false));
+        let active = |s: &E2e| matches!(s, E2e::Active { .. });
         let x = tokio::time::timeout(limit, ra.wait_for(active)).await;
         let x = x.expect("nicht verschlüsselt").unwrap().clone();
         let y = tokio::time::timeout(limit, rb.wait_for(active)).await;
@@ -645,10 +678,50 @@ mod tests {
         ab.speaker.take(80_000);
         tokio::time::sleep(Duration::from_millis(400)).await;
         let clear = Codec::Pcma.encode(&[8_000; FRAME]);
-        let seen = seen.lock().unwrap();
-        assert!(seen.len() > 5);
-        assert!(seen.iter().all(|p| p.windows(4).all(|w| w != &clear[..4])));
+        {
+            let seen = seen.lock().unwrap();
+            assert!(seen.len() > 5);
+            assert!(seen.iter().all(|p| p.windows(4).all(|w| w != &clear[..4])));
+        }
         assert!(ab.speaker.take(FRAME).iter().any(|s| *s > 7_000));
+        // Tastentöne könnte der Server lesen: Es gehen keine hinaus.
+        tones.lock().unwrap().clear();
+        for k in ['1', '2', '3', '4'] {
+            a.key(k);
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(tones.lock().unwrap().is_empty(), "Tastenton gesendet");
+        // Halten und Fortsetzen (re-INVITE): kein neuer Austausch, derselbe
+        // Code, nie lesbarer Ton.
+        for on in [false, true] {
+            a.update(|c| (c.remote.sends, c.remote.receives) = (on, on));
+            b.update(|c| (c.remote.sends, c.remote.receives) = (on, on));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(*ra.borrow(), x);
+        }
+        aa.mic.take(80_000);
+        ab.speaker.take(80_000);
+        aa.mic.push(&vec![8_000; 80_000]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(ab.speaker.take(80_000).iter().any(|s| *s > 7_000));
+        {
+            let seen = seen.lock().unwrap();
+            assert!(seen.iter().all(|p| p.windows(4).all(|w| w != &clear[..4])));
+        }
+        // Gemeldete Abweichung: nur noch Stille.
+        let E2e::Active { code, .. } = x else {
+            panic!()
+        };
+        a.secure(move |s| s.compared(&code, false));
+        let gone = ra.wait_for(|s| *s == E2e::Mismatch);
+        tokio::time::timeout(limit, gone).await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        seen.lock().unwrap().clear();
+        aa.mic.push(&vec![8_000; 80_000]);
+        a.key('5');
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(seen.lock().unwrap().iter().all(|p| quiet(p)));
+        assert!(tones.lock().unwrap().is_empty());
         relay.abort();
     }
 }

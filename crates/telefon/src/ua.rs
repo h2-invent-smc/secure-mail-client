@@ -37,7 +37,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::audio::{Audio, CallAudio, Tone};
-use crate::e2e::E2e;
+use crate::e2e::{E2e, Rule, Secure};
 use crate::media::{Control, Media};
 use crate::sdp::{self, Remote};
 use crate::srtp::Key;
@@ -206,6 +206,7 @@ pub trait Observer: Send + Sync + 'static {
     fn ended(&self, r: &CallRecord);
 }
 
+type Change = Box<dyn FnOnce(&mut Secure) + Send>;
 type Reply = oneshot::Sender<Result<(), String>>;
 
 enum Cmd {
@@ -214,8 +215,7 @@ enum Cmd {
     Answer(u64, Reply),
     Hangup(u64),
     Mute(u64, bool),
-    Secure(u64, bool),
-    Release(u64),
+    Secure(u64, Change),
     Key(u64, char, Reply),
     Retry,
     Stop(oneshot::Sender<()>),
@@ -249,8 +249,8 @@ impl Phone {
         rx.await.unwrap_or_else(|_| Err(GONE.into()))
     }
 
-    /// Wählt eine Nummer (nur Ziffern, `+`, `*`, `#`). `secure`: wie
-    /// [`Phone::secure`] mit `required`.
+    /// Wählt eine Nummer (nur Ziffern, `+`, `*`, `#`). `secure`: nur
+    /// Ende-zu-Ende verschlüsselt ([`Rule::Required`]).
     pub async fn dial(&self, number: &str, secure: bool) -> Result<(), String> {
         let n = number.to_owned();
         self.ask(|r| Cmd::Dial(n, secure, r)).await
@@ -269,15 +269,37 @@ impl Phone {
         let _ = self.tx.send(Cmd::Mute(id, on));
     }
 
-    /// Fragt die Gegenseite nach Ende-zu-Ende-Verschlüsselung, auch schon vor
-    /// der Annahme. `required`: Bis sie steht, bleibt das Mikrofon aus.
-    pub fn secure(&self, id: u64, required: bool) {
-        let _ = self.tx.send(Cmd::Secure(id, required));
+    fn change(&self, id: u64, f: impl FnOnce(&mut Secure) + Send + 'static) {
+        let _ = self.tx.send(Cmd::Secure(id, Box::new(f)));
     }
 
-    /// Nach einem Fehlschlag unverschlüsselt weitersprechen.
+    /// Fragt die Gegenseite nach Ende-zu-Ende-Verschlüsselung oder stimmt
+    /// ihrer Anfrage zu.
+    pub fn secure(&self, id: u64) {
+        self.change(id, |s| s.request(false));
+    }
+
+    /// Vorgabe des Kontakts, auch schon vor der Annahme. Ein eingehender
+    /// Anruf beginnt mit [`Rule::Unknown`]: Ohne diesen Aufruf bleibt sein
+    /// Mikrofon aus.
+    pub fn rule(&self, id: u64, rule: Rule) {
+        self.change(id, move |s| s.rule(rule));
+    }
+
+    /// Bewusst unverschlüsselt weitersprechen.
     pub fn release(&self, id: u64) {
-        let _ = self.tx.send(Cmd::Release(id));
+        self.change(id, Secure::release);
+    }
+
+    /// Anfrage der Gegenseite ablehnen.
+    pub fn decline(&self, id: u64) {
+        self.change(id, Secure::decline);
+    }
+
+    /// Ergebnis des Codevergleichs. Abweichend: Es geht kein Ton mehr hinaus
+    /// oder herein.
+    pub fn compared(&self, id: u64, code: String, same: bool) {
+        self.change(id, move |s| s.compared(&code, same));
     }
 
     pub async fn key(&self, id: u64, key: char) -> Result<(), String> {
@@ -396,7 +418,7 @@ async fn supervise(
                     Some(Cmd::Dial(_, _, r) | Cmd::Answer(_, r) | Cmd::Key(_, _, r)) => {
                         let _ = r.send(Err("Das Telefon ist nicht angemeldet.".into()));
                     }
-                    Some(Cmd::Hangup(_) | Cmd::Mute(..) | Cmd::Secure(..) | Cmd::Release(_)) => {}
+                    Some(Cmd::Hangup(_) | Cmd::Mute(..) | Cmd::Secure(..)) => {}
                 }
             }
         }
@@ -471,8 +493,8 @@ struct Call {
     /// Schlüssel der eigenen Tonpakete; `None`: unverschlüsselt.
     key: Option<Key>,
     remote: Option<Remote>,
-    /// Ende-zu-Ende gewünscht, bevor die Übertragung läuft; `true`: Pflicht.
-    secure: Option<bool>,
+    /// Ende-zu-Ende-Verschlüsselung, bis die Übertragung sie übernimmt.
+    e2e: Secure,
     audio: Option<CallAudio>,
     media: Option<Media>,
     /// Aufrufer, der auf die Annahme wartet.
@@ -1006,33 +1028,26 @@ impl<'a> Session<'a> {
                     self.update();
                 }
             }
-            Cmd::Secure(id, required) => {
+            Cmd::Secure(id, f) => {
                 if let Some(c) = self.call.as_mut().filter(|c| c.info.id == id) {
-                    c.secure = Some(required || c.secure == Some(true));
-                    if let Some(m) = &c.media {
-                        m.secure(required);
-                    }
-                }
-            }
-            Cmd::Release(id) => {
-                if let Some(c) = self.call.as_mut().filter(|c| c.info.id == id) {
-                    c.secure = None;
-                    if let Some(m) = &c.media {
-                        m.release();
+                    match &c.media {
+                        Some(m) => m.secure(f),
+                        None => f(&mut c.e2e),
                     }
                 }
             }
             Cmd::Key(id, key, reply) => {
-                let ok = self
+                let call = self
                     .call
                     .as_ref()
-                    .filter(|c| c.info.id == id && c.info.phase == Phase::Active)
-                    .and_then(|c| c.media.as_ref())
-                    .is_some_and(|m| m.key(key));
-                let _ = reply.send(if ok {
-                    Ok(())
-                } else {
-                    Err("Die Gegenstelle nimmt keine Tasten an.".into())
+                    .filter(|c| c.info.id == id && c.info.phase == Phase::Active);
+                let _ = reply.send(match call {
+                    // Die Übertragung verwirft sie ohnehin.
+                    Some(c) if c.info.e2e.held() => {
+                        Err("Tasten sind gesperrt: Der Anbieter könnte sie mitlesen.".into())
+                    }
+                    Some(c) if c.media.as_ref().is_some_and(|m| m.key(key)) => Ok(()),
+                    _ => Err("Die Gegenstelle nimmt keine Tasten an.".into()),
                 });
             }
             Cmd::Retry | Cmd::Stop(_) => {}
@@ -1085,14 +1100,18 @@ impl<'a> Session<'a> {
         let audio = tokio::task::spawn_blocking(move || sound.open())
             .await
             .unwrap_or_else(|_| Err("Die Tongeräte lassen sich nicht öffnen.".into()))?;
-        let r = self.invite(number, secure, audio).await;
+        let mut e2e = Secure::new();
+        if secure {
+            e2e.rule(Rule::Required);
+        }
+        let r = self.invite(number, e2e, audio).await;
         if r.is_err() {
             self.audio.close();
         }
         r
     }
 
-    async fn invite(&mut self, number: &str, secure: bool, audio: CallAudio) -> Result<(), String> {
+    async fn invite(&mut self, number: &str, e2e: Secure, audio: CallAudio) -> Result<(), String> {
         let failed = "Der Anruf lässt sich nicht aufbauen.";
         let (socket, local) = self.bind_media().await.map_err(|_| failed.to_owned())?;
         let key = self.key().map_err(|()| failed.to_owned())?;
@@ -1146,7 +1165,7 @@ impl<'a> Session<'a> {
             version: 1,
             key,
             remote: None,
-            secure: secure.then_some(true),
+            e2e,
             audio: Some(audio),
             media: None,
             answering: None,
@@ -1210,7 +1229,7 @@ impl<'a> Session<'a> {
                     Arc::clone(&c.socket),
                     control,
                     c.key,
-                    c.secure,
+                    std::mem::take(&mut c.e2e),
                     audio.clone(),
                     move |s| {
                         let _ = state.send(Event::Secured(id, s));
@@ -1415,6 +1434,9 @@ impl<'a> Session<'a> {
         let _ = dialog.ringing(None, None);
         self.tone_until = None;
         self.audio.tone(Some(Tone::Ring));
+        // Erst die App weiß, was für diesen Anrufer gilt.
+        let mut e2e = Secure::new();
+        e2e.rule(Rule::Unknown);
         self.call = Some(Call {
             info: CallInfo {
                 id: random_u64(),
@@ -1436,7 +1458,7 @@ impl<'a> Session<'a> {
             version: 1,
             key,
             remote: Some(remote),
-            secure: None,
+            e2e,
             audio: None,
             media: None,
             answering: None,

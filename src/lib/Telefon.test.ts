@@ -33,6 +33,8 @@ vi.mock("./api", async (orig) => {
     phoneKey: vi.fn(async () => {}),
     phoneSecure: vi.fn(async () => {}),
     phoneUnsecured: vi.fn(async () => {}),
+    phoneE2eDecline: vi.fn(async () => {}),
+    phoneE2eCompared: vi.fn(async () => {}),
     phoneDial: vi.fn(async () => {}),
     phoneRetry: vi.fn(async () => {}),
     phoneSettingsGet: vi.fn(),
@@ -70,7 +72,7 @@ import PhoneSettings from "./PhoneSettings.svelte";
 import PhoneStatus from "./PhoneStatus.svelte";
 
 const BEREIT: api.PhoneView = { enabled: true, configured: true, account: true, registration: { state: "online" }, call: null };
-const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false, encrypted: false, e2e: { state: "off" as const } };
+const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false, encrypted: false, e2e: { state: "off" as const }, unchecked: false };
 const EINST: api.PhoneSettings = { enabled: true, enabledManaged: false, account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
 
 beforeEach(() => {
@@ -437,10 +439,14 @@ describe("Einstellungen", () => {
     show({ state: "off" });
     await fireEvent.click(await screen.findByTestId("anruf-e2e-an"));
     expect(api.phoneSecure).toHaveBeenCalledWith(active.id);
-    show({ state: "pending" });
-    expect((await screen.findByTestId("anruf-e2e")).textContent).toContain("wird aufgebaut");
+    show({ state: "pending", held: false });
+    expect((await screen.findByTestId("anruf-e2e")).textContent).toContain("Gegenseite muss zustimmen");
+    await fireEvent.click(screen.getByTestId("anruf-e2e-ohne"));
+    expect(api.phoneUnsecured).toHaveBeenCalledWith(active.id);
+    show({ state: "pending", held: true });
+    await waitFor(() => expect(screen.getByTestId("anruf-e2e").textContent).toContain("Mikrofon ist solange aus"));
     expect([screen.queryByTestId("anruf-code"), screen.queryByTestId("anruf-e2e-an")]).toEqual([null, null]);
-    show({ state: "active", code: "1234 5678 9012" });
+    show({ state: "active", code: "1234 5678 9012", verified: false });
     expect((await screen.findByTestId("anruf-code")).textContent).toBe("1234 5678 9012");
     // Der schwächere Hinweis entfällt.
     expect(screen.queryByTestId("anruf-verschluesselt")).toBeNull();
@@ -449,19 +455,83 @@ describe("Einstellungen", () => {
     expect(screen.queryByTestId("anruf-code")).toBeNull();
   });
 
-  it("Ende-zu-Ende schlägt fehl: klare Anzeige, bei Pflicht entscheidet der Nutzer", async () => {
+  it("Ende-zu-Ende: erst der bestätigte Code gilt als geprüft, ein abweichender bricht sichtbar ab", async () => {
     const active = { ...ANRUF, phase: "active" as const, since: 1 };
-    phone.view = { ...BEREIT, call: { ...active, e2e: { state: "failed", waiting: false } } };
+    const show = (e2e: api.CallE2e) => (phone.view = { ...BEREIT, call: { ...active, e2e } });
+    const code = "1234 5678 9012";
+    show({ state: "active", code, verified: false });
     render(CallOverlay);
-    expect(screen.getByTestId("anruf-e2e").textContent).toContain("Nicht Ende-zu-Ende");
-    expect(screen.queryByTestId("anruf-e2e-ohne")).toBeNull();
-    phone.view = { ...BEREIT, call: { ...active, e2e: { state: "failed", waiting: true } } };
-    await waitFor(() => expect(screen.getByTestId("anruf-e2e").textContent).toContain("Mikrofon ist aus"));
+    const box = () => screen.getByTestId("anruf-e2e");
+    expect(box().textContent).toContain("noch nicht verglichen");
+    expect(box().textContent).not.toContain("bestätigt");
+    expect(box().classList.contains("ok")).toBe(false);
+    await fireEvent.click(screen.getByTestId("anruf-code-gleich"));
+    expect(api.phoneE2eCompared).toHaveBeenLastCalledWith(active.id, code, true);
+    // Den Zustand meldet der Kern, nicht der Knopf.
+    expect(box().classList.contains("ok")).toBe(false);
+    await fireEvent.click(screen.getByTestId("anruf-code-anders"));
+    expect(api.phoneE2eCompared).toHaveBeenLastCalledWith(active.id, code, false);
+    show({ state: "active", code, verified: true });
+    await waitFor(() => expect(box().textContent).toContain("Code bestätigt"));
+    expect(box().classList.contains("ok")).toBe(true);
+    expect(screen.queryByTestId("anruf-code-gleich")).toBeNull();
+    show({ state: "mismatch" });
+    await waitFor(() => expect(box().textContent).toContain("Abgebrochen: Code weicht ab"));
+    expect(box().textContent).toContain("Mikrofon ist aus");
+    // Kein Weg zurück, nur auflegen.
+    for (const id of ["anruf-e2e-ohne", "anruf-e2e-erneut", "anruf-e2e-an", "anruf-code"]) expect(screen.queryByTestId(id)).toBeNull();
+    expect(screen.getByTestId("anruf-auflegen")).toBeTruthy();
+  });
+
+  it("Anfrage der Gegenseite: zustimmen oder ablehnen", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1, e2e: { state: "asked" as const } };
+    phone.view = { ...BEREIT, call: active };
+    render(CallOverlay);
+    expect(screen.getByTestId("anruf-e2e").textContent).toContain("Gegenseite möchte");
+    expect(api.phoneSecure).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("anruf-e2e-ablehnen"));
+    expect(api.phoneE2eDecline).toHaveBeenCalledWith(active.id);
+    expect(api.phoneSecure).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("anruf-e2e-zustimmen"));
+    expect(api.phoneSecure).toHaveBeenCalledWith(active.id);
+  });
+
+  it("Tasten sind gesperrt, solange der Ton nicht lesbar hinausgehen darf", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1 };
+    const show = (e2e: api.CallE2e) => (phone.view = { ...BEREIT, call: { ...active, e2e } });
+    show({ state: "off" });
+    render(CallOverlay);
+    await fireEvent.click(screen.getByTestId("anruf-tasten"));
+    const five = () => screen.getByRole("button", { name: "5" }) as HTMLButtonElement;
+    expect(five().disabled).toBe(false);
+    for (const e of [
+      { state: "pending", held: true },
+      { state: "active", code: "1 2 3", verified: true },
+      { state: "failed" },
+      { state: "mismatch" },
+    ] as api.CallE2e[]) {
+      show(e);
+      await waitFor(() => expect(five().disabled).toBe(true));
+      expect(screen.getByTestId("anruf-tasten-gesperrt").textContent).toContain("Anbieter");
+      show({ state: "off" });
+      await waitFor(() => expect(five().disabled).toBe(false));
+    }
+  });
+
+  it("Ende-zu-Ende schlägt fehl: Mikrofon aus, bis der Nutzer entscheidet", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1 };
+    phone.view = { ...BEREIT, call: { ...active, e2e: { state: "failed" } } };
+    render(CallOverlay);
+    expect(screen.getByTestId("anruf-e2e").textContent).toContain("Mikrofon ist aus");
+    expect(screen.getByTestId("anruf-e2e").textContent).not.toContain("nicht prüfen");
     await fireEvent.click(screen.getByTestId("anruf-e2e-erneut"));
     expect(api.phoneSecure).toHaveBeenCalledWith(active.id);
     expect(api.phoneUnsecured).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByTestId("anruf-e2e-ohne"));
     expect(api.phoneUnsecured).toHaveBeenCalledWith(active.id);
+    // Gesperrt angenommen: Der Grund steht dabei.
+    phone.view = { ...BEREIT, call: { ...active, unchecked: true, e2e: { state: "pending", held: true } } };
+    await waitFor(() => expect(screen.getByTestId("anruf-e2e").textContent).toContain("nicht prüfen"));
   });
 
   it("vom Relay vorgegeben: keine Eingabefelder, Tongeräte bleiben wählbar", async () => {

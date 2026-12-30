@@ -90,6 +90,8 @@
     "allow-phone-key",
     "allow-phone-secure",
     "allow-phone-unsecured",
+    "allow-phone-e2e-decline",
+    "allow-phone-e2e-compared",
     "allow-phone-contact-e2e-get",
     "allow-phone-contact-e2e-set",
     "allow-phone-dial",

@@ -10,7 +10,7 @@ use rsipstack::sip::Method;
 use rsipstack::sip::headers::auth::Algorithm;
 use telefon::audio::{Audio, CallAudio, Tone};
 use telefon::codec::Codec;
-use telefon::e2e::E2e;
+use telefon::e2e::{E2e, Rule};
 use telefon::media::Queue;
 use telefon::rtp;
 use telefon::srtp::{Crypto, Key, Protect, Unprotect};
@@ -434,6 +434,16 @@ impl Rig {
 
     /// Eingehender, angenommener Anruf; liefert das eigene Tag und den Port.
     async fn talk(&mut self, call: &str, media: &UdpSocket) -> (String, u16) {
+        self.talk_with(call, media, Some(Rule::Open)).await
+    }
+
+    /// `rule`: Vorgabe des Kontakts, während es klingelt.
+    async fn talk_with(
+        &mut self,
+        call: &str,
+        media: &UdpSocket,
+        rule: Option<Rule>,
+    ) -> (String, u16) {
         let body = offer(media.local_addr().unwrap(), "sendrecv");
         let inv = self
             .server
@@ -446,6 +456,9 @@ impl Rig {
             self.audio.open.lock().unwrap().is_none(),
             "Mikrofon beim Klingeln"
         );
+        if let Some(rule) = rule {
+            self.phone.rule(info.id, rule);
+        }
         self.phone.answer(info.id).await.unwrap();
         let ok = self.server.until(|m| m.status() == 200).await;
         let t = tag(&ok, "to");
@@ -1280,6 +1293,7 @@ async fn verschluesseltes_gespraech() {
         .send(&r.server.invite("s1", FROM, &srtp_offer(at, 4, peer)))
         .await;
     let c = r.phase(Phase::Incoming).await;
+    r.phone.rule(c.id, Rule::Open);
     r.phone.answer(c.id).await.unwrap();
     let ok = r.server.until(|m| m.status() == 200).await;
     let mine = crypto(&ok.body);
@@ -1356,30 +1370,83 @@ async fn ende_zu_ende_verlangt() {
     r.server.respond(&inv, "200 OK", "peer", extra, &body).await;
     r.server.until(|m| m.is("ACK")).await;
     let c = r.phase(Phase::Active).await;
+    // Das nachgebildete Gegenüber antwortet nicht.
+    assert!(!loud(&r, &m).await, "Mikrofon ohne Verschlüsselung");
+    assert_eq!(e2e(&r), E2e::Pending { held: true });
+    // Auch keine Tastentöne.
+    assert!(r.phone.key(c.id, '1').await.is_err());
+    r.phone.release(c.id);
+    assert!(loud(&r, &m).await, "Mikrofon bleibt aus");
+    assert_eq!(e2e(&r), E2e::Off);
+    r.phone.key(c.id, '1').await.unwrap();
+}
+
+fn e2e(r: &Rig) -> E2e {
+    r.phone.snapshot().call.unwrap().e2e
+}
+
+/// Geht in der nächsten halben Sekunde Ton vom Mikrofon hinaus?
+async fn loud(r: &Rig, m: &UdpSocket) -> bool {
+    let mic = r.audio.open.lock().unwrap().as_ref().unwrap().mic.clone();
     let mut b = [0u8; 2048];
-    let mut loud = async || {
+    // Schon verschickte Pakete zählen nicht.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    while m.try_recv(&mut b).is_ok() {}
+    mic.push(&vec![8_000; 16_000]);
+    let mut heard = false;
+    for _ in 0..25 {
         let n = tokio::time::timeout(WAIT, m.recv(&mut b)).await;
         let p = rtp::parse(&b[..n.expect("kein Paket").unwrap()]).unwrap();
-        Codec::Pcma.decode(p.payload).iter().any(|s| s.abs() > 100)
-    };
-    let state = |r: &Rig| r.phone.snapshot().call.unwrap().e2e;
-    // Das nachgebildete Gegenüber antwortet nicht: nach 8 s aufgeben.
-    let mut packets = 0;
-    while state(&r) != (E2e::Failed { waiting: true }) {
-        assert!(!loud().await, "Mikrofon ohne Verschlüsselung");
-        packets += 1;
-        assert!(packets < 600, "kein Ergebnis: {:?}", state(&r));
+        heard |= p.payload_type == 8 && Codec::Pcma.decode(p.payload).iter().any(|s| s.abs() > 100);
     }
-    r.phone.release(c.id);
-    wait(&r.phone, |s| {
-        s.call.as_ref().is_some_and(|c| c.e2e == E2e::Off)
-    })
-    .await;
-    let mic = r.audio.open.lock().unwrap().as_ref().unwrap().mic.clone();
-    mic.push(&vec![8_000; 80_000]);
-    let mut heard = false;
-    for _ in 0..20 {
-        heard |= loud().await;
+    heard
+}
+
+/// Gesperrt angenommen, später entsperrt: Solange nicht feststeht, was für
+/// den Anrufer gilt, bleibt das Mikrofon aus. Eine dann erkannte Pflicht gilt
+/// voll, auch wenn der Nutzer inzwischen ohne gesprochen hat.
+#[tokio::test]
+async fn vorgabe_erst_im_gespraech_bekannt() {
+    let mut r = rig().await;
+    let m = media().await;
+    // Ohne jede Antwort der App.
+    let (t, _) = r.talk_with("v1", &m, None).await;
+    let id = r.phone.snapshot().call.unwrap().id;
+    assert!(!loud(&r, &m).await, "Mikrofon vor der Prüfung");
+    // Pflicht erkannt; eine nachträgliche Freigabe schwächt sie nicht ab.
+    r.phone.rule(id, Rule::Required);
+    r.phone.rule(id, Rule::Open);
+    assert!(!loud(&r, &m).await, "Pflicht abgeschwächt");
+    assert_eq!(e2e(&r), E2e::Pending { held: true });
+    // Halten und Fortsetzen ändert daran nichts.
+    let me = r.server.sock.local_addr().unwrap();
+    for (n, dir, phase) in [(2, "inactive", Phase::Held), (3, "sendrecv", Phase::Active)] {
+        let body = offer(m.local_addr().unwrap(), dir);
+        r.server
+            .send(&request("INVITE", me, "v1", &t, FROM, n, &body))
+            .await;
+        r.server.until(|m| m.status() == 200).await;
+        r.server
+            .send(&request("ACK", me, "v1", &format!("={t}"), FROM, n, ""))
+            .await;
+        r.phase(phase).await;
     }
-    assert!(heard, "Mikrofon bleibt aus");
+    assert!(!loud(&r, &m).await, "Mikrofon nach dem Halten");
+    r.phone.release(id);
+    assert!(loud(&r, &m).await);
+    r.phone.rule(id, Rule::Required);
+    assert!(!loud(&r, &m).await, "Pflicht nach Freigabe übergangen");
+}
+
+/// Kein Schalter am Kontakt: Nach der Prüfung läuft das Gespräch wie sonst.
+#[tokio::test]
+async fn ohne_vorgabe_frei() {
+    let mut r = rig().await;
+    let m = media().await;
+    r.talk_with("v2", &m, None).await;
+    assert!(!loud(&r, &m).await);
+    let id = r.phone.snapshot().call.unwrap().id;
+    r.phone.rule(id, Rule::Open);
+    assert!(loud(&r, &m).await);
+    assert_eq!(e2e(&r), E2e::Off);
 }

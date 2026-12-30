@@ -122,9 +122,13 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Programmen füllen nur das Wählfeld. Kostenpflichtige Nummern erkennt die App nicht.
 - Ende-zu-Ende geht nur zwischen zwei Secure Mail Clients und nur auf Wunsch (im Gespräch oder je
   Kontakt). Gegen einen Server, der sich aktiv dazwischenschaltet, schützt erst der Vergleich des
-  Codes. Ein Server kann den Aufbau verhindern; das wird angezeigt, und bei einem Kontakt mit
-  eingeschaltetem Schalter bleibt das Mikrofon aus. Verbindungsdaten und Tastentöne sieht er weiter.
-  Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
+  Codes; bis dahin läuft der Ton verschlüsselt, aber sichtbar ungeprüft. Ein Server kann den Aufbau
+  verhindern; dann bleibt das Mikrofon aus, bis der Nutzer entscheidet. Verbindungsdaten sieht er
+  weiter.
+- Ob ein Anrufer den Schalter am Kontakt hat, erkennt die App an der Nummer vom Anbieter. Gesperrt
+  oder nach einem Fehler gilt er als gesetzt, sofern es überhaupt solche Kontakte gibt. Das steht in
+  `telefon.json`: Wer diese Datei ändern kann, kann die Prüfung im gesperrten Zustand abschalten.
+- Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
 - Einzelheiten: [telefon.md](telefon.md).
 
 ## Chat (#215)

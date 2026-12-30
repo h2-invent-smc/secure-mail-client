@@ -11,6 +11,13 @@
   const ringing = $derived(call?.phase === "incoming" || call?.phase === "answering");
   const talking = $derived(call?.phase === "active" || call?.phase === "held");
 
+  const UNCHECKED = "Ob dieser Kontakt Verschlüsselung verlangt, lässt sich gerade nicht prüfen (App gesperrt oder Fehler).";
+  // Tastentöne kann der Anbieter lesen; der Kern verwirft sie dann ebenfalls.
+  const noKeys = $derived.by(() => {
+    const e = call?.e2e;
+    return !!e && !(e.state === "off" || e.state === "asked" || (e.state === "pending" && !e.held));
+  });
+
   let now = $state(Date.now());
   let keypad = $state(false);
   let sent = $state("");
@@ -22,9 +29,10 @@
     const t = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(t);
   });
-  // Neuer Anruf: alles Alte vergessen.
+  // Neuer Anruf: alles Alte vergessen. Ein neuer Stand desselben zählt nicht.
+  const callId = $derived(call?.id);
   $effect(() => {
-    void call?.id;
+    void callId;
     keypad = false;
     sent = error = "";
   });
@@ -75,26 +83,60 @@
       </div>
     </div>
     {#if talking && call.e2e.state !== "off"}
-      <div class="e2e" class:ok={call.e2e.state === "active"} class:bad={call.e2e.state === "broken" || call.e2e.state === "failed"} role="status" data-testid="anruf-e2e">
-        {#if call.e2e.state === "pending"}
-          <p>Ende-zu-Ende-Verschlüsselung wird aufgebaut …</p>
-        {:else if call.e2e.state === "active"}
-          <p class="head"><Icon name="lock" size="s" /> Ende-zu-Ende verschlüsselt</p>
-          <p class="code" data-testid="anruf-code">{call.e2e.code}</p>
-          <p class="sub">Lest euch den Code vor. Nur wenn er auf beiden Seiten gleich ist, hört niemand mit.</p>
-        {:else if call.e2e.state === "broken"}
+      {@const e = call.e2e}
+      <div
+        class="e2e"
+        class:ok={e.state === "active" && e.verified}
+        class:warn={e.state === "active" && !e.verified}
+        class:bad={e.state === "broken" || e.state === "failed" || e.state === "mismatch"}
+        role="status"
+        data-testid="anruf-e2e"
+      >
+        {#if e.state === "asked"}
+          <p class="head">Die Gegenseite möchte Ende-zu-Ende verschlüsseln</p>
+          <p class="sub">Bis du zustimmst, läuft das Gespräch unverändert weiter.</p>
+          <div class="actions">
+            <button type="button" class="small" onclick={() => run(api.phoneSecure)} data-testid="anruf-e2e-zustimmen">Verschlüsseln</button>
+            <button type="button" class="small secondary" onclick={() => run(api.phoneE2eDecline)} data-testid="anruf-e2e-ablehnen">Nicht verschlüsseln</button>
+          </div>
+        {:else if e.state === "pending" && !e.held}
+          <p class="head">Verschlüsselung angefragt</p>
+          <p class="sub">Die Gegenseite muss zustimmen. Solange ist dein Ton nicht Ende-zu-Ende verschlüsselt.</p>
+          <div class="actions">
+            <button type="button" class="small secondary" onclick={() => run(api.phoneUnsecured)} data-testid="anruf-e2e-ohne">Abbrechen</button>
+          </div>
+        {:else if e.state === "pending"}
+          <p class="head">Ende-zu-Ende-Verschlüsselung wird aufgebaut …</p>
+          <p class="sub">Dein Mikrofon ist solange aus.{#if call.unchecked}&nbsp;{UNCHECKED}{/if}</p>
+          <div class="actions">
+            <button type="button" class="small danger" onclick={() => run(api.phoneUnsecured)} data-testid="anruf-e2e-ohne">Ohne Ende-zu-Ende sprechen</button>
+          </div>
+        {:else if e.state === "active"}
+          <p class="head">
+            <Icon name="lock" size="s" />
+            {e.verified ? "Ende-zu-Ende verschlüsselt, Code bestätigt" : "Verschlüsselt, Code noch nicht verglichen"}
+          </p>
+          <p class="code" data-testid="anruf-code">{e.code}</p>
+          {#if !e.verified}
+            <p class="sub">Lest euch den Code vor. Erst wenn er auf beiden Seiten gleich ist, steht fest, dass niemand mithört.</p>
+            <div class="actions">
+              <button type="button" class="small" onclick={() => run((id) => api.phoneE2eCompared(id, e.code, true))} data-testid="anruf-code-gleich">Code ist gleich</button>
+              <button type="button" class="small danger" onclick={() => run((id) => api.phoneE2eCompared(id, e.code, false))} data-testid="anruf-code-anders">Code weicht ab</button>
+            </div>
+          {/if}
+        {:else if e.state === "broken"}
           <p class="head">Verschlüsselung gestört</p>
           <p class="sub">Es kommt kein gültiger Ton an. Dein Ton geht weiter nur verschlüsselt hinaus. Kommt die Verbindung nicht zurück, leg auf und ruf erneut an.</p>
+        {:else if e.state === "mismatch"}
+          <p class="head"><Icon name="warning" size="s" /> Abgebrochen: Code weicht ab</p>
+          <p class="sub">Vermutlich hört jemand mit. Dein Mikrofon ist aus und bleibt es, von der Gegenseite ist nichts mehr zu hören. Leg auf.</p>
         {:else}
           <p class="head">Nicht Ende-zu-Ende verschlüsselt</p>
           <p class="sub">
-            Die Gegenseite kann es nicht, oder der Anbieter wandelt den Ton um.
-            {call.e2e.waiting ? "Dein Mikrofon ist aus, bis du entscheidest." : "Das Gespräch läuft ohne weiter."}
+            Die Gegenseite kann es nicht oder hat nicht zugestimmt, oder der Anbieter verändert den Ton. Dein Mikrofon ist aus, bis du entscheidest.{#if call.unchecked}&nbsp;{UNCHECKED}{/if}
           </p>
           <div class="actions">
-            {#if call.e2e.waiting}
-              <button type="button" class="small danger" onclick={() => run(api.phoneUnsecured)} data-testid="anruf-e2e-ohne">Ohne Ende-zu-Ende sprechen</button>
-            {/if}
+            <button type="button" class="small danger" onclick={() => run(api.phoneUnsecured)} data-testid="anruf-e2e-ohne">Ohne Ende-zu-Ende sprechen</button>
             <button type="button" class="small secondary" onclick={() => run(api.phoneSecure)} data-testid="anruf-e2e-erneut">Erneut versuchen</button>
           </div>
         {/if}
@@ -129,9 +171,13 @@
     </div>
     {#if keypad && talking}
       <div class="pad" role="group" aria-label="Tastenwahl">
-        <p class="sent" aria-live="polite">{sent || "\u00a0"}</p>
+        {#if noKeys}
+          <p class="sub full" data-testid="anruf-tasten-gesperrt">Tasten sind gesperrt: Der Anbieter könnte sie mitlesen.</p>
+        {:else}
+          <p class="sent" aria-live="polite">{sent || "\u00a0"}</p>
+        {/if}
         {#each KEYS as k (k)}
-          <button type="button" class="secondary" disabled={call.phase !== "active"} onclick={() => press(k)}>{k}</button>
+          <button type="button" class="secondary" disabled={call.phase !== "active" || noKeys} onclick={() => press(k)}>{k}</button>
         {/each}
       </div>
     {/if}
@@ -201,6 +247,15 @@
   .e2e.ok {
     background: var(--ok-bg);
   }
+  .e2e.warn {
+    background: var(--warn-bg);
+  }
+  .e2e .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
   .e2e .head {
     display: flex;
     align-items: center;
@@ -209,6 +264,9 @@
   }
   .e2e.ok .head {
     color: var(--ok);
+  }
+  .e2e.warn .head {
+    color: var(--warn);
   }
   .e2e.bad .head {
     color: var(--danger);
@@ -234,6 +292,7 @@
     min-height: 36px;
     font-size: var(--fs-l);
   }
+  .full,
   .sent {
     grid-column: 1 / -1;
     text-align: center;

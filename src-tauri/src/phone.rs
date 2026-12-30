@@ -13,6 +13,11 @@
 //!   Server, Benutzername und Tongeräte, kein Passwort. Ohne dauerhaften
 //!   Schlüsselbund oder mit abgeschalteter Option meldet sich das Telefon
 //!   beim Sperren ab; ein laufendes Gespräch wird nicht abgebrochen.
+//! - Ob ein Anrufer nur Ende-zu-Ende gesprochen werden darf, steht im Tresor.
+//!   Lässt es sich nicht feststellen (gesperrt, Fehler), bleibt das Mikrofon
+//!   aus, bis es feststeht, die Verschlüsselung steht oder der Nutzer
+//!   ausdrücklich ohne spricht. Damit gewöhnliche Anrufe gesperrt weiter
+//!   gehen, steht in `telefon.json`, ob es überhaupt solche Kontakte gibt.
 //! - Ein geänderter Server in `telefon.json` bekommt kein Passwort: Der
 //!   Eintrag im Schlüsselbund ist an Server, Benutzer und Verschlüsselung
 //!   gebunden.
@@ -28,7 +33,7 @@ use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use telefon::audio::{Audio, DeviceList, Devices, SystemAudio, Tone};
-use telefon::e2e::E2e;
+use telefon::e2e::{E2e, Rule};
 use telefon::{CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -58,6 +63,9 @@ struct Local {
     devices: Devices,
     /// Nur gesetzt, wenn `locked` gilt.
     account: Option<SipAccount>,
+    /// Es gibt Kontakte, die Ende-zu-Ende verlangen. Fehlt die Angabe,
+    /// gilt ja.
+    e2e_contacts: bool,
 }
 
 impl Default for Local {
@@ -67,6 +75,7 @@ impl Default for Local {
             locked: true,
             devices: Devices::default(),
             account: None,
+            e2e_contacts: true,
         }
     }
 }
@@ -108,6 +117,9 @@ struct Inner {
     snapshot: Snapshot,
     /// Name aus den Kontakten: Anruf, Tresorsitzung, Name.
     name: Option<(u64, u64, Option<String>)>,
+    /// Zuletzt angewandte Vorgabe für einen eingehenden Anruf, mit der
+    /// Tresorsitzung der Prüfung (`None`: gesperrt).
+    rule: Option<(u64, Option<u64>, Rule)>,
     /// Bereits gemeldeter eingehender Anruf.
     announced: Option<u64>,
     backlog: Vec<HistoryEntry>,
@@ -190,6 +202,8 @@ struct CallView {
     encrypted: bool,
     /// Ton bis zur Gegenstelle verschlüsselt.
     e2e: E2e,
+    /// Es steht nicht fest, ob der Kontakt Verschlüsselung verlangt.
+    unchecked: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -220,6 +234,8 @@ fn view(i: &Inner, session: Option<u64>) -> PhoneView {
             muted: c.muted,
             encrypted: c.encrypted,
             e2e: c.e2e.clone(),
+            unchecked: c.incoming
+                && !matches!(i.rule, Some((id, _, r)) if id == c.id && r != Rule::Unknown),
         }),
     }
 }
@@ -324,10 +340,14 @@ fn handle(app: &AppHandle, e: Event) {
                 .is_some_and(|c| c.incoming && c.phase == Phase::Incoming);
             state.phone.lock().snapshot = s;
             let Some((id, number)) = call else {
-                state.phone.lock().name = None;
+                let mut i = state.phone.lock();
+                (i.name, i.rule) = (None, None);
+                drop(i);
                 emit(app);
                 return;
             };
+            // Vor dem Namen und unabhängig davon.
+            apply_rule(&state);
             let name = resolve(&state, id, &number);
             emit(app);
             let new = {
@@ -377,6 +397,7 @@ fn handle(app: &AppHandle, e: Event) {
                 let i = state.phone.lock();
                 i.snapshot.call.as_ref().map(|c| (c.id, c.number.clone()))
             };
+            apply_rule(&state);
             if let Some((id, number)) = call {
                 resolve(&state, id, &number);
             }
@@ -396,7 +417,6 @@ fn resolve(state: &AppState, id: u64, number: &str) -> Option<(u64, Option<Strin
     }
     let (session, name) = find_name(state, number)?;
     state.phone.lock().name = Some((id, session, name.clone()));
-    secure_contact(state, id, number);
     Some((session, name))
 }
 
@@ -406,19 +426,56 @@ fn wants_e2e(d: &VaultDb, number: &str) -> bool {
     d.run(|c| sip::wants_e2e(c, number)).unwrap_or(true)
 }
 
-/// Verlangt der Kontakt Ende-zu-Ende, bleibt das Mikrofon bis dahin aus. Erst
-/// im laufenden Gespräch entsperrt: nur anfragen, nicht unterbrechen.
-fn secure_contact(state: &AppState, id: u64, number: &str) {
-    if !db(state).is_some_and(|d| wants_e2e(&d, number)) {
+/// Vorgabe für einen Anrufer. `answer`: Auskunft des Tresors, `None`:
+/// gesperrt; `contacts`: Es gibt Kontakte mit Pflicht.
+fn rule_for(answer: Option<mailkern::Result<bool>>, contacts: bool) -> Rule {
+    match answer {
+        Some(Ok(true)) => Rule::Required,
+        Some(Ok(false)) => Rule::Open,
+        Some(Err(_)) => Rule::Unknown,
+        None if contacts => Rule::Unknown,
+        None => Rule::Open,
+    }
+}
+
+/// Gilt `new` nach `old`? Eine festgestellte Pflicht bleibt für den ganzen
+/// Anruf; ein Ergebnis wird nicht wieder ungewiss. Unverändert Ungewisses
+/// zählt nicht erneut, sonst nähme es dem Nutzer seine Entscheidung.
+fn supersedes(old: Option<Rule>, new: Rule) -> bool {
+    match (old, new) {
+        (None, _) => true,
+        (Some(Rule::Required), _) | (_, Rule::Unknown) => false,
+        (Some(o), n) => o != n,
+    }
+}
+
+/// Bestimmt, was für den laufenden eingehenden Anruf gilt, je Sitzung einmal;
+/// nach einem Fehler bei jedem Ereignis erneut. Bis dahin hält das Telefon
+/// das Mikrofon von sich aus an. Bei ausgehenden steht es beim Wählen fest.
+fn apply_rule(state: &AppState) {
+    let (id, number, old, contacts) = {
+        let i = state.phone.lock();
+        let Some(c) = i.snapshot.call.as_ref().filter(|c| c.incoming) else {
+            return;
+        };
+        let old = i.rule.filter(|(id, ..)| *id == c.id);
+        (c.id, c.number.clone(), old, i.local.e2e_contacts)
+    };
+    let d = db(state);
+    let session = d.as_ref().map(|d| d.session());
+    if old.is_some_and(|(_, s, r)| s == session && r != Rule::Unknown) {
         return;
     }
-    let talking = {
-        let i = state.phone.lock();
-        i.snapshot.call.as_ref().is_some_and(|c| c.since.is_some())
+    let new = rule_for(d.map(|d| d.run(|c| sip::wants_e2e(c, &number))), contacts);
+    let Ok(p) = state.phone.phone() else { return };
+    let old = old.map(|(.., r)| r);
+    let now = if supersedes(old, new) {
+        p.rule(id, new);
+        new
+    } else {
+        old.unwrap_or(new)
     };
-    if let Ok(p) = state.phone.phone() {
-        p.secure(id, !talking);
-    }
+    state.phone.lock().rule = Some((id, session, now));
 }
 
 /// Schreibt beendete Anrufe in den Tresor; gesperrt bleiben sie im Speicher.
@@ -492,6 +549,7 @@ pub fn unlocked(app: &AppHandle) {
 /// Zugang, mit dem das Telefon jetzt laufen soll. `None`: aus.
 fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<String>)> {
     if let Some(d) = db(state) {
+        let e2e_contacts = d.run(|c| sip::any_e2e(c)).unwrap_or(true);
         let (account, fixed) = d
             .run(|c| Ok((sip::account(c)?, autoconfig::managed(c)?.phone)))
             .ok()?;
@@ -504,6 +562,7 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<St
             new.enabled = fixed.unwrap_or(new.enabled);
             let keep = new.enabled && new.locked && state.creds.persistent();
             new.account = account.clone().filter(|_| keep);
+            new.e2e_contacts = e2e_contacts;
             if i.local != new {
                 i.local = new;
                 if let Some(dir) = dir {
@@ -732,14 +791,35 @@ pub fn phone_mute(state: State<'_, Arc<AppState>>, id: u64, on: bool) -> CmdResu
     Ok(())
 }
 
-/// Fragt die Gegenseite nach Ende-zu-Ende-Verschlüsselung.
+/// Fragt die Gegenseite nach Ende-zu-Ende-Verschlüsselung oder stimmt ihrer
+/// Anfrage zu.
 #[tauri::command]
 pub fn phone_secure(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
-    state.phone.phone()?.secure(id, false);
+    state.phone.phone()?.secure(id);
     Ok(())
 }
 
-/// Nach einem Fehlschlag bewusst unverschlüsselt weitersprechen.
+/// Lehnt die Anfrage der Gegenseite ab; das Gespräch läuft unverändert.
+#[tauri::command]
+pub fn phone_e2e_decline(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
+    state.phone.phone()?.decline(id);
+    Ok(())
+}
+
+/// Ergebnis des Vergleichs für den angezeigten Code. Abweichend: Das
+/// Mikrofon bleibt bis zum Ende des Gesprächs aus.
+#[tauri::command]
+pub fn phone_e2e_compared(
+    state: State<'_, Arc<AppState>>,
+    id: u64,
+    code: String,
+    same: bool,
+) -> CmdResult<()> {
+    state.phone.phone()?.compared(id, code, same);
+    Ok(())
+}
+
+/// Bewusst unverschlüsselt weitersprechen.
 #[tauri::command]
 pub fn phone_unsecured(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
     state.phone.phone()?.release(id);
@@ -773,10 +853,27 @@ pub fn phone_contact_e2e_get(state: State<'_, Arc<AppState>>, id: i64) -> CmdRes
 }
 
 #[tauri::command]
-pub fn phone_contact_e2e_set(state: State<'_, Arc<AppState>>, id: i64, on: bool) -> CmdResult<()> {
-    unlocked_db(&state)?
-        .run(|c| sip::set_contact_e2e(c, id, on))
-        .map_err(kern)
+pub fn phone_contact_e2e_set(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    on: bool,
+) -> CmdResult<()> {
+    let d = unlocked_db(&state)?;
+    // Erst der Merker, dann der Schalter: Gesperrt darf keiner fehlen. Ist es
+    // der letzte, verschwindet der Merker beim nächsten Entsperren.
+    if on {
+        let mut i = state.phone.lock();
+        let mut new = i.local.clone();
+        new.e2e_contacts = true;
+        if new != i.local {
+            let failed = |_| "Die Einstellung konnte nicht gespeichert werden.".to_owned();
+            let dir = crate::appdirs::config(&app).map_err(|_| "Interner Fehler.".to_owned())?;
+            crate::notify::write_json(&dir, FILE, &new).map_err(failed)?;
+            i.local = new;
+        }
+    }
+    d.run(|c| sip::set_contact_e2e(c, id, on)).map_err(kern)
 }
 
 #[tauri::command]
@@ -1069,6 +1166,59 @@ mod tests {
         let mut i = ringing();
         i.snapshot.call.as_mut().unwrap().id = 8;
         assert_eq!(view(&i, Some(3)).call.unwrap().name, None);
+    }
+
+    /// Lässt sich die Vorgabe nicht feststellen, gilt nie „frei“; gesperrt nur
+    /// dann, wenn es keinen Kontakt mit Pflicht gibt.
+    #[test]
+    fn vorgabe_im_zweifel_streng() {
+        let broken = || Some(Err(mailkern::Error::Protocol));
+        for contacts in [true, false] {
+            assert_eq!(rule_for(broken(), contacts), Rule::Unknown);
+            assert_eq!(rule_for(Some(Ok(true)), contacts), Rule::Required);
+            assert_eq!(rule_for(Some(Ok(false)), contacts), Rule::Open);
+        }
+        assert_eq!(rule_for(None, true), Rule::Unknown);
+        assert_eq!(rule_for(None, false), Rule::Open);
+        // Ohne Angabe in der Datei gilt, dass es welche gibt.
+        assert!(Local::default().e2e_contacts);
+        let old: Local = serde_json::from_str(r#"{"locked":true}"#).unwrap();
+        assert!(old.e2e_contacts);
+    }
+
+    /// Gesperrt angenommen, dann entsperrt: Die Pflicht gilt voll und bleibt.
+    #[test]
+    fn vorgabe_wird_nicht_abgeschwaecht() {
+        use Rule::{Open, Required, Unknown};
+        for (old, new, want) in [
+            (None, Unknown, true),
+            (Some(Unknown), Required, true),
+            (Some(Unknown), Open, true),
+            (Some(Open), Required, true),
+            // Die Entscheidung des Nutzers bleibt.
+            (Some(Unknown), Unknown, false),
+            (Some(Open), Unknown, false),
+            (Some(Required), Open, false),
+            (Some(Required), Unknown, false),
+        ] {
+            assert_eq!(supersedes(old, new), want, "{old:?} {new:?}");
+        }
+    }
+
+    /// Bis zur Prüfung zeigt die Oberfläche, dass nichts feststeht; die
+    /// Vorgabe eines anderen Anrufs zählt nicht.
+    #[test]
+    fn ungeprueft_sichtbar() {
+        let unchecked = |rule| {
+            let mut i = ringing();
+            i.rule = rule;
+            view(&i, None).call.unwrap().unchecked
+        };
+        assert!(unchecked(None));
+        assert!(unchecked(Some((7, None, Rule::Unknown))));
+        assert!(unchecked(Some((8, None, Rule::Open))));
+        assert!(!unchecked(Some((7, None, Rule::Open))));
+        assert!(!unchecked(Some((7, Some(3), Rule::Required))));
     }
 
     /// Gesperrt ist zu sehen, dass es einen Zugang gibt und ob er verbunden
