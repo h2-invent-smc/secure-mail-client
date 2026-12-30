@@ -128,9 +128,10 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 - Ab zwei Zeichen zeigt die Raumliste darunter passende Nachrichten, neueste zuerst, höchstens 100. Alle Wörter müssen vorkommen, das letzte auch als Wortanfang. Groß- und Kleinschreibung und Akzente zählen nicht.
 - **Zeitraum:** 6 Monate (Standard), 12 Monate oder alle Nachrichten, einstellbar in der Suche und unter Einstellungen → Chat. Weitere Filter: Raum und Absender.
 - Gesucht wird nur auf dem Gerät. Der Homeserver erfährt den Suchbegriff nicht.
-- Dafür lädt die App den Verlauf aller Räume für den Zeitraum im Hintergrund, Neueres zuerst; das lässt sich anhalten. Die Suche nennt immer, ab wann sie vollständig ist. Der gerade geöffnete Raum ist erst an der Reihe, wenn man ihn verlässt.
+- Dafür lädt die App den Verlauf aller Räume für den Zeitraum im Hintergrund, Neueres zuerst; das lässt sich anhalten. Die Suche nennt immer, ab wann sie vollständig ist. Der gerade geöffnete Raum kommt zuletzt an die Reihe, langsamer und je Öffnen höchstens mit 10 000 Nachrichten. Seine Anzeige wächst dabei nicht; das Geladene erscheint beim Hochscrollen.
 - Ein Klick öffnet den Raum an der Fundstelle. Diese Stelle liefert der Homeserver, dafür braucht es eine Verbindung.
 - Bearbeitete Nachrichten erscheinen mit dem neuen Text, gelöschte und die blockierter Personen nicht. Dateinamen sind durchsuchbar, Inhalte von Dateien nicht.
+- Ein kürzerer Zeitraum entfernt ältere Einträge aus dem Suchindex und gibt den Platz frei. Die Nachrichten bleiben, und ein längerer Zeitraum nimmt sie wieder auf.
 - Fehlt der Schlüssel zu Nachrichten, nennt die Suche ihre Zahl.
 
 ## Speichergrenze
@@ -138,8 +139,8 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 ![Einstellungen, Reiter Chat: Zeitraum der Suche, Stand des Ladens und größter Speicherplatz](bilder/chat-speicher.png)
 
 - 1, 2 (Standard), 5, 10 GB oder alle Nachrichten. Die Grenze gilt für die ganze Datei `chat.db`: Nachrichten, Suchindex, Bilder und Verwaltungsdaten.
-- Ist sie überschritten, räumt die App beim Entsperren und beim Ändern der Einstellung auf, bis 90 % erreicht sind: zuerst Bilder und Dateien, dann die ältesten Nachrichten aller Räume. Dateien, die noch gesendet werden, bleiben. Dazwischen kann der Chat durch neue Nachrichten etwas darüber liegen.
-- Schlüssel, Raumdaten und die neuesten Nachrichten je Raum bleiben immer. Auch damit kann die Grenze überschritten sein.
+- Ist sie überschritten, räumt die App beim Entsperren und beim Ändern der Einstellung auf, bis 90 % erreicht sind: zuerst Bilder und Dateien, dann die ältesten Nachrichten aller Räume und Threads. Dateien, die noch gesendet werden, bleiben. Dazwischen kann der Chat durch neue Nachrichten etwas darüber liegen.
+- Schlüssel, Raumdaten und die neuesten Nachrichten je Raum bleiben immer. Auch damit kann die Grenze überschritten sein; die Einstellungen zeigen dann einen Hinweis.
 - Entferntes lädt beim Hochscrollen vom Homeserver nach. Dafür merkt sich die App dessen Marken im Verlauf. Nimmt er eine alte Marke nicht mehr an, lädt der Raum an dieser Stelle nicht weiter.
 - Das Laden für die Suche hält bei 90 % der Grenze an.
 

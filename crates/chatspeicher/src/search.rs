@@ -5,7 +5,7 @@
 //! deren Schlüssel erst später kommt, und keine gelöschten.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use matrix_sdk_base::deserialized_responses::TimelineEvent;
 use matrix_sdk_base::linked_chunk::LinkedChunkId;
@@ -25,6 +25,16 @@ const MAX_TERM: usize = 64;
 const VACUUM: u32 = 2_000;
 /// Dateien je Schritt beim Aufräumen.
 const MEDIA: u32 = 20;
+/// Entfernte Einträge und Ereignisse je Schritt; so lange wartet eine Sperre
+/// höchstens.
+const PRUNE: u32 = 1_000;
+/// Seiten je Schritt beim Zusammenfassen des Index.
+const MERGE: i32 = 500;
+/// Der Index beginnt an einer Tagesgrenze, damit er nicht laufend wandert.
+const DAY: u64 = 86_400_000;
+/// Ab diesem Zeitpunkt ist der Index vollständig oder vorgemerkt. Ohne
+/// Eintrag: alles.
+const FLOOR: &str = "smc_search_floor";
 
 /// Marken um Fundstellen in [`Hit::snippet`].
 pub const MARK: (char, char) = ('\u{2}', '\u{3}');
@@ -33,6 +43,8 @@ pub const MARK: (char, char) = ('\u{2}', '\u{3}');
 #[derive(Clone)]
 pub struct Search {
     db: Db,
+    /// Älteres nimmt der Index nicht auf, siehe [`Search::window`].
+    floor: Arc<Mutex<Option<u64>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,6 +85,7 @@ impl Search {
     pub fn open(vault: Arc<Vault>, session: u64) -> Self {
         Search {
             db: Db::new(vault, session),
+            floor: Arc::default(),
         }
     }
 
@@ -90,7 +103,96 @@ impl Search {
     /// Trägt höchstens `limit` vorgemerkte Änderungen ein. `false`: Der Index
     /// ist auf dem Stand des Verlaufs.
     pub async fn index(&self, limit: u32) -> Result<bool> {
-        self.run(move |c| index(c, limit)).await
+        // Erst im Schritt lesen: Sonst käme nach [`Search::window`] noch Altes
+        // dazu.
+        let s = self.clone();
+        self.run(move |c| index(c, limit, s.floor().unwrap_or(0)))
+            .await
+    }
+
+    fn floor(&self) -> Option<u64> {
+        *self.floor.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Beschränkt den Index auf Nachrichten ab `since` (Millisekunden): Ältere
+    /// Einträge verschwinden, und nach einer Verlängerung merkt er fehlende
+    /// vor. Die Nachrichten selbst bleiben. Gleichzeitig darf nur [`index`]
+    /// laufen, kein zweiter Aufruf.
+    ///
+    /// [`index`]: Search::index
+    pub async fn window(&self, since: u64) -> Result<()> {
+        let since = since - since % DAY;
+        if self.floor() == Some(since) {
+            return Ok(());
+        }
+        // Ab jetzt nimmt der Index nichts Älteres mehr auf.
+        *self.floor.lock().unwrap_or_else(|e| e.into_inner()) = Some(since);
+        let done = self.run(|c| floor(c)).await?;
+        if since > done {
+            // Erst merken, dann entfernen: Nach einem Abbruch dazwischen darf
+            // der Index nicht als vollständig gelten.
+            self.run(move |c| set_floor(c, since)).await?;
+        }
+        let mut removed = 0;
+        loop {
+            let n = self
+                .run(move |c| {
+                    Ok(c.execute(
+                        "DELETE FROM chat_search_messages WHERE id IN (
+                             SELECT id FROM chat_search_messages WHERE time < ?1 LIMIT ?2)",
+                        params![since, PRUNE],
+                    )?)
+                })
+                .await?;
+            removed += n;
+            if n < PRUNE as usize {
+                break;
+            }
+        }
+        if since < done {
+            let rooms: Vec<Vec<u8>> = self
+                .run(|c| {
+                    Ok(
+                        c.prepare("SELECT DISTINCT room_id FROM chat_event_cache_events")?
+                            .query_map([], |r| r.get(0))?
+                            .collect::<rusqlite::Result<_>>()?,
+                    )
+                })
+                .await?;
+            for room in rooms {
+                self.run(move |c| {
+                    c.execute(
+                        "INSERT OR IGNORE INTO chat_search_queue
+                         SELECT event_id FROM chat_event_cache_events
+                         WHERE room_id = ?1 AND (timestamp < ?3 AND timestamp >= ?2
+                             OR timestamp IS NULL AND ?2 = 0)",
+                        params![room, since, done],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+            }
+            self.run(move |c| set_floor(c, since)).await?;
+        }
+        if removed > 0 {
+            self.tidy().await?;
+            self.shrink().await?;
+        }
+        Ok(())
+    }
+
+    /// Fasst den Index zusammen. Erst das gibt den Platz entfernter Einträge
+    /// frei.
+    async fn tidy(&self) -> Result<()> {
+        let mut pages = -MERGE;
+        loop {
+            let work = self.run(move |c| merge(c, pages)).await?;
+            // Unter zwei Änderungen war nichts mehr zu tun.
+            if work < 2 {
+                return Ok(());
+            }
+            pages = MERGE;
+        }
     }
 
     /// Neueste Treffer zuerst. Alle Wörter müssen vorkommen, das letzte auch
@@ -127,16 +229,24 @@ impl Search {
     }
 
     /// Verkleinert die Datenbank auf `goal`, wenn sie mehr als `limit` belegt:
-    /// erst Medien, dann die ältesten Nachrichten. Schlüssel und Raumdaten
-    /// bleiben immer, ebenso Dateien, die noch hinausgehen sollen. Entferntes
-    /// lädt beim Hochscrollen nach.
+    /// erst Medien, dann die ältesten Nachrichten aus Räumen und Threads.
+    /// Schlüssel und Raumdaten bleiben immer, ebenso Dateien, die noch
+    /// hinausgehen sollen, und das Neueste je Raum. Entferntes lädt beim
+    /// Hochscrollen nach. `false`: Was bleiben muss, belegt mehr als `goal`.
     ///
     /// Nur aufrufen, solange kein [`crate::EventCacheStore`] benutzt wird: Das
     /// SDK hält einen Teil des Verlaufs im Arbeitsspeicher.
-    pub async fn trim(&self, limit: u64, goal: u64) -> Result<()> {
+    pub async fn trim(&self, limit: u64, goal: u64) -> Result<bool> {
         if self.used().await? <= limit {
-            return self.shrink().await;
+            self.shrink().await?;
+            return Ok(true);
         }
+        let done = self.reduce(goal).await?;
+        self.shrink().await?;
+        Ok(done)
+    }
+
+    async fn reduce(&self, goal: u64) -> Result<bool> {
         while self.used().await? > goal {
             let n = self
                 .run(|c| {
@@ -152,16 +262,41 @@ impl Search {
                 break;
             }
         }
-        if self.used().await? > goal {
-            for cut in self.run(|c| cuts(c)).await? {
-                self.run(move |c| remove(c, &cut)).await?;
-                while self.index(1_000).await? {}
-                if self.used().await? <= goal {
-                    break;
-                }
+        if self.used().await? <= goal {
+            return Ok(true);
+        }
+        for cut in self.run(|c| cuts(c)).await? {
+            self.run(move |c| remove(c, &cut)).await?;
+            while self.index(PRUNE).await? {}
+            if self.used().await? <= goal {
+                return Ok(true);
             }
         }
-        self.shrink().await
+        // Was zu keinem Verlauf mehr gehört, z. B. einzeln geladene
+        // Nachrichten. Bearbeitungen und Reaktionen zu Sichtbarem bleiben.
+        while self.used().await? > goal {
+            let n = self
+                .run(|c| {
+                    Ok(c.execute(
+                        "DELETE FROM chat_event_cache_events WHERE event_id IN (
+                             SELECT event_id FROM chat_event_cache_events e
+                             WHERE NOT EXISTS (
+                                 SELECT 1 FROM chat_event_cache_event_chunks o
+                                 WHERE o.event_id IN (e.event_id, e.relates_to))
+                             ORDER BY timestamp LIMIT ?1)",
+                        [PRUNE],
+                    )?)
+                })
+                .await?;
+            while self.index(PRUNE).await? {}
+            if n == 0 {
+                break;
+            }
+        }
+        if self.used().await? > goal {
+            self.tidy().await?;
+        }
+        Ok(self.used().await? <= goal)
     }
 
     /// Gibt freie Seiten an das Dateisystem zurück.
@@ -244,14 +379,41 @@ fn find(c: &Connection, text: &str, q: &Query) -> Result<Vec<Hit>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn index(c: &mut Connection, limit: u32) -> Result<bool> {
+fn floor(c: &Connection) -> Result<u64> {
+    let v = c
+        .prepare_cached("SELECT CAST(value AS INTEGER) FROM chat_event_cache_kv WHERE key = ?1")?
+        .query_row([FLOOR], |r| r.get(0))
+        .optional()?;
+    Ok(v.unwrap_or(0))
+}
+
+fn set_floor(c: &Connection, since: u64) -> Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO chat_event_cache_kv (key, value) VALUES (?1, CAST(?2 AS TEXT))",
+        params![FLOOR, since],
+    )?;
+    Ok(())
+}
+
+/// Ein Schritt der Zusammenfassung; liefert die Zahl der Änderungen.
+fn merge(c: &Connection, pages: i32) -> Result<u64> {
+    let total = |c: &Connection| c.query_row("SELECT total_changes()", [], |r| r.get::<_, u64>(0));
+    let before = total(c)?;
+    c.execute(
+        "INSERT INTO chat_search_fts (chat_search_fts, rank) VALUES ('merge', ?1)",
+        [pages],
+    )?;
+    Ok(total(c)? - before)
+}
+
+fn index(c: &mut Connection, limit: u32, floor: u64) -> Result<bool> {
     let tx = c.transaction()?;
     let batch: Vec<Vec<u8>> = tx
         .prepare_cached("SELECT event_id FROM chat_search_queue LIMIT ?1")?
         .query_map([limit], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for id in &batch {
-        update(&tx, id)?;
+        update(&tx, id, floor)?;
         tx.prepare_cached("DELETE FROM chat_search_queue WHERE event_id = ?1")?
             .execute([id])?;
     }
@@ -288,24 +450,24 @@ impl Stored {
 }
 
 /// Bringt den Eintrag zu `id` auf den Stand des Verlaufs.
-fn update(c: &Connection, id: &[u8]) -> Result<()> {
+fn update(c: &Connection, id: &[u8], floor: u64) -> Result<()> {
     // Wurde eine Bearbeitung entfernt, gilt wieder der frühere Text.
     let edited: Vec<Vec<u8>> = c
         .prepare_cached("SELECT event_id FROM chat_search_messages WHERE edit_id = ?1")?
         .query_map([id], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for e in edited.iter().filter(|e| *e != id) {
-        entry(c, e)?;
+        entry(c, e, floor)?;
     }
-    if let Some(target) = entry(c, id)? {
-        entry(c, target.as_bytes())?;
+    if let Some(target) = entry(c, id, floor)? {
+        entry(c, target.as_bytes(), floor)?;
     }
     Ok(())
 }
 
 /// Schreibt den Eintrag neu. Für eine Bearbeitung liefert sie statt dessen die
-/// Kennung der bearbeiteten Nachricht.
-fn entry(c: &Connection, id: &[u8]) -> Result<Option<String>> {
+/// Kennung der bearbeiteten Nachricht. Vor `floor` entsteht kein Eintrag.
+fn entry(c: &Connection, id: &[u8], floor: u64) -> Result<Option<String>> {
     c.prepare_cached("DELETE FROM chat_search_messages WHERE event_id = ?1")?
         .execute([id])?;
     let row = c
@@ -319,6 +481,10 @@ fn entry(c: &Connection, id: &[u8]) -> Result<Option<String>> {
     };
     if let Some(target) = e.replaces() {
         return Ok((!e.unreadable).then(|| target.to_owned()));
+    }
+    let time = e.event["origin_server_ts"].as_u64().unwrap_or(0);
+    if time < floor {
+        return Ok(None);
     }
     let (text, edit) = if e.unreadable {
         (String::new(), None)
@@ -339,7 +505,6 @@ fn entry(c: &Connection, id: &[u8]) -> Result<Option<String>> {
             None => (own, None),
         }
     };
-    let time = e.event["origin_server_ts"].as_u64().unwrap_or(0);
     c.prepare_cached(
         "INSERT INTO chat_search_messages (event_id, room_id, sender, time, unreadable, edit_id, text)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -441,19 +606,20 @@ fn coverage(c: &Connection, id: &[u8]) -> Result<Coverage> {
     Ok(since.map_or(Coverage::Nothing, |_| Coverage::All))
 }
 
-/// Eine Stelle, vor der sich der Verlauf eines Raums entfernen lässt.
+/// Eine Stelle, vor der sich ein Verlauf entfernen lässt.
 struct Cut {
-    room: Vec<u8>,
-    /// Alles davor entfernen.
-    chunk: u64,
+    /// Raum, Thread, Angeheftetes oder Umgebung einer Fundstelle.
+    chain: Vec<u8>,
+    /// Alles davor entfernen; `None`: den ganzen Verlauf.
+    chunk: Option<u64>,
     /// Die neueste entfernte Nachricht.
     time: u64,
 }
 
 /// Alle Stellen, älteste zuerst.
 fn cuts(c: &Connection) -> Result<Vec<Cut>> {
-    let rooms: Vec<String> = c
-        .prepare("SELECT DISTINCT CAST(room_id AS TEXT) FROM chat_event_cache_events")?
+    let chains: Vec<Vec<u8>> = c
+        .prepare("SELECT DISTINCT linked_chunk_id FROM chat_event_cache_linked_chunks")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut all = c.prepare(
@@ -464,8 +630,7 @@ fn cuts(c: &Connection) -> Result<Vec<Cut>> {
     )?;
     let mut newest = c.prepare(NEWEST)?;
     let mut cuts = Vec::new();
-    for room in rooms.iter().filter_map(|r| RoomId::parse(r).ok()) {
-        let id = key(&room);
+    for id in chains {
         let mut chunks = HashMap::new();
         let mut at = None;
         for row in all.query_map([&id], |r| {
@@ -488,8 +653,8 @@ fn cuts(c: &Connection) -> Result<Vec<Cut>> {
         while let Some((chunk, (next, gap, token))) = at.and_then(|c| chunks.remove_entry(&c)) {
             if let Some(time) = time.filter(|_| gap || token) {
                 cuts.push(Cut {
-                    room: id.clone(),
-                    chunk,
+                    chain: id.clone(),
+                    chunk: Some(chunk),
                     time,
                 });
             }
@@ -497,19 +662,44 @@ fn cuts(c: &Connection) -> Result<Vec<Cut>> {
             time = time.max(t);
             at = next;
         }
+        // Was ein Raum zuletzt zeigt, bleibt. Threads und Ausschnitte lädt das
+        // SDK beim nächsten Öffnen vollständig neu.
+        if !id.starts_with(b"!") {
+            cuts.push(Cut {
+                chain: id,
+                chunk: None,
+                time: time.unwrap_or(0),
+            });
+        }
     }
     cuts.sort_by_key(|c| c.time);
     Ok(cuts)
 }
 
-/// Entfernt den Verlauf vor `cut` und setzt eine Lücke an seine Stelle.
+/// Entfernt den Verlauf vor `cut` und setzt eine Lücke an seine Stelle. Ein
+/// ganzer Verlauf verschwindet ohne Lücke.
 fn remove(c: &mut Connection, cut: &Cut) -> Result<()> {
     let tx = c.transaction()?;
-    let id = &cut.room;
+    let id = &cut.chain;
+    let Some(before) = cut.chunk else {
+        tx.execute(
+            "DELETE FROM chat_event_cache_events WHERE event_id IN (
+                 SELECT event_id FROM chat_event_cache_event_chunks WHERE linked_chunk_id = ?1)
+             AND NOT EXISTS (
+                 SELECT 1 FROM chat_event_cache_event_chunks o
+                 WHERE o.event_id = chat_event_cache_events.event_id AND o.linked_chunk_id != ?1)",
+            [id],
+        )?;
+        tx.execute(
+            "DELETE FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ?1",
+            [id],
+        )?;
+        return Ok(tx.commit()?);
+    };
     let (first, gap): (Option<u64>, bool) = tx.query_row(
         "SELECT previous, type = 'G' FROM chat_event_cache_linked_chunks
          WHERE linked_chunk_id = ?1 AND id = ?2",
-        params![id, cut.chunk],
+        params![id, before],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let new: u64 = tx.query_row(
@@ -544,24 +734,24 @@ fn remove(c: &mut Connection, cut: &Cut) -> Result<()> {
         tx.execute(
             "UPDATE chat_event_cache_linked_chunks SET previous = NULL
              WHERE linked_chunk_id = ?1 AND id = ?2",
-            params![id, cut.chunk],
+            params![id, before],
         )?;
     } else {
         tx.execute(
             "INSERT INTO chat_event_cache_linked_chunks (linked_chunk_id, id, previous, next, type)
              VALUES (?1, ?2, NULL, ?3, 'G')",
-            params![id, new, cut.chunk],
+            params![id, new, before],
         )?;
         tx.execute(
             "INSERT INTO chat_event_cache_gap_chunks (linked_chunk_id, chunk_id, prev_token)
              SELECT ?1, ?2, prev_token FROM chat_search_tokens
              WHERE linked_chunk_id = ?1 AND chunk_id = ?3",
-            params![id, new, cut.chunk],
+            params![id, new, before],
         )?;
         tx.execute(
             "UPDATE chat_event_cache_linked_chunks SET previous = ?2
              WHERE linked_chunk_id = ?1 AND id = ?3",
-            params![id, new, cut.chunk],
+            params![id, new, before],
         )?;
     }
     tx.commit()?;
