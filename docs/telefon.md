@@ -53,7 +53,7 @@ Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, d
 
 Grenzen:
 
-- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren (`SMC-E2E2`). Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
+- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren. Seit dem Post-Quanten-Schutz ist es `SMC-E2E4`; mit Ständen davor kommt keine Verschlüsselung zustande. Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
 - Der Server darf den Ton nicht umwandeln. Beide Seiten müssen denselben Codec bekommen (G.711 A-law oder µ-law). Konferenzen, Ansagen und Haltemusik der Anlage sind nicht zu hören. Ob ein Anbieter den Ton unverändert weiterreicht, zeigt nur ein Versuch.
 - Wandelt der Server um, kommt die Anfrage bei der Gegenseite gar nicht erst an.
 - Wer wann mit wem wie lange telefoniert, sieht der Anbieter weiterhin.
@@ -71,7 +71,16 @@ Geprüft über Asterisk 20.6 mit zwei Telefonen (`cargo test -p telefon --test a
 
 Halten und Fortsetzen (re-INVITE) ist mit nachgebildeter Gegenstelle geprüft, weil die App selbst nicht halten kann. Offen: echte Geräte, easybell und eine unabhängige Prüfung des Schlüsselaustauschs.
 
-Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über alle Schlüssel des Austauschs. Vorher legt sich eine Seite auf ihren Schlüssel fest, und danach fließt nichts mehr ein, was sie noch wählen könnte, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je ein zufälliges Geheimnis aus. Dazu kommt ein gemeinsames aus ML-KEM-768. Aus beidem entstehen die Schlüssel für den Ton; sie gelten nur für dieses Gespräch und werden nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über alle Schlüssel des Austauschs. Vorher legt sich eine Seite auf ihren Schlüssel fest, und danach fließt nichts mehr ein, was sie noch wählen könnte, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+
+### Schutz vor Quantencomputern
+
+Jeder Schlüsseltausch benutzt zwei Verfahren zugleich: X25519 über Olm und ML-KEM-768 (NIST FIPS 203). Der Tonschlüssel entsteht aus beiden (HKDF-SHA-256). Es gibt nichts einzuschalten, und ohne ML-KEM kommt keine Verschlüsselung zustande.
+
+- **Schützt vor:** Jemand zeichnet das Gespräch heute auf und entschlüsselt es später mit einem Quantencomputer.
+- **Schützt nicht vor:** einem Server, der sich während des Gesprächs dazwischenschaltet. Dagegen hilft weiterhin nur der Codevergleich.
+- **Gilt nur für das Gespräch zwischen zwei Secure Mail Clients:** nicht für TLS und SRTP bis zum Anbieter, E-Mails und Matrix-Chat.
+- Die Bibliothek (`libcrux-ml-kem`) ist in wesentlichen Teilen formal verifiziert, aber nicht unabhängig geprüft. Hat sie einen Fehler, bleibt der bisherige Schutz durch X25519.
 
 ## Nummern aus E-Mails und anderen Programmen
 

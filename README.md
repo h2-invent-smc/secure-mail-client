@@ -77,7 +77,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht nur dort, wo der Relay genutzt wird: bei Mail, Kalender und Kontakten sowie auf dem Sperrbildschirm.
 - **Telefon ausblenden:** Wer es nicht braucht, schaltet es in den Einstellungen ab. Dann fehlt der Reiter, und die App meldet sich nicht beim Anbieter an. Auch der Relay kann das vorgeben.
 - **Verschlüsselt, wenn der Anbieter es kann:** Verbindung über TLS (Standard), wahlweise TCP oder UDP, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
-- **Ende-zu-Ende verschlüsselt sprechen:** zwischen zwei Secure Mail Clients, unabhängig vom Anbieter. Im Gespräch per Knopf oder für einen Kontakt dauerhaft einschalten. Beide vergleichen einen kurzen Code und bestätigen ihn; weicht er ab, geht das Mikrofon aus. Kommt die Verschlüsselung nicht zustande, wird nie von selbst unverschlüsselt weitergesprochen.
+- **Ende-zu-Ende verschlüsselt sprechen:** zwischen zwei Secure Mail Clients, unabhängig vom Anbieter. Im Gespräch per Knopf oder für einen Kontakt dauerhaft einschalten. Beide vergleichen einen kurzen Code und bestätigen ihn; weicht er ab, geht das Mikrofon aus. Kommt die Verschlüsselung nicht zustande, wird nie von selbst unverschlüsselt weitergesprochen. Der Schlüsseltausch ist zusätzlich mit ML-KEM-768 gegen spätere Quantencomputer geschützt.
 - **Direkt zum Anbieter**, nicht durch den Relay. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang samt Verschlüsselung vorgeben ([docs/telefon.md](docs/telefon.md)).
 
 ### Chat (im Aufbau)
@@ -177,7 +177,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 | Schlüsselableitung | Argon2id |
 | OpenPGP | Sequoia |
 | HTML-Bereinigung | ammonia |
-| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), sframe und vodozemac (Ende-zu-Ende), cpal (Ton) |
+| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), sframe, vodozemac und libcrux-ml-kem (Ende-zu-Ende, Post-Quanten), cpal (Ton) |
 | Chat (im Aufbau) | matrix-sdk (Matrix, Ende-zu-Ende-Verschlüsselung) |
 
 ## Aufbau

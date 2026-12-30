@@ -129,6 +129,9 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   oder nach einem Fehler steht es nicht fest; dann bleibt das Mikrofon aus, bis es feststeht oder
   der Nutzer ausdrücklich ohne Ende-zu-Ende spricht. Angaben außerhalb des Tresors ändern daran
   nichts.
+- Der Schlüsseltausch der Telefonie verbindet X25519 mit ML-KEM-768. Das schützt aufgezeichnete
+  Gespräche vor späteren Quantencomputern. Der Vergleichscode selbst beruht weiter auf X25519, und
+  TLS, SRTP, OpenPGP und der Matrix-Chat haben diesen Schutz nicht.
 - Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
 - Einzelheiten: [telefon.md](telefon.md).
 
