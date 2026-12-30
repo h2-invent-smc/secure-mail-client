@@ -112,7 +112,7 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 
 Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Gerät ist erst bestätigt nach einem dieser Wege:
 
-1. **Mit anderem Gerät vergleichen:** Beide Geräte zeigen sieben Symbole. Sind sie gleich, auf beiden bestätigen.
+1. **Mit anderem Gerät vergleichen:** Beide Geräte zeigen sieben Symbole. Sind sie gleich, auf beiden bestätigen. „Bestätigt“ meldet die App erst, wenn die Unterschrift des Kontos auf dem Server liegt; sonst nennt sie den Fehler.
 2. **Schlüssel eingeben:** der Wiederherstellungsschlüssel aus dieser oder einer anderen Matrix-App.
 3. **Beides fehlt:** Identität zurücksetzen, je nach Server mit Passwort oder Zustimmung im Browser. Nachrichten, deren Schlüssel nur in der Sicherung lagen, bleiben unlesbar, und Kontakte sehen einen Hinweis.
 
@@ -194,7 +194,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen (bei der Serversuche höchstens drei), direkt zum Homeserver oder auf Wunsch nur über den Relay. Direkt sieht der Homeserver die IP-Adresse des Geräts.
 - **Verschlüsselung:** `matrix-sdk-crypto`. Nur Geräte, die ihr Besitzer bestätigt hat, erhalten Nachrichtenschlüssel.
 - **Wiederherstellungsschlüssel:** Er öffnet die Sicherung und die Identität. Die App hält ihn nur bis zum Bestätigen in der Anzeige und schreibt ihn weder in den Tresor noch in Protokolle. Kopiert liegt er in der Zwischenablage des Systems.
-- **Vergleich:** Die Symbole entstehen aus einem Schlüsselaustausch beider Geräte (SAS). Der Homeserver kann sich nicht unbemerkt dazwischensetzen, wenn beide Seiten wirklich vergleichen.
+- **Vergleich:** Die Symbole entstehen aus einem Schlüsselaustausch beider Geräte (SAS). Der Homeserver kann sich nicht unbemerkt dazwischensetzen, wenn beide Seiten wirklich vergleichen. Als Erfolg zählt nur, wenn genau das erwartete Gerät oder die erwartete Person geprüft ist und die Unterschrift vom Server zurückkommt. Sperrt der Tresor, endet ein laufender Vergleich sofort; kein weiterer Schritt geht hinaus.
 - **Fremder Text:** Der Kern übersetzt formatierte Nachrichten in eine feste Auswahl von Elementen. Die Oberfläche erhält nie HTML, keine Bilder aus Nachrichten und keine Steuerzeichen oder Zeichen, die die Schreibrichtung umkehren. Zu tief oder zu umfangreich geschachtelte Nachrichten erscheinen als einfacher Text.
 - **Links:** nur `https` und `http` ohne Zugangsdaten, fremde Schriften im Servernamen als `xn--`. Die App zeigt die vollständige Adresse und öffnet sie erst nach Bestätigung im Browser.
 - **Absturzschutz:** Das Matrix-SDK liest HTML rekursiv; eine einzige Nachricht könnte die App mit üblichem Stapel beenden. Die App gibt ihren Hintergrund-Threads deshalb 32 MiB.

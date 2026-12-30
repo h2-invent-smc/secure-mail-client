@@ -108,7 +108,8 @@ pub(crate) async fn run(app: &AppHandle, chat: &Arc<Chat>) {
         trust::requests(chat, |c| {
             // Ein laufender Vergleich geht vor; die andere Seite erfährt es.
             if let Err(c) = show(app, chat, c) {
-                tauri::async_runtime::spawn(async move { c.cancel().await });
+                let chat = Arc::clone(chat);
+                tauri::async_runtime::spawn(async move { c.cancel(&chat).await });
             }
         }),
     );
@@ -150,11 +151,13 @@ fn show(app: &AppHandle, chat: &Arc<Chat>, c: Compare) -> Result<(), Box<Compare
     Ok(())
 }
 
-fn active(state: &AppState) -> CmdResult<Arc<Compare>> {
-    chat(state)?;
+/// Verbindung und Vergleich. Die Anfragen des Vergleichs enden mit der Sitzung
+/// dieser Verbindung.
+fn active(state: &AppState) -> CmdResult<(Arc<Chat>, Arc<Compare>)> {
+    let c = chat(state)?;
     let i = state.chat.trust.lock();
     let a = i.compare.as_ref().filter(|a| !a.ended());
-    a.map(|a| Arc::clone(&a.compare))
+    a.map(|a| (c, Arc::clone(&a.compare)))
         .ok_or_else(|| msg(chatkern::Error::NoCompare))
 }
 
@@ -185,7 +188,7 @@ pub async fn chat_compare_start(
     let with = person.as_deref().map_or(With::Own, With::Person);
     let compare = Compare::ask(&c, with).await.map_err(msg)?;
     if let Err(x) = show(&app, &c, compare) {
-        x.cancel().await;
+        x.cancel(&c).await;
         return Err(busy());
     }
     Ok(())
@@ -193,19 +196,21 @@ pub async fn chat_compare_start(
 
 #[tauri::command]
 pub async fn chat_compare_accept(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
-    active(&state)?.accept().await.map_err(msg)
+    let (chat, c) = active(&state)?;
+    c.accept(&chat).await.map_err(msg)
 }
 
 #[tauri::command]
 pub async fn chat_compare_answer(state: State<'_, Arc<AppState>>, same: bool) -> CmdResult<()> {
-    active(&state)?.answer(same).await.map_err(msg)
+    let (chat, c) = active(&state)?;
+    c.answer(&chat, same).await.map_err(msg)
 }
 
 /// Bricht den Vergleich ab oder schließt einen beendeten.
 #[tauri::command]
 pub async fn chat_compare_close(app: AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult<()> {
-    if let Ok(c) = active(&state) {
-        c.cancel().await;
+    if let Ok((chat, c)) = active(&state) {
+        c.cancel(&chat).await;
     }
     state.chat.trust.lock().compare = None;
     emit(&app);

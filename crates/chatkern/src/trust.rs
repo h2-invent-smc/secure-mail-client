@@ -27,8 +27,8 @@ use matrix_sdk::ruma::events::key::verification::VerificationMethod;
 use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
-use matrix_sdk::ruma::{OwnedUserId, UserId};
-use matrix_sdk_base::crypto::IdentityState;
+use matrix_sdk::ruma::{DeviceId, OwnedUserId, UserId};
+use matrix_sdk_base::crypto::{DeviceData, IdentityState, UserIdentityData};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use url::Url;
@@ -39,6 +39,9 @@ use crate::{Chat, Error, Result, rooms, text};
 
 /// Wer angefragt wurde, überlässt dem anderen so lange den nächsten Schritt.
 const YIELD: Duration = Duration::from_secs(3);
+/// So oft und in diesem Abstand fragt die App nach der Unterschrift.
+const PROOFS: usize = 20;
+const PROOF: Duration = Duration::from_millis(500);
 
 /// Ist dieses Gerät bestätigt?
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -168,7 +171,7 @@ pub async fn set_up_recovery(chat: &Chat) -> Result<Zeroizing<String>> {
     confirmed(chat).await?;
     let r = chat.client()?.encryption().recovery();
     let enable: crate::Boxed<'_, _> = Box::pin(r.enable().into_future());
-    let key = enable.await.map_err(recovery_error)?;
+    let key = chat.bound(enable).await?.map_err(recovery_error)?;
     let key = Zeroizing::new(key);
     chat.check()?;
     Ok(key)
@@ -179,7 +182,7 @@ pub async fn new_recovery_key(chat: &Chat) -> Result<Zeroizing<String>> {
     confirmed(chat).await?;
     let r = chat.client()?.encryption().recovery();
     let reset: crate::Boxed<'_, _> = Box::pin(r.reset_key().into_future());
-    let key = Zeroizing::new(reset.await.map_err(recovery_error)?);
+    let key = Zeroizing::new(chat.bound(reset).await?.map_err(recovery_error)?);
     chat.check()?;
     Ok(key)
 }
@@ -189,7 +192,7 @@ pub async fn new_recovery_key(chat: &Chat) -> Result<Zeroizing<String>> {
 pub async fn recover(chat: &Chat, key: &str) -> Result<()> {
     let r = chat.client()?.encryption().recovery();
     let recover: crate::Boxed<'_, _> = Box::pin(r.recover_and_fix_backup(key.trim()));
-    recover.await.map_err(recovery_error)?;
+    chat.bound(recover).await?.map_err(recovery_error)?;
     chat.check()
 }
 
@@ -221,7 +224,7 @@ pub enum Reset {
 pub async fn reset(chat: &Chat) -> Result<Reset> {
     let r = chat.client()?.encryption().recovery();
     let reset: crate::Boxed<'_, _> = Box::pin(r.reset_identity());
-    let handle = reset.await.map_err(recovery_error)?;
+    let handle = chat.bound(reset).await?.map_err(recovery_error)?;
     chat.check()?;
     let Some(h) = handle.map(Box::new) else {
         return Ok(Reset::Done);
@@ -261,7 +264,7 @@ pub async fn finish_reset(
         CrossSigningResetAuthType::OAuth(info) => info.as_auth_data(),
     };
     let reset: crate::Boxed<'_, _> = Box::pin(handle.reset(auth));
-    match reset.await {
+    match chat.bound(reset).await? {
         Ok(()) => chat.check(),
         Err(RecoveryError::Sdk(e)) if e.as_uiaa_response().is_some() => Err(Error::BadLogin),
         Err(e) => Err(recovery_error(e)),
@@ -297,6 +300,8 @@ pub enum Cancelled {
     Mismatch,
     /// Auf einem anderen Gerät angenommen.
     Elsewhere,
+    /// Die Symbole passten, aber die Unterschrift fehlt. Nichts ist bestätigt.
+    Unproven,
     Other,
 }
 
@@ -332,18 +337,75 @@ pub enum With<'a> {
     Person(&'a str),
 }
 
+/// Hat der Vergleich das erwartete Ziel geprüft? Beim eigenen Konto ist das
+/// das andere Gerät, sonst die Identität der Person.
+fn covered<'a>(
+    own: bool,
+    (user, device): (&UserId, &DeviceId),
+    mut devices: impl Iterator<Item = (&'a UserId, &'a DeviceId)>,
+    mut identities: impl Iterator<Item = &'a UserId>,
+) -> bool {
+    if own {
+        devices.any(|d| d == (user, device))
+    } else {
+        identities.any(|i| i == user)
+    }
+}
+
+/// Fragt, bis der Nachweis da ist, höchstens [`PROOFS`] mal.
+async fn proven<'a>(pause: Duration, mut ask: impl FnMut() -> crate::Boxed<'a, bool>) -> bool {
+    for n in 0..PROOFS {
+        if n > 0 {
+            tokio::time::sleep(pause).await;
+        }
+        if ask().await {
+            return true;
+        }
+    }
+    false
+}
+
 impl Compare {
-    /// Wartet, bis die eigene Unterschrift auf dem Server liegt und von dort
-    /// zurückkommt. Vorher gilt die Person noch nicht als bestätigt.
-    async fn signed(&self, chat: &Chat) {
+    /// Liegt die Unterschrift auf dem Server? Vorher ist niemand bestätigt.
+    async fn signed(&self, chat: &Chat, device: &DeviceId) -> bool {
+        let Ok(client) = chat.client() else {
+            return false;
+        };
         let id = self.request.other_user_id();
-        for _ in 0..20 {
-            let Ok(c) = chat.client() else { return };
-            let i = c.encryption().request_user_identity(id).await;
-            if i.is_ok_and(|i| i.is_some_and(|i| i.is_verified())) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+        let e = client.encryption();
+        // Holt auch die Geräte neu.
+        let ask: crate::Boxed<'_, _> = Box::pin(e.request_user_identity(id));
+        let Ok(Some(i)) = ask.await else { return false };
+        if !self.own {
+            return i.is_verified();
+        }
+        // Beide Seiten brauchen die Unterschrift des Kontos.
+        let Some(this) = client.device_id() else {
+            return false;
+        };
+        let l = e.get_user_devices(id).await;
+        l.is_ok_and(|l| {
+            [this, device]
+                .iter()
+                .all(|d| l.get(d).is_some_and(|d| d.is_cross_signed_by_owner()))
+        })
+    }
+
+    async fn ended(
+        &self,
+        chat: &Chat,
+        device: &DeviceId,
+        devices: &[DeviceData],
+        identities: &[UserIdentityData],
+    ) -> Stage {
+        let target = (self.request.other_user_id(), device);
+        let devices = devices.iter().map(|d| (d.user_id(), d.device_id()));
+        let identities = identities.iter().map(|i| i.user_id());
+        let ask = || Box::pin(self.signed(chat, device)) as crate::Boxed<'_, bool>;
+        if covered(self.own, target, devices, identities) && proven(PROOF, ask).await {
+            Stage::Done
+        } else {
+            Stage::Cancelled(Cancelled::Unproven)
         }
     }
 }
@@ -400,46 +462,53 @@ impl Compare {
         let identity = identity(chat, &id, true).await?.ok_or(Error::NoIdentity)?;
         let ask: crate::Boxed<'_, _> =
             Box::pin(identity.request_verification_with_methods(methods()));
-        let request = ask.await.map_err(|_| Error::Connect)?;
+        let request = chat.bound(ask).await?.map_err(|_| Error::Connect)?;
         chat.check()?;
         Compare::new(chat, request).await
     }
 
-    pub async fn accept(&self) -> Result<()> {
-        let r = self.request.accept_with_methods(methods()).await;
-        r.map_err(|_| Error::Connect)
+    pub async fn accept(&self, chat: &Chat) -> Result<()> {
+        let accept = self.request.accept_with_methods(methods());
+        chat.bound(accept).await?.map_err(|_| Error::Connect)
     }
 
     /// Sind die Symbole gleich? Nein bricht ab und warnt die andere Seite.
-    pub async fn answer(&self, same: bool) -> Result<()> {
+    pub async fn answer(&self, chat: &Chat, same: bool) -> Result<()> {
         let sas = self.sas.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let sas = sas.ok_or(Error::NoCompare)?;
-        let r = if same {
-            sas.confirm().await
-        } else {
-            sas.mismatch().await
+        let answer = async {
+            if same {
+                sas.confirm().await
+            } else {
+                sas.mismatch().await
+            }
         };
-        r.map_err(|_| Error::Connect)
+        chat.bound(answer).await?.map_err(|_| Error::Connect)
     }
 
-    pub async fn cancel(&self) {
+    pub async fn cancel(&self, chat: &Chat) {
         let sas = self.sas.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let _ = match sas {
-            Some(s) => s.cancel().await,
-            None => self.request.cancel().await,
+        let cancel = async {
+            match sas {
+                Some(s) => s.cancel().await,
+                None => self.request.cancel().await,
+            }
         };
+        let _ = chat.bound(cancel).await;
     }
 
     /// Führt den Vergleich und meldet jeden Schritt, bis er endet.
     pub async fn follow(&self, chat: &Chat, on: impl Fn(Stage)) {
+        // Gesperrt: Die Anzeige ist schon leer.
+        let _ = chat.bound(self.steps(chat, on)).await;
+    }
+
+    async fn steps(&self, chat: &Chat, on: impl Fn(Stage)) {
         let _active = self.request.room_id().map(|_| Active::new(chat));
         let mut changes = std::pin::pin!(self.request.changes());
         let mut state = Some(self.request.state());
         let sas = loop {
             let Some(s) = state else { return };
-            if chat.check().is_err() {
-                return;
-            }
             let mut wait = None;
             match s {
                 VerificationRequestState::Requested { .. } => on(Stage::Asked),
@@ -452,9 +521,12 @@ impl Compare {
                     if let Verification::SasV1(s) = verification {
                         break s;
                     }
-                    return;
+                    return on(Stage::Cancelled(Cancelled::Other));
                 }
-                VerificationRequestState::Done => return on(Stage::Done),
+                // Ohne Vergleich hier ist nichts nachgewiesen.
+                VerificationRequestState::Done => {
+                    return on(Stage::Cancelled(Cancelled::Unproven));
+                }
                 VerificationRequestState::Cancelled(c) => return on(cancelled(&c)),
             }
             state = match wait {
@@ -472,15 +544,12 @@ impl Compare {
         let mut changes = std::pin::pin!(sas.changes());
         let mut state = Some(sas.state());
         while let Some(s) = state {
-            if chat.check().is_err() {
-                return;
-            }
             match s {
                 SasState::Created { .. } | SasState::Accepted { .. } => on(Stage::Waiting),
                 SasState::Started { .. } => {
                     on(Stage::Waiting);
                     if !sas.we_started() && sas.accept().await.is_err() {
-                        self.cancel().await;
+                        self.cancel(chat).await;
                     }
                 }
                 SasState::KeysExchanged { emojis, .. } => match emojis {
@@ -491,14 +560,15 @@ impl Compare {
                             .collect(),
                     )),
                     // Ohne Symbole gibt es nichts zu vergleichen.
-                    None => self.cancel().await,
+                    None => self.cancel(chat).await,
                 },
                 SasState::Confirmed => on(Stage::Matched),
-                SasState::Done { .. } => {
-                    if !self.own {
-                        self.signed(chat).await;
-                    }
-                    return on(Stage::Done);
+                SasState::Done {
+                    verified_devices: d,
+                    verified_identities: i,
+                } => {
+                    let device = sas.other_device().device_id();
+                    return on(self.ended(chat, device, &d, &i).await);
                 }
                 SasState::Cancelled(c) => return on(cancelled(&c)),
             }
@@ -605,12 +675,14 @@ pub async fn known(chat: &Chat, person: &str) -> Result<Known> {
 pub async fn accept_change(chat: &Chat, person: &str) -> Result<()> {
     let id = UserId::parse(person).map_err(|_| Error::BadAddress)?;
     let i = identity(chat, &id, false).await?.ok_or(Error::NoIdentity)?;
-    let r = if i.has_verification_violation() {
-        i.withdraw_verification().await
-    } else {
-        i.pin().await
+    let accept = async {
+        if i.has_verification_violation() {
+            i.withdraw_verification().await
+        } else {
+            i.pin().await
+        }
     };
-    r.map_err(|_| Error::Store)?;
+    chat.bound(accept).await?.map_err(|_| Error::Store)?;
     // Angehaltene Nachrichten erneut versuchen.
     chat.client()?.send_queue().set_enabled(true).await;
     chat.check()
@@ -744,6 +816,40 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn nur_das_erwartete_ziel_zaehlt() {
+        use matrix_sdk::ruma::{device_id, user_id};
+        let (a, b) = (user_id!("@a:example.org"), user_id!("@b:example.org"));
+        let (d, e) = (device_id!("D"), device_id!("E"));
+        let none = || [].into_iter();
+        let is = |own, l: &[(&UserId, &DeviceId)], i: &[&UserId]| {
+            covered(own, (a, d), l.iter().copied(), i.iter().copied())
+        };
+        // Leere Listen bestätigen nichts.
+        assert!(!covered(true, (a, d), none(), [].into_iter()));
+        assert!(!covered(false, (a, d), none(), [].into_iter()));
+        // Ein anderes Gerät, eine andere Person oder die falsche Art auch nicht.
+        assert!(!is(true, &[(a, e), (b, d)], &[a]));
+        assert!(!is(false, &[(a, d)], &[b]));
+        assert!(is(true, &[(a, e), (a, d)], &[]));
+        assert!(is(false, &[], &[b, a]));
+    }
+
+    #[tokio::test]
+    async fn fehlende_unterschrift_ist_kein_erfolg() {
+        let after = async |n| {
+            let mut asked = 0;
+            let ok = proven(Duration::ZERO, || {
+                asked += 1;
+                Box::pin(std::future::ready(asked == n))
+            });
+            (ok.await, asked)
+        };
+        assert_eq!(after(0).await, (false, PROOFS));
+        assert_eq!(after(PROOFS).await, (true, PROOFS));
+        assert_eq!(after(3).await, (true, 3));
+    }
 
     #[test]
     fn symbole_heissen_deutsch_und_eindeutig() {

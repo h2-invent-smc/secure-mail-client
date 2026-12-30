@@ -13,6 +13,7 @@
     timeout: "Der Vergleich hat zu lange gedauert. Bitte beginne neu.",
     mismatch: "Die Symbole stimmen nicht überein. Möglicherweise liest jemand mit. Bestätige nichts und versuche es über eine andere Verbindung erneut.",
     elsewhere: "Die Anfrage wurde auf einem anderen Gerät beantwortet.",
+    unproven: "Die Symbole wurden verglichen, aber die Bestätigung ist nicht nachgewiesen. Es gilt noch nichts als bestätigt. Prüfe die Verbindung und beginne neu.",
     other: "Der Vergleich ist fehlgeschlagen. Bitte beginne neu.",
   };
 

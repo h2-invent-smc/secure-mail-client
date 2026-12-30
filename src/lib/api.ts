@@ -1140,7 +1140,7 @@ export interface ChatTrust {
   others: boolean;
   compare: ChatCompare | null;
 }
-export type ChatCancelled = "here" | "there" | "timeout" | "mismatch" | "elsewhere" | "other";
+export type ChatCancelled = "here" | "there" | "timeout" | "mismatch" | "elsewhere" | "unproven" | "other";
 /** Ein Vergleich mit einem eigenen Gerät (`own`) oder einer Person. */
 export type ChatCompare = { person: ChatPerson; own: boolean; incoming: boolean } & (
   | { stage: "asked" | "waiting" | "matched" | "done" }
