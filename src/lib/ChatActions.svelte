@@ -13,6 +13,7 @@
     onreact,
     onmore,
     onreply,
+    onthread = null,
     onedit,
     ondelete,
     onpin,
@@ -28,6 +29,8 @@
     /** Alle Emojis zur Auswahl. */
     onmore: () => void;
     onreply: () => void;
+    /** `null`: Der Thread ist schon offen. */
+    onthread?: (() => void) | null;
     onedit: () => void;
     ondelete: () => void;
     onpin: () => void;
@@ -69,6 +72,7 @@
     {#if there}
       <button type="button" class="iconbtn" title="Reagieren" aria-label="Reagieren" onclick={() => (open = "react")} data-testid="nachricht-reagieren"><Icon name="smile" size="s" /></button>
       <button type="button" class="iconbtn" title="Antworten" aria-label="Antworten" onclick={onreply} data-testid="nachricht-antworten"><Icon name="reply" size="s" /></button>
+      {#if onthread}<button type="button" class="iconbtn" title="Im Thread antworten" aria-label="Im Thread antworten" onclick={onthread} data-testid="nachricht-thread"><Icon name="thread" size="s" /></button>{/if}
     {/if}
     {#if message.editable && there}<button type="button" class="iconbtn" title="Bearbeiten" aria-label="Bearbeiten" onclick={onedit} data-testid="nachricht-bearbeiten"><Icon name="edit" size="s" /></button>{/if}
     {#if !message.file || message.text}<button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(message), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>{/if}

@@ -8,6 +8,8 @@ let onItems: ((c: api.ChatChange[]) => void) | undefined;
 vi.mock("./api", async (orig) => ({
   ...(await orig<typeof import("./api")>()),
   chatRooms: vi.fn(async () => [TEAM, INFO]),
+  chatSpaces: vi.fn(async () => []),
+  onChatSpaces: vi.fn(async () => () => {}),
   onChatRooms: vi.fn(async (cb: (l: api.ChatRoom[]) => void) => {
     onRooms = cb;
     return () => {};
@@ -62,6 +64,7 @@ const room = (id: string, name: string, more: Partial<api.ChatRoom> = {}): api.C
   unread: 0,
   mentioned: false,
   muted: false,
+  space: false,
   last: null,
   time: 1_700_000_000_000,
   ...more,
@@ -105,6 +108,8 @@ const msg: api.ChatMessage = {
   big: false,
   edited: false,
   reply: null,
+  thread: null,
+  replies: null,
   reactions: [],
   editable: false,
   delivery: "sent",
@@ -148,7 +153,7 @@ describe("Neuer Chat", () => {
     await fill("neu-einladen", "@erika:example.org, @max:example.org");
     await fireEvent.click(screen.getByTestId("neu-ja"));
     await waitFor(() => expect(screen.queryByTestId("chat-neu")).toBeNull());
-    expect(api.chatCreate).toHaveBeenCalledWith({ name: "Planung", topic: "", public: false, encrypted: true, invite: ["@erika:example.org", "@max:example.org"] });
+    expect(api.chatCreate).toHaveBeenCalledWith({ name: "Planung", topic: "", public: false, encrypted: true, space: false, invite: ["@erika:example.org", "@max:example.org"] });
     expect(api.chatRoomOpen).not.toHaveBeenCalled();
     onRooms!([TEAM, room("neu", "Planung")]);
     await waitFor(() => expect(opened()).toEqual([["!neu:example.org", null]]));

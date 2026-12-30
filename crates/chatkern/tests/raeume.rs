@@ -10,6 +10,7 @@ use chatkern::files::{Kind, Outgoing, Picture};
 use chatkern::manage::{self, Details, Mode, New, Role};
 use chatkern::rooms::{self, Room};
 use chatkern::search::{self, Limit, Plan, Progress, Range};
+use chatkern::spaces::{self, Space};
 use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
 use chatkern::trust::{self, Cancelled, Compare, Device, Known, Recovery, Reset, Stage, With};
 use chatkern::{Chat, Error, login};
@@ -190,15 +191,20 @@ impl User {
     }
 
     async fn at(&self, id: &str, event: Option<&str>) -> View {
-        let t = Arc::new(Timeline::open(&self.chat, id, event).await.unwrap());
-        let items: Arc<Mutex<Vec<Item>>> = Arc::default();
-        let (t2, c, i) = (t.clone(), self.chat.clone(), items.clone());
-        let task = tokio::spawn(async move {
-            t2.follow(&c, |changes| apply(&mut i.lock().unwrap(), changes))
-                .await;
-        });
-        View { t, items, task }
+        view(self, Timeline::open(&self.chat, id, event).await.unwrap())
     }
+}
+
+/// Folgt einem geöffneten Verlauf.
+fn view(u: &User, t: Timeline) -> View {
+    let t = Arc::new(t);
+    let items: Arc<Mutex<Vec<Item>>> = Arc::default();
+    let (t2, c, i) = (t.clone(), u.chat.clone(), items.clone());
+    let task = tokio::spawn(async move {
+        t2.follow(&c, |changes| apply(&mut i.lock().unwrap(), changes))
+            .await;
+    });
+    View { t, items, task }
 }
 
 impl Drop for User {
@@ -1216,4 +1222,105 @@ async fn raeume_anlegen_verwalten_und_finden() {
     bernd.gone(&id).await;
     manage::leave(&anna.chat, &id).await.unwrap();
     anna.gone(&id).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn spaces_zeigen_ihre_raeume() {
+    let (anna, bernd, inner) = pair().await;
+    let new = |name: &str, space, invite: Vec<String>| New {
+        name: name.into(),
+        space,
+        public: !space,
+        invite,
+        ..New::default()
+    };
+    let space = new("Verein", true, vec![bernd.id.clone()]);
+    let space = manage::create(&anna.chat, &space).await.unwrap();
+    let open = new("Garten", false, vec![]);
+    let open = manage::create(&anna.chat, &open).await.unwrap();
+    anna.room("Garten", |r| r.id == open).await;
+
+    let shown: Arc<Mutex<Vec<Space>>> = Arc::default();
+    let (c, s) = (anna.chat.clone(), shown.clone());
+    let task = tokio::spawn(async move {
+        spaces::watch(&c, |l| *s.lock().unwrap() = l.to_vec()).await;
+    });
+    let see = async |what: &str, f: &dyn Fn(&Space) -> bool| {
+        let find = || shown.lock().unwrap().iter().find(|s| f(s)).cloned();
+        wait(what, find, || format!("{:?}", shown.lock().unwrap())).await
+    };
+    let s = see("Space", &|s| s.id == space).await;
+    assert!(s.edit && s.children.is_empty() && s.name == "Verein");
+    for room in [&open, &inner] {
+        spaces::put(&anna.chat, &space, room, true).await.unwrap();
+    }
+    let s = see("Räume", &|s| s.children.len() == 2).await;
+    assert_eq!(s.children, [open.clone(), inner.clone()]);
+    let own = spaces::put(&anna.chat, &space, &space, true).await;
+    assert!(matches!(own, Err(Error::Manage)));
+
+    // Die Einladung steht bei den Räumen, der Space danach nicht mehr.
+    let i = bernd.room("Einladung", |r| r.id == space).await;
+    assert!(i.invited && i.space);
+    rooms::join(&bernd.chat, &space).await.unwrap();
+    bernd.gone(&space).await;
+    let mut l = Vec::new();
+    for _ in 0..50 {
+        l = spaces::children(&bernd.chat, &space).await.unwrap();
+        if l.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let garden = l.iter().find(|c| c.id == open).expect("Garten");
+    assert!(!garden.joined && !garden.space && garden.name == "Garten");
+    assert!(l.iter().any(|c| c.id == inner && c.joined));
+    let id = manage::join(&bernd.chat, &garden.address).await.unwrap();
+    assert_eq!(id, open);
+    let no = spaces::put(&bernd.chat, &space, &open, false).await;
+    assert!(matches!(no, Err(Error::Manage)), "Bernd darf das nicht");
+
+    spaces::put(&anna.chat, &space, &open, false).await.unwrap();
+    see("entfernt", &|s| s.children == [inner.clone()]).await;
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn threads_stehen_im_raum_und_fuer_sich() {
+    let (anna, bernd, id) = pair().await;
+    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    joined(&a).await;
+    a.t.send(&anna.chat, "Wer kommt?").await.unwrap();
+    let m = b.message("Frage", |m| m.text == "Wer kommt?" && m.event.is_some());
+    let root = m.await.event.unwrap();
+    let t = Timeline::thread(&bernd.chat, &id, &root).await.unwrap();
+    let t = view(&bernd, t);
+    t.t.send(&bernd.chat, "Ich").await.unwrap();
+    t.message("im Thread", |m| m.text == "Ich" && m.event.is_some())
+        .await;
+    // Im Raum steht die Antwort mit ihrem Thread, ohne Zitat.
+    let r = a.message("im Raum", |m| m.text == "Ich").await;
+    assert_eq!(r.thread.as_deref(), Some(root.as_str()));
+    assert_eq!(r.reply, None);
+    let first = a.message("Zahl", |m| m.replies == Some(1)).await;
+    assert_eq!(first.event.as_deref(), Some(root.as_str()));
+
+    // Antwort mit Zitat bleibt im Thread, anderes aus dem Raum fehlt dort.
+    let o = Timeline::thread(&anna.chat, &id, &root).await.unwrap();
+    let o = view(&anna, o);
+    let to = o.message("Thread", |m| m.text == "Ich").await;
+    a.t.send(&anna.chat, "Anderes Thema").await.unwrap();
+    let to = to.event.unwrap();
+    o.t.reply(&anna.chat, &to, "Schön").await.unwrap();
+    let r = t.message("Antwort", |m| m.text == "Schön").await;
+    assert_eq!(r.reply.unwrap().event, to);
+    // Den Anfang lädt der Thread nach.
+    while !t.t.older(&bernd.chat).await.unwrap() {}
+    t.message("Anfang", |m| m.text == "Wer kommt?").await;
+    let texts: Vec<_> = t.messages().into_iter().map(|m| m.text).collect();
+    assert_eq!(texts, ["Wer kommt?", "Ich", "Schön"]);
+    let bad = Timeline::thread(&anna.chat, &id, "nichts").await;
+    assert!(matches!(bad, Err(Error::Place)));
 }

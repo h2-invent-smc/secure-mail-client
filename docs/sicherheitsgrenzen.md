@@ -147,6 +147,8 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Name, Thema, Mitglieder, Rollen und angeheftete Kennungen eines Raums sieht der Homeserver immer,
   auch in verschlüsselten Räumen. Stichwörter und Mitteilungen je Raum liegen unverschlüsselt im
   Matrix-Konto.
+- Welche Räume zu einem Space gehören und welche Nachrichten einen Thread bilden, sieht der
+  Homeserver ebenfalls.
 - Suchbegriffe für öffentliche Räume gehen an den Homeserver, der sie auf Wunsch an einen anderen
   Server weitergibt. Namen und Themen der Treffer sind fremder Text und werden nicht geprüft.
 - Rechte prüft der Homeserver. Die App blendet nur Knöpfe aus, die er ablehnen würde.

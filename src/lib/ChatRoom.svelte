@@ -36,9 +36,11 @@
   const id = untrack(() => room.id);
   /** Fundstelle, bei der der Verlauf beginnt; `null`: Er zeigt das Ende. */
   const at = untrack(() => store.at);
+  /** Nur dieser Thread ist zu sehen. Gelesen und Entwürfe gehören zum Raum. */
+  const thread = untrack(() => store.thread);
   let placed = at === null;
   let latest = $state(at === null);
-  let text = $state(untrack(() => store.drafts.get(room.id) ?? ""));
+  let text = $state(untrack(() => (thread ? "" : (store.drafts.get(room.id) ?? ""))));
   let picker = $state(false);
   let older = $state(false);
   let ended = $state(false);
@@ -65,7 +67,7 @@
   /** Gewählter Namensvorschlag. */
   let option = $state<string | null>(null);
   /** Beim Öffnen ungelesen; 0, sobald die Stelle zu sehen war. */
-  let missed = $state(untrack(() => (at ? 0 : room.unread)));
+  let missed = $state(untrack(() => (at || thread ? 0 : room.unread)));
   let jumping = $state(false);
 
   const items = $derived(store.items);
@@ -205,7 +207,7 @@
   // Gelesen ist nur, was wirklich zu sehen war: Fenster vorn, Verlauf unten.
   let reading = false;
   function seen() {
-    if (at || reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
+    if (at || thread || reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
     reading = true;
     void api
       .chatRoomRead(id)
@@ -218,7 +220,7 @@
   });
 
   // Entwürfe liegen im Tresor; geladen wird, sobald der Raum offen ist.
-  let restored = $state(untrack(() => store.drafts.has(room.id)));
+  let restored = $state(untrack(() => thread !== null || store.drafts.has(room.id)));
   $effect(() => {
     if (restored || store.loading) return;
     restored = true;
@@ -228,7 +230,7 @@
   });
   $effect(() => {
     const t = text;
-    if (editing) return;
+    if (editing || thread) return;
     if (t || untrack(() => store.drafts.get(id))) store.setDraft(id, t);
   });
   onDestroy(() => store.saveDraft(id));
@@ -399,24 +401,31 @@
 
 <section class="room" aria-label={room.name}>
   <header data-tauri-drag-region>
-    <ChatAvatar {store} id={room.id} name={room.name} uri={room.avatar} />
+    {#if thread}
+      <button type="button" class="iconbtn" title="Zurück zum Raum" aria-label="Zurück zum Raum" onclick={() => store.open(id)} data-testid="thread-zurueck"><Icon name="chevronLeft" /></button>
+    {:else}
+      <ChatAvatar {store} id={room.id} name={room.name} uri={room.avatar} />
+    {/if}
     <div class="t">
-      <h2>{room.name}</h2>
-      {#if room.encrypted}
+      <h2>{thread ? "Thread" : room.name}</h2>
+      {#if thread}
+        <span class="enc" class:ok={room.encrypted}><Icon name={room.encrypted ? "lock" : "unlock"} size="s" /> {room.name}</span>
+      {:else if room.encrypted}
         <span class="enc ok"><Icon name="lock" size="s" /> Ende-zu-Ende verschlüsselt</span>
       {:else if !room.invited}
         <span class="enc"><Icon name="unlock" size="s" /> Nicht verschlüsselt</span>
       {/if}
     </div>
     {#if !room.invited}
-      <button type="button" class="iconbtn info-btn" title="Details zum Raum" aria-label="Details zum Raum" aria-pressed={store.details} onclick={() => (store.details = !store.details)} data-testid="chat-details-knopf"><Icon name="pane" /></button>
+      <button type="button" class="iconbtn info-btn" title="Details zum Raum" aria-label="Details zum Raum" aria-pressed={store.details === "room"} onclick={() => (store.details = store.details === "room" ? null : "room")} data-testid="chat-details-knopf"><Icon name="pane" /></button>
     {/if}
   </header>
 
   {#if room.invited}
     <div class="invite">
       <h3>Einladung</h3>
-      <p>{room.inviter ? `${room.inviter.name} (${room.inviter.id}) lädt dich ein.` : "Du bist eingeladen."}</p>
+      <p>{room.inviter ? `${room.inviter.name} (${room.inviter.id}) lädt dich ${room.space ? "in einen Space " : ""}ein.` : "Du bist eingeladen."}</p>
+      {#if room.space}<p>Ein Space fasst Räume zusammen. Den Räumen darin trittst du einzeln bei.</p>{/if}
       <p class="hint">Namen sind frei wählbar. Prüfe die Adresse, wenn du die Person nicht erwartest.</p>
       {#if store.error}<p class="error" role="alert">{store.error}</p>{/if}
       <div class="btns">
@@ -455,6 +464,11 @@
                 </div>
               {/if}
               {#if i.reactions.length}<ChatReactions reactions={i.reactions} {name} onreact={(k) => react(i, k)} />{/if}
+              {#if !thread && i.event && i.replies}
+                <button type="button" class="thread" onclick={() => store.open(id, null, i.event)} data-testid="chat-thread"><Icon name="thread" size="s" /> {i.replies === 1 ? "1 Antwort" : `${i.replies} Antworten`}</button>
+              {:else if !thread && i.thread}
+                <button type="button" class="thread" onclick={() => store.open(id, null, i.thread)} data-testid="chat-thread"><Icon name="thread" size="s" /> Aus einem Thread</button>
+              {/if}
               {#if i.mentioned}<span class="sr-only">Du wurdest erwähnt</span>{/if}
               {#if i.warning}<span class="meta warn"><Icon name="warning" size="s" /> {i.warning}</span>{/if}
               {#if i.delivery === "failed"}
@@ -475,6 +489,7 @@
                 onreact={(k) => react(i, k)}
                 onmore={() => (reacting = i)}
                 onreply={() => answer(i)}
+                onthread={thread ? null : () => store.open(id, null, i.thread ?? i.event)}
                 onedit={() => edit(i)}
                 ondelete={() => store.act((r) => api.chatDelete(r, i.key))}
                 onpin={() => pin(i)}
@@ -490,7 +505,7 @@
         {:else if i.kind === "unread"}
           <div class="new" data-key={i.key}><span>Neu</span></div>
         {:else if i.kind === "start"}
-          <p class="info" data-key={i.key}>Anfang des Raums</p>
+          <p class="info" data-key={i.key}>{thread ? "Anfang des Threads" : "Anfang des Raums"}</p>
         {/if}
       {/each}
     </div>
@@ -554,8 +569,8 @@
           onclick={moved}
           aria-controls={option ? "erwaehnungen" : undefined}
           aria-activedescendant={option ?? undefined}
-          placeholder={`Nachricht an ${room.name}`}
-          aria-label={`Nachricht an ${room.name}`}
+          placeholder={thread ? "Im Thread antworten" : `Nachricht an ${room.name}`}
+          aria-label={thread ? "Im Thread antworten" : `Nachricht an ${room.name}`}
           data-testid="chat-eingabe"
         ></textarea>
         <button type="button" class="iconbtn" title="Emoji einfügen" aria-label="Emoji einfügen" aria-expanded={picker} onclick={() => (picker = !picker)} data-testid="emoji">
@@ -634,6 +649,22 @@
   .changed .btns {
     display: flex;
     gap: var(--sp-3);
+  }
+  .thread {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: auto;
+    min-height: 0;
+    padding: 2px 0;
+    border: none;
+    background: none;
+    color: var(--link);
+    font-size: var(--fs-s);
+  }
+  .own .thread {
+    align-self: flex-end;
+    justify-self: end;
   }
   .older {
     display: grid;

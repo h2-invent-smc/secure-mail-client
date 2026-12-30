@@ -1,6 +1,6 @@
 <script lang="ts">
   // Detailbereich eines Raums: Thema, Mitteilungen, Angeheftetes, Mitglieder.
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import * as api from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
@@ -10,10 +10,11 @@
   let {
     store,
     room,
+    space = false,
     onshow,
     onperson,
     onclose,
-  }: { store: RoomStore; room: api.ChatRoom; onshow: (event: string) => void; onperson: (p: api.ChatPerson) => void; onclose: () => void } = $props();
+  }: { store: RoomStore; room: Pick<api.ChatRoom, "id" | "name"> & { direct?: boolean }; /** Ein Space statt eines Raums. */ space?: boolean; onshow: (event: string) => void; onperson: (p: api.ChatPerson) => void; onclose: () => void } = $props();
 
   const MODES: [api.ChatMode, string][] = [
     ["default", "Wie im Konto"],
@@ -38,6 +39,8 @@
   /** Rückfrage: Ausschließen, Rolle abgeben oder Verlassen. */
   let ask = $state<{ text: string; yes: string; run: () => Promise<unknown> } | null>(null);
 
+  let gone = false;
+  onDestroy(() => (gone = true));
   const load = async () => (d = await api.chatDetails(room.id));
   // Kommt oder geht jemand, meldet es der Verlauf.
   const infos = $derived(store.items.filter((i) => i.kind === "info").length);
@@ -53,7 +56,7 @@
     ask = null;
     try {
       await f();
-      if (store.id === room.id) await load();
+      if (!gone) await load();
       return true;
     } catch (e) {
       error = api.errorText(e);
@@ -64,6 +67,18 @@
   }
   const fits = (m: api.ChatMember) => `${m.name} ${m.id}`.toLowerCase().includes(filter.trim().toLowerCase());
   const members = $derived(d?.members.filter(fits) ?? []);
+
+  /** Spaces, in die ich den Raum aufnehmen darf oder die ihn enthalten. */
+  const spaces = $derived.by(() => {
+    // Ein Space gehört nicht in einen, den er selbst enthält.
+    const below = store.spaces.find((p) => p.id === room.id)?.rooms ?? [];
+    return store.spaces.filter((p) => p.id !== room.id && !below.includes(p.id) && (p.edit || p.children.includes(room.id)));
+  });
+  const leave = async () => {
+    await api.chatLeave(room.id);
+    gone = true;
+    if (space) onclose();
+  };
 
   async function invite() {
     if (await run(() => api.chatInvite(room.id, inviting))) inviting = "";
@@ -91,9 +106,9 @@
   }
 </script>
 
-<aside aria-label="Details zum Raum" data-testid="chat-details">
+<aside aria-label={space ? "Details zum Space" : "Details zum Raum"} data-testid="chat-details">
   <header>
-    <h3>Details</h3>
+    <h3>{space ? room.name : "Details"}</h3>
     <button type="button" class="iconbtn" title="Schließen" aria-label="Details schließen" onclick={onclose}><Icon name="close" /></button>
   </header>
   <div class="in">
@@ -121,29 +136,39 @@
         {#if d.address}<button type="button" class="link" onclick={() => copyText(d!.address!, "Adresse")}>{d.address} kopieren</button>{/if}
       </p>
 
-      <label>
-        Mitteilungen
-        <select value={d.mode} disabled={busy} onchange={(e) => run(() => api.chatMode(room.id, e.currentTarget.value as api.ChatMode))} data-testid="details-mitteilungen">
-          {#each MODES as [v, label] (v)}<option value={v}>{label}</option>{/each}
-        </select>
-      </label>
-      <form class="pair" onsubmit={(e) => (e.preventDefault(), void jump())}>
-        <label>Zu einem Datum springen <input type="date" bind:value={day} max={new Date().toLocaleDateString("sv-SE")} data-testid="details-datum" /></label>
-        <button type="submit" class="small" disabled={busy || !day}>Zeigen</button>
-      </form>
+      {#if !space}
+        <label>
+          Mitteilungen
+          <select value={d.mode} disabled={busy} onchange={(e) => run(() => api.chatMode(room.id, e.currentTarget.value as api.ChatMode))} data-testid="details-mitteilungen">
+            {#each MODES as [v, label] (v)}<option value={v}>{label}</option>{/each}
+          </select>
+        </label>
+        <form class="pair" onsubmit={(e) => (e.preventDefault(), void jump())}>
+          <label>Zu einem Datum springen <input type="date" bind:value={day} max={new Date().toLocaleDateString("sv-SE")} data-testid="details-datum" /></label>
+          <button type="submit" class="small" disabled={busy || !day}>Zeigen</button>
+        </form>
 
-      {#if d.pinned.length}
-        <section aria-labelledby="angeheftet-titel">
-          <h4 id="angeheftet-titel">Angeheftet</h4>
-          <ul data-testid="details-angeheftet">
-            {#each d.pinned as p (p.event)}
-              <li class="pin">
-                <button type="button" class="pick" title="Zur Nachricht" onclick={() => onshow(p.event)}>{#if p.sender}<b>{p.sender}</b>{/if}<span>{p.text}</span></button>
-                {#if d.can.pin}<button type="button" class="iconbtn" title="Lösen" aria-label="Angeheftete Nachricht lösen" disabled={busy} onclick={() => run(() => api.chatPin(room.id, p.event, false))}><Icon name="close" size="s" /></button>{/if}
-              </li>
-            {/each}
-          </ul>
-        </section>
+        {#if d.pinned.length}
+          <section aria-labelledby="angeheftet-titel">
+            <h4 id="angeheftet-titel">Angeheftet</h4>
+            <ul data-testid="details-angeheftet">
+              {#each d.pinned as p (p.event)}
+                <li class="pin">
+                  <button type="button" class="pick" title="Zur Nachricht" onclick={() => onshow(p.event)}>{#if p.sender}<b>{p.sender}</b>{/if}<span>{p.text}</span></button>
+                  {#if d.can.pin}<button type="button" class="iconbtn" title="Lösen" aria-label="Angeheftete Nachricht lösen" disabled={busy} onclick={() => run(() => api.chatPin(room.id, p.event, false))}><Icon name="close" size="s" /></button>{/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+      {/if}
+      {#if spaces.length}
+        <fieldset data-testid="details-spaces">
+          <legend>Gehört zu</legend>
+          {#each spaces as p (p.id)}
+            <label class="check"><input type="checkbox" checked={p.children.includes(room.id)} disabled={busy || !p.edit} onchange={(e) => run(() => api.chatSpacePut(p.id, room.id, e.currentTarget.checked))} /> {p.name}</label>
+          {/each}
+        </fieldset>
       {/if}
 
       <section aria-labelledby="mitglieder-titel">
@@ -198,9 +223,9 @@
           (ask = {
             text: `„${room.name}“ verlassen?${d!.public ? "" : " Zurück kommst du nur mit einer neuen Einladung."}`,
             yes: "Verlassen",
-            run: () => api.chatLeave(room.id),
+            run: leave,
           })}
-        data-testid="details-verlassen">Raum verlassen …</button
+        data-testid="details-verlassen">{space ? "Space" : "Raum"} verlassen …</button
       >
       {#if ask}
         <div class="ask" role="alertdialog" aria-label={ask.yes} data-testid="details-rueckfrage">
@@ -283,6 +308,31 @@
   .pair {
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: end;
+  }
+  fieldset {
+    display: grid;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+  legend {
+    padding: 0 0 var(--sp-1);
+    font-size: var(--fs-s);
+    font-weight: 600;
+    letter-spacing: normal;
+    text-transform: none;
+    color: var(--text-2);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-base);
+    color: var(--text);
+  }
+  .check input {
+    width: auto;
   }
   .topic {
     white-space: pre-wrap;
