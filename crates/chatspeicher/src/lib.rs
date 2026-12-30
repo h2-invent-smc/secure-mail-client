@@ -14,6 +14,7 @@ mod event_cache_store;
 mod media_store;
 #[cfg(test)]
 mod pruefreihe;
+pub mod search;
 mod state_store;
 mod utils;
 
@@ -21,6 +22,7 @@ pub use crypto_store::SqliteCryptoStore as CryptoStore;
 pub use error::Error;
 pub use event_cache_store::SqliteEventCacheStore as EventCacheStore;
 pub use media_store::SqliteMediaStore as MediaStore;
+pub use search::Search;
 pub use state_store::SqliteStateStore as StateStore;
 
 use tresor::Vault;

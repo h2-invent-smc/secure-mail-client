@@ -1,15 +1,23 @@
 <script lang="ts">
   // Bereich Chat (Matrix): Räume, Einladungen und der geöffnete Raum (#215).
   import { onMount, untrack } from "svelte";
+  import type { ChatPerson as ChatPersonData } from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
+  import ChatDetails from "./ChatDetails.svelte";
+  import ChatNew from "./ChatNew.svelte";
+  import ChatSpace from "./ChatSpace.svelte";
+  import ChatSearch from "./ChatSearch.svelte";
+  import ChatPerson from "./ChatPerson.svelte";
   import ChatRoom from "./ChatRoom.svelte";
   import { RoomStore } from "./chatRooms.svelte";
   import { chat } from "./chatStore.svelte";
   import ChatStatus from "./ChatStatus.svelte";
+  import ChatSwitch from "./ChatSwitch.svelte";
   import { listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
   import { LIST_DEFAULT, LIST_MAX, LIST_MIN, prefs } from "./prefs.svelte";
+  import { trust } from "./trustStore.svelte";
   import Splitter from "./Splitter.svelte";
 
   let {
@@ -39,6 +47,11 @@
   let kind = $state<Kind>("all");
   let filter = $state("");
   let limit = $state(PAGE);
+  let creating = $state(false);
+  /** Aus den Details eines Space. */
+  let person = $state<ChatPersonData | null>(null);
+  let switching = $state(false);
+  let view = $state<ReturnType<typeof ChatRoom> | null>(null);
   let listEl = $state<HTMLElement | null>(null);
 
   const joined = $derived(store.list.filter((r) => !r.invited));
@@ -49,7 +62,9 @@
 
   const matching = $derived.by(() => {
     const q = filter.trim().toLowerCase();
+    const inside = store.space && new Set(store.space.rooms);
     return store.list.filter((r) => {
+      if (inside && !inside.has(r.id)) return false;
       if (q && !r.name.toLowerCase().includes(q)) return false;
       if (r.invited || kind === "all") return true;
       if (kind === "mention") return r.mentioned || r.id === store.id;
@@ -59,11 +74,27 @@
   });
   const invites = $derived(matching.filter((r) => r.invited));
   const rooms = $derived(matching.filter((r) => !r.invited));
+  /** Ab zwei Zeichen auch in den Nachrichten. */
+  const searching = $derived(filter.trim().length > 1);
+  const within = (s: { rooms: string[] }) => count(joined.filter((r) => s.rooms.includes(r.id)));
   const badge = (n: number) => (n > 99 ? "99+" : String(n));
 
   function choose(k: Kind) {
     kind = k;
     limit = PAGE;
+  }
+  /** Wählt einen Space oder mit `null` wieder alle Räume. */
+  function select(space: string | null, k: Kind = "all") {
+    store.spaceId = space;
+    if (store.details === "space") store.details = null;
+    choose(k);
+  }
+  // Strg/⌘ + K, außer über einem offenen Dialog.
+  function shortcut(e: KeyboardEvent) {
+    if (e.key.toLowerCase() !== "k" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+    if (!chat.view.account || document.querySelector("[aria-modal=true]")) return;
+    e.preventDefault();
+    switching = true;
   }
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -75,6 +106,8 @@
     next.focus();
   }
 </script>
+
+<svelte:window onkeydown={shortcut} />
 
 {#snippet row(r: (typeof store.list)[number])}
   <li>
@@ -91,6 +124,7 @@
         <span class="l1">
           <span class="name">{r.name}</span>
           {#if r.encrypted}<span class="lk" title="Verschlüsselt"><Icon name="lock" size="s" /><span class="sr-only">verschlüsselt</span></span>{/if}
+          {#if r.muted}<span class="lk" title="Stumm"><Icon name="bellOff" size="s" /><span class="sr-only">stumm</span></span>{/if}
           {#if r.time && !r.invited}<span class="when">{listDate(r.time / 1000)}</span>{/if}
         </span>
         <span class="l2">
@@ -117,16 +151,24 @@
     <ModeSwitch mode="chat" {onmode} />
     <nav aria-label="Chat">
       {#if chat.view.account}
-        <button type="button" class="item" aria-current={kind !== "direct" && kind !== "mention" ? "true" : undefined} onclick={() => choose("all")}>
+        <button type="button" class="item" aria-current={!store.space && kind !== "direct" && kind !== "mention" ? "true" : undefined} onclick={() => select(null)}>
           <Icon name="chat" /> Alle Chats {#if total}<span class="n">{badge(total)}</span>{/if}
         </button>
-        <button type="button" class="item" aria-current={kind === "direct" ? "true" : undefined} onclick={() => choose("direct")}>
+        <button type="button" class="item" aria-current={!store.space && kind === "direct" ? "true" : undefined} onclick={() => select(null, "direct")}>
           <Icon name="user" /> Direkt {#if direct}<span class="n">{badge(direct)}</span>{/if}
         </button>
-        <button type="button" class="item" aria-current={kind === "mention" ? "true" : undefined} onclick={() => choose("mention")} data-testid="chat-erwaehnungen">
+        <button type="button" class="item" aria-current={!store.space && kind === "mention" ? "true" : undefined} onclick={() => select(null, "mention")} data-testid="chat-erwaehnungen">
           <Icon name="bell" /> Erwähnungen {#if mentions}<span class="n">{badge(mentions)}</span>{/if}
         </button>
-        <button type="button" class="item off" aria-disabled="true" title="Spaces folgen"><Icon name="users" /> Spaces <span class="n">folgt</span></button>
+        {#if store.spaces.length}
+          <h3>Spaces</h3>
+          {#each store.spaces as s (s.id)}
+            {@const n = within(s)}
+            <button type="button" class="item" style:--depth={Math.min(s.depth, 4)} aria-current={s.id === store.spaceId ? "true" : undefined} title={s.name} onclick={() => select(s.id)} data-testid="chat-space">
+              <Icon name="users" /> <span class="label">{s.name}</span> {#if n}<span class="n">{badge(n)}</span>{/if}
+            </button>
+          {/each}
+        {/if}
       {/if}
     </nav>
     <ChatStatus part="reason" />
@@ -143,15 +185,23 @@
     <section class="list" aria-label="Räume">
       <div class="head" data-tauri-drag-region>
         <div class="t">
-          <h2>{kind === "direct" ? "Direkt" : kind === "mention" ? "Erwähnungen" : "Alle Chats"}</h2>
-          <span>{joined.length === 1 ? "1 Raum" : `${joined.length} Räume`}</span>
+          <h2 title={store.space?.name}>{store.space ? store.space.name : kind === "direct" ? "Direkt" : kind === "mention" ? "Erwähnungen" : "Alle Chats"}</h2>
+          <span>{(store.space ? rooms : joined).length === 1 ? "1 Raum" : `${(store.space ? rooms : joined).length} Räume`}</span>
         </div>
         <label class="search">
           <Icon name="search" size="s" />
-          <span class="sr-only">Räume nach Namen filtern</span>
-          <input type="search" placeholder="Raum" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} />
+          <span class="sr-only">Räume und Nachrichten durchsuchen</span>
+          <input type="search" placeholder="Suchen" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} data-testid="chat-suchfeld" />
         </label>
+        {#if store.space}<button type="button" class="iconbtn" title="Details zum Space" aria-label="Details zum Space" aria-pressed={store.details === "space"} onclick={() => (store.details = store.details === "space" ? null : "space")} data-testid="space-details-knopf"><Icon name="pane" /></button>{/if}
+        <button type="button" class="iconbtn" title="Neuer Chat" aria-label="Neuer Chat" onclick={() => (creating = true)} data-testid="chat-neu-knopf"><Icon name="compose" /></button>
       </div>
+      {#if trust.view.device === "unconfirmed"}
+        <div class="confirm" role="status" data-testid="chat-unbestaetigt">
+          <span><Icon name="warning" size="s" /> Dieses Gerät ist noch nicht bestätigt. Verschlüsselte Räume sind nur eingeschränkt nutzbar.</span>
+          <button type="button" class="link" onclick={() => onsettings("chat")}>Bestätigen …</button>
+        </div>
+      {/if}
       <div class="chips" role="group" aria-label="Filter">
         {#each KINDS as [k, label] (k)}
           <button type="button" class="chip" aria-pressed={kind === k} onclick={() => choose(k)}>{label}</button>
@@ -166,9 +216,11 @@
         <ul aria-label="Räume">{#each rooms.slice(0, limit) as r (r.id)}{@render row(r)}{/each}</ul>
         {#if rooms.length > limit}
           <button type="button" class="more" onclick={() => (limit += PAGE)}>Weitere anzeigen</button>
-        {:else if !rooms.length && !invites.length}
+        {:else if !rooms.length && !invites.length && !searching}
           <p class="hint">{kind === "mention" && !filter ? "Keine ungelesenen Erwähnungen." : filter || kind !== "all" ? "Keine Treffer." : "Noch keine Räume."}</p>
         {/if}
+        {#if store.space && !searching}<ChatSpace {store} space={store.space} />{/if}
+        {#if searching}<ChatSearch {store} text={filter} />{/if}
       </div>
     </section>
     <Splitter value={prefs.listWidth} min={LIST_MIN} max={LIST_MAX} defaultValue={LIST_DEFAULT} label="Breite der Raumliste" onchange={(w, commit) => prefs.setListWidth(w, commit)} />
@@ -176,23 +228,83 @@
 
   <div class="main">
     {#if chat.view.account && store.room}
-      {#key store.room.id}<ChatRoom {store} room={store.room} />{/key}
-    {:else}
-      <div class="mhead" data-tauri-drag-region></div>
-      <div class="empty">
-        {#if chat.view.account}
-          <p class="hint">Wähle links einen Raum.</p>
-        {:else}
-          <h2>Noch kein Matrix-Konto</h2>
-          <p class="hint">Melde dich mit deinem Matrix-Konto an, um zu chatten.</p>
-          <button type="button" onclick={() => onsettings("chat")} data-testid="chat-einrichten">Anmelden …</button>
+      <div class="open">
+        {#key `${store.room.id} ${store.at ?? ""} ${store.thread ?? ""}`}<ChatRoom bind:this={view} {store} room={store.room} />{/key}
+        {#if store.details === "room" && !store.room.invited}
+          {#key store.room.id}
+            <ChatDetails {store} room={store.room} onshow={(e) => view?.show(e)} onperson={(p) => view?.showPerson(p)} onclose={() => (store.details = null)} />
+          {/key}
         {/if}
+        {@render about()}
+      </div>
+    {:else}
+      <div class="open">
+        <div class="nothing">
+          <div class="mhead" data-tauri-drag-region></div>
+          <div class="empty">
+            {#if chat.view.account}
+              <p class="hint">Wähle links einen Raum.</p>
+            {:else}
+              <h2>Noch kein Matrix-Konto</h2>
+              <p class="hint">Melde dich mit deinem Matrix-Konto an, um zu chatten.</p>
+              <button type="button" onclick={() => onsettings("chat")} data-testid="chat-einrichten">Anmelden …</button>
+            {/if}
+          </div>
+        </div>
+        {@render about()}
       </div>
     {/if}
   </div>
 </div>
 
+{#snippet about()}
+  {#if store.details === "space" && store.space}
+    {#key store.space.id}
+      <ChatDetails {store} room={store.space} space onshow={() => {}} onperson={(p) => (person = p)} onclose={() => (store.details = null)} />
+    {/key}
+  {/if}
+{/snippet}
+
+{#if person}<ChatPerson {store} {person} onclose={() => (person = null)} />{/if}
+{#if creating}<ChatNew {store} onclose={() => (creating = false)} />{/if}
+{#if switching}<ChatSwitch {store} onclose={() => (switching = false)} />{/if}
+
 <style>
+  .open {
+    position: relative;
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    container-type: inline-size;
+  }
+  .nothing {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  nav h3 {
+    margin: var(--sp-3) 0 0;
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .open > :global(.room) {
+    flex: 1;
+  }
+  /* Zu schmal für beides: Der Detailbereich liegt über dem Verlauf. */
+  @container (max-width: 640px) {
+    .open > :global(aside) {
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: 3;
+    }
+  }
   .chat {
     display: grid;
     grid-template-columns: var(--col-sidebar) minmax(0, var(--col-list)) 0 minmax(0, 1fr);
@@ -240,11 +352,22 @@
   }
   .t h2 {
     font-size: var(--fs-m);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
   .t span {
     font-size: var(--fs-xs);
     color: var(--text-2);
+  }
+  .confirm {
+    display: grid;
+    gap: var(--sp-1);
+    justify-items: start;
+    padding: var(--sp-2) var(--sp-4);
+    background: var(--warn-bg);
+    color: var(--warn);
+    font-size: var(--fs-s);
   }
   .search {
     display: flex;
@@ -270,6 +393,8 @@
   }
   nav {
     flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: grid;
     align-content: start;
     gap: 2px;
@@ -281,7 +406,7 @@
     align-items: center;
     gap: var(--sp-2);
     height: var(--row-sidebar);
-    padding: 0 var(--sp-2);
+    padding: 0 var(--sp-2) 0 calc(var(--sp-2) + var(--depth, 0) * var(--sp-3));
     border: none;
     background: none;
     color: var(--text);
@@ -299,10 +424,6 @@
   }
   .item[aria-current] .n {
     color: inherit;
-  }
-  .item.off {
-    color: var(--text-2);
-    cursor: default;
   }
   .foot {
     box-sizing: border-box;

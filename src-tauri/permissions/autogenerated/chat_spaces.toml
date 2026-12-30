@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-spaces"
+description = "Enables the chat_spaces command without any pre-configured scope."
+commands.allow = ["chat_spaces"]
+
+[[permission]]
+identifier = "deny-chat-spaces"
+description = "Denies the chat_spaces command without any pre-configured scope."
+commands.deny = ["chat_spaces"]

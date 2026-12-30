@@ -1,6 +1,6 @@
 <script lang="ts">
   // Nachricht weiterleiten: an Räume, Direktchats und Kontakte mit
-  // Matrix-Adresse. Weitergegeben wird der Text, nicht der Absender.
+  // Matrix-Adresse. Weitergegeben wird Text oder Datei, nicht der Absender.
   import { onMount } from "svelte";
   import * as api from "./api";
   import { focusNow } from "./focus";
@@ -68,7 +68,7 @@
 <div class="modal-backdrop" role="presentation">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="weiter-titel" tabindex="-1" onkeydown={key} data-testid="weiterleiten">
     <h2 id="weiter-titel">Nachricht weiterleiten</h2>
-    <p class="preview">{messageMarkdown(message)}</p>
+    <p class="preview">{message.file ? `${message.file.name}${message.text ? `: ${message.text}` : ""}` : messageMarkdown(message)}</p>
     <label>Chat oder Kontakt suchen <input type="search" bind:value={query} use:focusNow /></label>
     <div class="list">
       {#if shownRooms.length}

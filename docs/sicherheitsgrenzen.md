@@ -145,12 +145,36 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   schickt es an keinen anderen Server.
 - Remote-Wipe und Zurücksetzen löschen Token und Daten nur auf dem Gerät. Die Sitzung beim Homeserver
   endet erst, wenn sie dort beendet wird.
-- Profilbilder sind fremde Dateien. Ein eigener Prozess ohne Schlüssel wandelt sie um und gibt nur
-  Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bilddecoder bliebe aus dem
-  Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems fehlt.
+- Profilbilder, Bilder und PDF sind fremde Dateien. Ein eigener Prozess ohne Schlüssel wandelt sie um und gibt nur
+  Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bild- oder PDF-Decoder bliebe aus dem
+  Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems und eine Grenze für seinen
+  Arbeitsspeicher fehlen; nach Zeitablauf wird er beendet.
+- Bilder und PDF lädt die App ohne Nachfrage vom eigenen Homeserver, sobald sie sichtbar werden. Die
+  Größe nennt der Absender; der Kern lädt eine Datei vollständig in den Arbeitsspeicher.
+- Reaktionen gehen auch in verschlüsselten Räumen unverschlüsselt an den Homeserver; er sieht, wer wie
+  auf welche Nachricht reagiert. Auch das Tippen sieht er.
+- Name, Thema, Mitglieder, Rollen und angeheftete Kennungen eines Raums sieht der Homeserver immer,
+  auch in verschlüsselten Räumen. Stichwörter und Mitteilungen je Raum liegen unverschlüsselt im
+  Matrix-Konto.
+- Welche Räume zu einem Space gehören und welche Nachrichten einen Thread bilden, sieht der
+  Homeserver ebenfalls.
+- Suchbegriffe für öffentliche Räume gehen an den Homeserver, der sie auf Wunsch an einen anderen
+  Server weitergibt. Namen und Themen der Treffer sind fremder Text und werden nicht geprüft.
+- Rechte prüft der Homeserver. Die App blendet nur Knöpfe aus, die er ablehnen würde.
+- Bearbeiten und Löschen wirken auf dem Homeserver und in den Apps der anderen. Wer die alte Fassung
+  schon gespeichert hat, kann sie behalten.
+- Gesendete Fotos behalten ihre Metadaten, auch den Aufnahmeort.
+- Gespeicherte Dateien sind ungeprüft und liegen unverschlüsselt außerhalb des Tresors.
 - Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.
 - Entsperrt zeigt das System in Mitteilungen Absender, Raum und Textanfang auch aus verschlüsselten
   Räumen. Der Text liegt dann in der Mitteilungszentrale des Systems, außerhalb des Tresors.
+- Die Sicherung der Nachrichtenschlüssel liegt verschlüsselt beim Homeserver. Wer sich am Konto
+  anmeldet und den Wiederherstellungsschlüssel hat, liest alle gesicherten Nachrichten.
+- Eine nicht bestätigte Person ist nur an ihrer ersten gesehenen Identität erkennbar. Ein Homeserver,
+  der von Anfang an täuscht, fällt erst beim Vergleich der Symbole auf.
+- Der Suchindex enthält den Klartext aller geladenen Nachrichten. Er liegt wie sie nur in `chat.db`
+  und folgt der Sperre. Suchbegriffe verlassen das Gerät nicht; beim Sprung zu einer Fundstelle
+  erfährt der Homeserver, welche Nachricht geöffnet wird.
 - Eine Meldung schickt die Begründung und die Kennung der Nachricht an den Homeserver, nicht den
   entschlüsselten Text.
 - Einzelheiten: [chat.md](chat.md).

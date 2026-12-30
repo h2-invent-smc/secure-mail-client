@@ -6,16 +6,40 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let onRooms: ((l: api.ChatRoom[]) => void) | undefined;
 let onItems: ((c: api.ChatChange[]) => void) | undefined;
 
+let onChanged: ((v: api.ChatChanged) => void) | undefined;
+let onSearch: ((v: api.ChatSearchView) => void) | undefined;
+const view = (more: Partial<api.ChatSearchView["progress"]> = {}): api.ChatSearchView => ({
+  settings: { range: "6", limit: "2", paused: false },
+  progress: { since: Date.UTC(2026, 9, 5, 12), complete: false, full: false, used: 5e6, unreadable: 0, ...more },
+});
+
 vi.mock("./api", async (orig) => ({
   ...(await orig<typeof import("./api")>()),
   chatRooms: vi.fn(),
+  chatSpaces: vi.fn(async () => []),
+  onChatSpaces: vi.fn(async () => () => {}),
   onChatRooms: vi.fn(async (cb: (l: api.ChatRoom[]) => void) => {
     onRooms = cb;
     return () => {};
   }),
+  onChatChanged: vi.fn(async (cb: (v: api.ChatChanged) => void) => {
+    onChanged = cb;
+    return () => {};
+  }),
+  chatKnown: vi.fn(async () => "seen"),
+  chatKnownAccept: vi.fn(async () => {}),
+  chatCompareStart: vi.fn(async () => {}),
   chatRoomOpen: vi.fn(),
   chatRoomClose: vi.fn(async () => {}),
   chatRoomOlder: vi.fn(async () => true),
+  chatRoomNewer: vi.fn(async () => true),
+  chatSearch: vi.fn(async () => []),
+  chatSearchState: vi.fn(async () => view()),
+  chatSearchSet: vi.fn(async (settings: api.ChatSearchSettings) => ({ ...view(), settings })),
+  onChatSearch: vi.fn(async (cb: (v: api.ChatSearchView) => void) => {
+    onSearch = cb;
+    return () => {};
+  }),
   chatRoomRead: vi.fn(async () => {}),
   chatSend: vi.fn(async () => {}),
   chatSendRetry: vi.fn(async () => {}),
@@ -26,7 +50,11 @@ vi.mock("./api", async (orig) => ({
   chatForward: vi.fn(async () => {}),
   chatOpenLink: vi.fn(async () => {}),
   chatContacts: vi.fn(async () => []),
-  chatMembers: vi.fn(async () => ({ people: [], everyone: false })),
+  chatMembers: vi.fn(async () => ({ me: "@ich:example.org", people: [], everyone: false, redact: false, pin: false })),
+  onChatTyping: vi.fn(async () => () => {}),
+  chatTyping: vi.fn(async () => {}),
+  chatDrop: vi.fn(async () => {}),
+  onChatFiles: vi.fn(async () => () => {}),
   chatDraft: vi.fn(async () => ""),
   chatDraftSet: vi.fn(async () => {}),
   chatReport: vi.fn(async () => {}),
@@ -54,6 +82,8 @@ const room = (id: string, name: string, more: Partial<api.ChatRoom> = {}): api.C
   inviter: null,
   unread: 0,
   mentioned: false,
+  muted: false,
+  space: false,
   last: null,
   time: 1_700_000_000_000,
   ...more,
@@ -61,15 +91,21 @@ const room = (id: string, name: string, more: Partial<api.ChatRoom> = {}): api.C
 const msg = (key: string, text: string, more: Partial<api.ChatMessage> = {}): api.ChatMessage => ({
   kind: "message",
   key,
+  event: `$${key}`,
   sender: erika,
   own: false,
   time: 1_700_000_000_000,
   text,
   content: null,
+  file: null,
   style: "text",
   big: false,
   edited: false,
   reply: null,
+  thread: null,
+  replies: null,
+  reactions: [],
+  editable: false,
   delivery: "sent",
   error: null,
   seen: false,
@@ -106,7 +142,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   onRooms = onItems = undefined;
   chat.view = { enabled: true, account: true, connection: { state: "online" } };
-  vi.mocked(api.chatRoomOpen).mockImplementation(async (_, cb) => void (onItems = cb));
+  vi.mocked(api.chatRoomOpen).mockImplementation(async (_, _at, cb) => void (onItems = cb));
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
 });
 afterEach(cleanup);
@@ -136,7 +172,7 @@ describe("Raumliste", () => {
     await click(/^Ungelesen/);
     expect(names()).toEqual(["Projekt", "Team"]);
     await click(/^Alle$/);
-    await fireEvent.input(screen.getByPlaceholderText("Raum"), { target: { value: "erika" } });
+    await fireEvent.input(screen.getByPlaceholderText("Suchen"), { target: { value: "erika" } });
     expect(names()).toEqual(["Erika Muster"]);
   });
 
@@ -147,7 +183,7 @@ describe("Raumliste", () => {
     expect(screen.getByText(/lädt dich ein/).textContent).toContain(erika.id);
     expect(api.chatRoomOpen).not.toHaveBeenCalled();
     await click(/^Annehmen/);
-    await waitFor(() => expect(api.chatRoomOpen).toHaveBeenCalledWith(EINLADUNG.id, expect.any(Function)));
+    await waitFor(() => expect(api.chatRoomOpen).toHaveBeenCalledWith(EINLADUNG.id, null, expect.any(Function)));
     expect(api.chatInviteAccept).toHaveBeenCalledWith(EINLADUNG.id);
   });
 
@@ -214,7 +250,7 @@ describe("Eingabe", () => {
     await fireEvent.keyDown(eingabe(), { key: "Enter", isComposing: true });
     expect(api.chatSend).not.toHaveBeenCalled();
     await fireEvent.keyDown(eingabe(), { key: "Enter" });
-    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "Guten Tag");
+    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "Guten Tag", null);
     await waitFor(() => expect(eingabe().value).toBe(""));
   });
 
@@ -372,7 +408,7 @@ describe("Erwähnungen und Entwürfe", () => {
   }
 
   it("schlägt Personen vor; mehrdeutige Namen fügen die Adresse ein", async () => {
-    vi.mocked(api.chatMembers).mockResolvedValue({ people: [max, zwei], everyone: true });
+    vi.mocked(api.chatMembers).mockResolvedValue({ me: "@ich:example.org", people: [max, zwei], everyone: true, redact: false, pin: false });
     await openTeam();
     await type("a@ma");
     expect(api.chatMembers).not.toHaveBeenCalled();
@@ -397,7 +433,7 @@ describe("Erwähnungen und Entwürfe", () => {
     await fireEvent.keyDown(eingabe(), { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
     await fireEvent.keyDown(eingabe(), { key: "Enter" });
-    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "@roo");
+    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "@roo", null);
   });
 
   it("Erwähnung im Verlauf ist kein Link; Filter zeigt Räume mit Erwähnung", async () => {
@@ -475,11 +511,116 @@ describe("Ungelesen, melden, blockieren", () => {
     expect(vi.mocked(api.chatBlock).mock.calls).toEqual([[erika.id, true], [erika.id, false]]);
   });
 
+  it("nennt, ob die Person bestätigt ist, und startet den Vergleich", async () => {
+    await openTeam();
+    await fireEvent.click(screen.getByTestId("chat-absender"));
+    await waitFor(() => expect(screen.getByTestId("person-vertrauen").textContent).toContain("Nicht bestätigt"));
+    await fireEvent.click(screen.getByTestId("person-vergleichen"));
+    await waitFor(() => expect(screen.queryByTestId("chat-person")).toBeNull());
+    expect(api.chatCompareStart).toHaveBeenCalledWith(erika.id);
+  });
+
+  it("warnt im Raum vor einer neuen Identität, bis sie geklärt ist", async () => {
+    await openTeam();
+    onChanged!({ room: "!anderer:example.org", people: [[erika, "broken"]] });
+    expect(screen.queryByTestId("chat-identitaet")).toBeNull();
+    onChanged!({ room: TEAM.id, people: [[erika, "broken"]] });
+    const w = await screen.findByTestId("chat-identitaet");
+    expect(w.textContent).toContain("Erika Muster");
+    await fireEvent.click(screen.getByTestId("identitaet-vergleichen"));
+    expect(api.chatCompareStart).toHaveBeenCalledWith(erika.id);
+    await fireEvent.click(screen.getByTestId("identitaet-annehmen"));
+    expect(api.chatKnownAccept).toHaveBeenCalledWith(erika.id);
+    onChanged!({ room: TEAM.id, people: [] });
+    await waitFor(() => expect(screen.queryByTestId("chat-identitaet")).toBeNull());
+  });
+
   it("Einladung ablehnen und blockieren", async () => {
     await open();
     await click(/Projekt/);
     await click(/^Ablehnen und blockieren/);
     await waitFor(() => expect(api.chatInviteDecline).toHaveBeenCalledWith(EINLADUNG.id));
     expect(api.chatBlock).toHaveBeenCalledWith(erika.id, true);
+  });
+});
+
+describe("Suche in Nachrichten", () => {
+  const ben: api.ChatPerson = { id: "@ben:example.org", name: "Ben Beispiel", avatar: null };
+  const hit = (event: string, sender = erika): api.ChatHit => ({
+    event,
+    room: TEAM.id,
+    sender,
+    time: 1_700_000_000_000,
+    parts: [
+      ["Der ", false],
+      ["Entwurf", true],
+      [" <b>liegt</b> bereit", false],
+    ],
+  });
+  async function suche(text = "entwurf") {
+    vi.mocked(api.chatSearch).mockResolvedValue([hit("$2"), hit("$1", ben)]);
+    await open();
+    await fireEvent.input(screen.getByTestId("chat-suchfeld"), { target: { value: text } });
+  }
+
+  it("erst ab zwei Zeichen; Treffer als Text mit markierter Fundstelle", async () => {
+    await suche("e");
+    expect(screen.queryByTestId("chat-suche")).toBeNull();
+    await fireEvent.input(screen.getByTestId("chat-suchfeld"), { target: { value: "entwurf" } });
+    const [first] = await screen.findAllByTestId("chat-treffer");
+    expect(api.chatSearch).toHaveBeenLastCalledWith("entwurf", null, null);
+    expect(first!.textContent).toContain("Der Entwurf <b>liegt</b> bereit");
+    expect(first!.textContent).toContain("in Team");
+    expect(first!.querySelector("mark")!.textContent).toBe("Entwurf");
+    expect(first!.querySelector("b")).toBeNull();
+  });
+
+  it("nennt den Stand und unlesbare Nachrichten; der Zeitraum ist die Einstellung", async () => {
+    await suche();
+    const stand = await screen.findByTestId("chat-suche-stand");
+    await waitFor(() => expect(stand.textContent).toContain("Vollständig ab 5. Oktober 2026. Älteres wird geladen."));
+    onSearch!(view({ full: true, unreadable: 3 }));
+    await waitFor(() => expect(stand.textContent).toContain("Speichergrenze"));
+    expect(stand.textContent).toContain("3 Nachrichten sind nicht lesbar");
+    onSearch!(view({ complete: true }));
+    await waitFor(() => expect(stand.textContent).toContain("Durchsucht den ganzen Zeitraum."));
+    await fireEvent.change(screen.getByTestId("chat-suche-zeitraum"), { target: { value: "all" } });
+    expect(api.chatSearchSet).toHaveBeenCalledWith({ range: "all", limit: "2", paused: false });
+    await waitFor(() => expect(stand.textContent).toContain("Vollständig ab"));
+  });
+
+  it("filtert nach Absender und geöffnetem Raum", async () => {
+    await suche();
+    await fireEvent.change(await screen.findByTestId("chat-suche-person"), { target: { value: ben.id } });
+    await waitFor(() => expect(api.chatSearch).toHaveBeenLastCalledWith("entwurf", null, ben.id));
+    await fireEvent.click((await screen.findAllByTestId("chat-treffer"))[0]!);
+    await fireEvent.change(await screen.findByTestId("chat-suche-raum"), { target: { value: "here" } });
+    await waitFor(() => expect(api.chatSearch).toHaveBeenLastCalledWith("entwurf", TEAM.id, ben.id));
+  });
+
+  it("springt zur Fundstelle, lädt bis zum Ende nach und kehrt zurück", async () => {
+    vi.mocked(api.chatRoomNewer).mockResolvedValueOnce(false).mockResolvedValue(true);
+    await suche();
+    await fireEvent.click((await screen.findAllByTestId("chat-treffer"))[1]!);
+    expect(api.chatRoomOpen).toHaveBeenLastCalledWith(TEAM.id, "$1", expect.any(Function));
+    onItems!([{ op: "reset", items: [msg("0", "Davor"), msg("1", "Der Entwurf")] }]);
+    const verlauf = await screen.findByTestId("chat-verlauf");
+    await waitFor(() => expect(verlauf.querySelector(".hit")?.textContent).toContain("Der Entwurf"));
+    await waitFor(() => expect(api.chatRoomNewer).toHaveBeenCalledTimes(2));
+    // Beim Lesen einer alten Stelle gilt der Raum nicht als gelesen.
+    expect(api.chatRoomRead).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("chat-sprung")).toBeNull();
+    await fireEvent.click(screen.getByTestId("chat-ende"));
+    expect(api.chatRoomOpen).toHaveBeenLastCalledWith(TEAM.id, null, expect.any(Function));
+  });
+
+  it("Fehler bleibt sichtbar", async () => {
+    vi.mocked(api.chatRoomOpen).mockRejectedValueOnce("Diese Stelle lässt sich gerade nicht laden.");
+    await suche();
+    await fireEvent.click((await screen.findAllByTestId("chat-treffer"))[0]!);
+    expect((await screen.findByRole("alert")).textContent).toContain("nicht laden");
+    vi.mocked(api.chatSearch).mockRejectedValue("Der Tresor ist gesperrt.");
+    await fireEvent.input(screen.getByTestId("chat-suchfeld"), { target: { value: "anders" } });
+    expect(await screen.findByText("Der Tresor ist gesperrt.")).toBeTruthy();
   });
 });

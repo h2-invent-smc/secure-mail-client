@@ -1,7 +1,7 @@
 //! Verlauf eines Raums: Nachrichten lesen, nachladen, senden.
 //!
-//! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Bilder und Dateien
-//! nennt sie bisher nur mit Namen (#215, Schritt 5).
+//! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Von Dateien
+//! erhält sie Angaben; Inhalte lädt [`crate::files`].
 
 use std::sync::{Arc, Mutex};
 
@@ -12,21 +12,24 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::receipt::ReceiptThread;
 use matrix_sdk::ruma::events::room::message::{
-    FormattedBody, MessageFormat, MessageType, RoomMessageEventContent,
+    FormattedBody, MessageFormat, MessageType, RoomMessageEventContent, TextMessageEventContent,
 };
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
-use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk::store::QueueWedgeError;
 use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
 use matrix_sdk_ui::timeline::{
     self as ui, AnyOtherStateEventContentChange as State, EventSendState, EventTimelineItem,
     MembershipChange, MsgLikeKind, Profile, RoomExt, SendTarget, TimelineDetails,
-    TimelineEventShieldState as Shield, TimelineEventShieldStateCode as Code, TimelineItem,
-    TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
+    TimelineEventFocusThreadMode, TimelineEventShieldState as Shield,
+    TimelineEventShieldStateCode as Code, TimelineFocus, TimelineItem, TimelineItemContent,
+    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde::Serialize;
 
+use crate::files::{self, File};
 use crate::format::{self, Node};
+use crate::talk::{self, Quote, Quotes, Reaction};
 use crate::{Chat, Error, Result, rooms, text};
 
 /// Nachrichten je Nachladen.
@@ -114,18 +117,29 @@ pub enum Item {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub key: String,
+    /// Kennung beim Server; `None`, solange sie noch nicht dort ist.
+    pub event: Option<String>,
     pub sender: Person,
     pub own: bool,
     pub time: u64,
     pub text: String,
     /// Formatierter Inhalt, wenn es mehr als einfachen Text gibt.
     pub content: Option<Vec<Node>>,
+    /// Angehängte Datei; `text` ist dann die Bildunterschrift.
+    pub file: Option<File>,
     pub style: Style,
     /// Nur bis zu drei Emojis: groß anzeigen.
     pub big: bool,
     pub edited: bool,
-    /// Zitierte Nachricht: Name und Text.
-    pub reply: Option<(String, String)>,
+    /// Beantwortete Nachricht.
+    pub reply: Option<Quote>,
+    /// Erste Nachricht des Threads, zu dem sie gehört.
+    pub thread: Option<String>,
+    /// Antworten im Thread, der mit ihr beginnt.
+    pub replies: Option<u32>,
+    pub reactions: Vec<Reaction>,
+    /// Ich kann sie bearbeiten.
+    pub editable: bool,
     pub delivery: Delivery,
     /// Warum die Nachricht nicht gesendet wurde.
     pub error: Option<String>,
@@ -175,30 +189,67 @@ pub enum Change {
 /// Wen eine Nachricht in diesem Raum erwähnen kann.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Members {
+    /// Eigene Matrix-Adresse.
+    pub me: String,
+    /// Alle anderen.
     pub people: Vec<Person>,
     /// `@room` benachrichtigt alle; dazu braucht es ein Recht.
     pub everyone: bool,
+    /// Ich darf fremde Nachrichten löschen.
+    pub redact: bool,
+    /// Ich darf Nachrichten anheften.
+    pub pin: bool,
 }
 
 /// Geöffneter Raum.
 pub struct Timeline {
-    inner: ui::Timeline,
-    room: matrix_sdk::Room,
+    pub(crate) inner: ui::Timeline,
+    pub(crate) room: matrix_sdk::Room,
     /// Neueste gelesene Nachricht, bis [`Timeline::leave`] sie festhält.
     seen: Mutex<Option<OwnedEventId>>,
 }
 
 impl Timeline {
-    pub async fn open(chat: &Chat, room: &str) -> Result<Timeline> {
+    /// Öffnet das Ende des Verlaufs oder mit `at` die Umgebung einer Nachricht.
+    /// Diese lädt der Server; Neues erscheint dort nicht von selbst.
+    pub async fn open(chat: &Chat, room: &str, at: Option<&str>) -> Result<Timeline> {
+        let focus = match at {
+            None => TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+            Some(id) => TimelineFocus::Event {
+                target: EventId::parse(id).map_err(|_| Error::Place)?,
+                num_context_events: PAGE,
+                thread_mode: TimelineEventFocusThreadMode::Automatic {
+                    hide_threaded_events: false,
+                },
+            },
+        };
+        Timeline::start(chat, room, focus).await
+    }
+
+    /// Öffnet nur den Thread, der mit der Nachricht `root` beginnt. Was hier
+    /// hinausgeht, gehört dazu. Seine Nachrichten stehen auch im Raum, und nur
+    /// dort gelten sie als gelesen.
+    pub async fn thread(chat: &Chat, room: &str, root: &str) -> Result<Timeline> {
+        let thread_id = EventId::parse(root).map_err(|_| Error::Place)?;
+        Timeline::start(chat, room, TimelineFocus::Thread { thread_id }).await
+    }
+
+    async fn start(chat: &Chat, room: &str, focus: TimelineFocus) -> Result<Timeline> {
         let room = rooms::find(chat, room)?;
+        let live = matches!(focus, TimelineFocus::Live { .. });
         let build: crate::Boxed<'_, _> = Box::pin(
             RoomExt::timeline_builder(&room)
+                .with_focus(focus)
                 .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
                 .build(),
         );
-        let inner = build.await.map_err(|_| Error::Store)?;
+        let wrong = if live { Error::Store } else { Error::Place };
+        let inner = build.await.map_err(|_| wrong)?;
         chat.check()?;
-        chat.focus.send_replace(Some(room.room_id().to_owned()));
+        chat.focus
+            .send_replace(live.then(|| room.room_id().to_owned()));
         Ok(Timeline {
             inner,
             room,
@@ -209,6 +260,21 @@ impl Timeline {
     /// Meldet den geladenen Verlauf und danach jede Änderung, bis der Tresor
     /// sperrt oder der Aufrufer das Future verwirft.
     pub async fn follow(&self, chat: &Chat, on: impl Fn(Vec<Change>)) {
+        let (quotes, asked) = Quotes::new();
+        // Beide leben bis zum Ende von `changes`.
+        futures_util::future::select(
+            std::pin::pin!(self.changes(chat, on, quotes)),
+            std::pin::pin!(self.load_quotes(asked)),
+        )
+        .await;
+    }
+
+    async fn changes(&self, chat: &Chat, on: impl Fn(Vec<Change>), quotes: Quotes) {
+        let me = self.room.own_user_id();
+        let item = |i: &TimelineItem| {
+            quotes.note(i);
+            item(i, me)
+        };
         let (first, stream) = self.inner.subscribe().await;
         let mut len = first.len();
         if chat.check().is_err() {
@@ -219,7 +285,10 @@ impl Timeline {
         }]);
         let mut stream = std::pin::pin!(stream);
         while let Some(diffs) = stream.next().await {
-            let changes = diffs.into_iter().map(|d| change(d, &mut len)).collect();
+            let changes = diffs
+                .into_iter()
+                .map(|d| change(d, &mut len, &item))
+                .collect();
             if chat.check().is_err() {
                 return;
             }
@@ -236,6 +305,16 @@ impl Timeline {
         Ok(end)
     }
 
+    /// Lädt neuere Nachrichten, wenn der Verlauf bei einer Fundstelle geöffnet
+    /// ist. `true`: Das Ende ist erreicht.
+    pub async fn newer(&self, chat: &Chat) -> Result<bool> {
+        chat.check()?;
+        let load: crate::Boxed<'_, _> = Box::pin(self.inner.paginate_forwards(PAGE));
+        let end = load.await.map_err(|_| Error::Older)?;
+        chat.check()?;
+        Ok(end)
+    }
+
     /// Lädt die Mitglieder nach, damit Namen und Bilder vollständig sind.
     pub async fn members(&self) {
         let load: crate::Boxed<'_, _> = Box::pin(self.inner.fetch_members());
@@ -246,9 +325,24 @@ impl Timeline {
     /// Verlauf. Markdown geht formatiert hinaus.
     pub async fn send(&self, chat: &Chat, body: &str) -> Result<()> {
         chat.check()?;
+        let Some((text, mentions)) = self.compose(body).await? else {
+            return Ok(());
+        };
+        let content = RoomMessageEventContent::new(MessageType::Text(text));
+        let content = content.add_mentions(mentions);
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
+        send.await.map_err(|_| Error::Send)?;
+        chat.check()
+    }
+
+    /// Formatiert Eingegebenes und sucht Erwähnungen. `None`: nichts da.
+    pub(crate) async fn compose(
+        &self,
+        body: &str,
+    ) -> Result<Option<(TextMessageEventContent, Mentions)>> {
         let body = body.trim_matches(['\n', '\r']);
         if body.trim().is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // Erst messen: Die Suche nach Namen kostet Zeit je Zeichen.
         if body.len() > MAX_SEND {
@@ -263,17 +357,14 @@ impl Timeline {
             return Err(Error::TooLong);
         }
         let content = match out.html {
-            Some(html) => RoomMessageEventContent::text_html(body, html),
-            None => RoomMessageEventContent::text_plain(body),
+            Some(html) => TextMessageEventContent::html(body, html),
+            None => TextMessageEventContent::plain(body),
         };
         // Immer angeben, auch leer: Sonst suchen ältere Regeln nach Namen im
         // Text.
         let mut mentions = Mentions::with_user_ids(out.users);
         mentions.room = out.room;
-        let content = content.add_mentions(mentions);
-        let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
-        send.await.map_err(|_| Error::Send)?;
-        chat.check()
+        Ok(Some((content, mentions)))
     }
 
     /// Versucht eine nicht gesendete Nachricht erneut.
@@ -299,14 +390,25 @@ impl Timeline {
         Ok(())
     }
 
-    /// Leitet den Text einer Nachricht weiter, ohne Absender und Zitat.
+    /// Leitet Text oder Datei einer Nachricht weiter, ohne Absender und Zitat.
     pub async fn forward(&self, chat: &Chat, key: &str, to: &matrix_sdk::Room) -> Result<()> {
         chat.check()?;
-        let mut kind = match self.event(key).await?.content().as_message() {
+        let e = self.event(key).await?;
+        if e.is_local_echo() {
+            return Err(Error::Forward);
+        }
+        let mut kind = match e.content().as_message() {
             Some(m) => m.msgtype().clone(),
             None => return Err(Error::Forward),
         };
-        let (MessageType::Text(_) | MessageType::Notice(_) | MessageType::Emote(_)) = &kind else {
+        let (MessageType::Text(_)
+        | MessageType::Notice(_)
+        | MessageType::Emote(_)
+        | MessageType::Image(_)
+        | MessageType::File(_)
+        | MessageType::Video(_)
+        | MessageType::Audio(_)) = &kind
+        else {
             return Err(Error::Forward);
         };
         // Nur weitergeben, was die Spezifikation als Formatierung erlaubt. Den
@@ -334,7 +436,7 @@ impl Timeline {
         href.map(str::to_owned).ok_or(Error::NoMessage)
     }
 
-    async fn event(&self, key: &str) -> Result<EventTimelineItem> {
+    pub(crate) async fn event(&self, key: &str) -> Result<EventTimelineItem> {
         let items = self.inner.items().await;
         let found = items.iter().find(|i| i.unique_id().0 == key);
         let e = found.and_then(|i| i.as_event());
@@ -364,11 +466,14 @@ impl Timeline {
             })
             .collect();
         people.sort_by_cached_key(|p| p.name.to_lowercase());
+        let mine = list.iter().find(|m| m.user_id() == me);
+        let can = |f: &dyn Fn(&matrix_sdk::room::RoomMember) -> bool| mine.is_some_and(f);
         Ok(Members {
+            me: me.to_string(),
             people,
-            everyone: list
-                .iter()
-                .any(|m| m.user_id() == me && m.can_trigger_room_notification()),
+            everyone: can(&|m| m.can_trigger_room_notification()),
+            redact: can(&|m| m.can_redact_other()),
+            pin: can(&|m| m.can_pin_or_unpin_event()),
         })
     }
 
@@ -443,7 +548,11 @@ impl Timeline {
 }
 
 /// Übersetzt eine Änderung. `len` ist die Länge der Liste davor und danach.
-fn change(d: VectorDiff<Arc<TimelineItem>>, len: &mut usize) -> Change {
+fn change(
+    d: VectorDiff<Arc<TimelineItem>>,
+    len: &mut usize,
+    item: &impl Fn(&TimelineItem) -> Item,
+) -> Change {
     let all = |l: eyeball_im::Vector<Arc<TimelineItem>>| -> Vec<Item> {
         l.iter().map(|i| item(i)).collect()
     };
@@ -468,7 +577,7 @@ fn change(d: VectorDiff<Arc<TimelineItem>>, len: &mut usize) -> Change {
     Change::Splice { at, remove, items }
 }
 
-fn item(i: &TimelineItem) -> Item {
+fn item(i: &TimelineItem, me: &UserId) -> Item {
     let key = i.unique_id().0.clone();
     match i.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(t)) => Item::Day {
@@ -477,11 +586,11 @@ fn item(i: &TimelineItem) -> Item {
         },
         TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => Item::Unread { key },
         TimelineItemKind::Virtual(VirtualTimelineItem::TimelineStart) => Item::Start { key },
-        TimelineItemKind::Event(e) => event(key, e),
+        TimelineItemKind::Event(e) => event(key, e, me),
     }
 }
 
-fn event(key: String, e: &EventTimelineItem) -> Item {
+fn event(key: String, e: &EventTimelineItem, me: &UserId) -> Item {
     let time = e.timestamp().0.into();
     let who = person(e.sender(), e.sender_profile());
     let TimelineItemContent::MsgLike(m) = e.content() else {
@@ -493,13 +602,11 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
     let Some((style, body)) = message(&m.kind) else {
         return Item::Hidden { key };
     };
-    let reply = m.in_reply_to.as_ref().and_then(|r| match &r.event {
-        TimelineDetails::Ready(e) => {
-            let who = person(&e.sender, &e.sender_profile);
-            Some((who.name, text::preview(&summary(&e.content)?)))
-        }
-        _ => None,
-    });
+    let file = files::of(&m.kind).map(|f| f.file);
+    let (style, body) = match &file {
+        Some(_) => (Style::Text, caption(&m.kind).unwrap_or_default()),
+        None => (style, body),
+    };
     let (delivery, error) = match e.send_state() {
         None | Some(EventSendState::Sent { .. }) => (Delivery::Sent, None),
         Some(EventSendState::NotSentYet { .. }) => (Delivery::Sending, None),
@@ -510,14 +617,20 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
     let own = e.is_own();
     Item::Message(Box::new(Message {
         key,
+        event: e.event_id().map(ToString::to_string),
         own,
         time,
         text: text::body(&body),
         content: formatted(&m.kind),
+        big: file.is_none() && style == Style::Text && e.contains_only_emojis(),
+        file,
         style,
-        big: style == Style::Text && e.contains_only_emojis(),
         edited: matches!(&m.kind, MsgLikeKind::Message(m) if m.is_edited()),
-        reply,
+        reply: talk::quote(e),
+        thread: m.thread_root.as_ref().map(ToString::to_string),
+        replies: m.thread_summary.as_ref().map(|t| t.num_replies),
+        reactions: talk::reactions(e, me.as_str()),
+        editable: talk::editable(e),
         delivery,
         error,
         seen: own && e.read_receipts().keys().any(|u| u != e.sender()),
@@ -541,9 +654,28 @@ fn formatted(k: &MsgLikeKind) -> Option<Vec<Node>> {
         MessageType::Text(t) => (&t.body, html(&t.formatted)),
         MessageType::Emote(t) => (&t.body, html(&t.formatted)),
         MessageType::Notice(t) => (&t.body, html(&t.formatted)),
+        MessageType::Image(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
+        MessageType::File(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
+        MessageType::Video(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
+        MessageType::Audio(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
         _ => return None,
     };
     format::content(body, html.as_deref())
+}
+
+/// Bildunterschrift einer Datei.
+fn caption(k: &MsgLikeKind) -> Option<String> {
+    let MsgLikeKind::Message(m) = k else {
+        return None;
+    };
+    let text = match m.msgtype() {
+        MessageType::Image(f) => f.caption(),
+        MessageType::File(f) => f.caption(),
+        MessageType::Video(f) => f.caption(),
+        MessageType::Audio(f) => f.caption(),
+        _ => None,
+    };
+    text.map(str::to_owned)
 }
 
 fn hint(s: impl Into<String>) -> (Style, String) {

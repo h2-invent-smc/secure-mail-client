@@ -1,6 +1,6 @@
 # Matrix-Chat
 
-Stand: Räume und Nachrichten (Schritt 3 von #215, ohne Suche und Speichergrenze). Dateien und die Bestätigung von Geräten folgen.
+Stand: Räume, Nachrichten, bestätigte Geräte, Dateien, Antworten und Reaktionen (Schritte 3 bis 6 von #215). Räume anlegen, Spaces und Threads folgen.
 
 ![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
 
@@ -16,9 +16,37 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 
 ## Räume
 
-- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen, Erwähnungen und Name.
+- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen, Erwähnungen und Name. Das Suchfeld durchsucht auch die Nachrichten.
 - Kann der Server Sliding Sync, kommen die neuesten Räume zuerst, sonst gleicht die App klassisch ab.
 - Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen. „Ablehnen und blockieren“ blendet die Person zugleich aus.
+
+## Räume anlegen und verwalten
+
+![Raum „Team Matrix“ mit geöffnetem Detailbereich: Thema, Mitteilungen, Sprung zu einem Datum, angeheftete Nachricht und Mitglieder mit Rollen](bilder/chat-details.png)
+
+![Dialog „Neuer Chat“, Reiter „Neuer Raum“: Name, Thema, Einladungen und Schalter für „Öffentlich“ und „Ende-zu-Ende verschlüsselt“](bilder/chat-neu.png)
+
+- **Neuer Chat** (Stift über der Raumliste): eine Person anschreiben, einen Raum anlegen oder einem beitreten. Neue Räume sind verschlüsselt, wenn man es nicht abwählt, und nur mit Einladung zugänglich. Für einen öffentlichen Raum schlägt die App keine Verschlüsselung vor, weil ohnehin jeder mitlesen kann.
+- **Beitreten** über Adresse (`#name:server`), Link (`matrix.to`, `matrix:`) oder Suche im Verzeichnis des eigenen oder eines anderen Servers. Ob ein öffentlicher Raum im Verzeichnis erscheint, entscheidet der Homeserver.
+- **Schnell wechseln:** Strg/⌘ + K, dann tippen, Pfeiltasten und Enter.
+- **Details** (Knopf oben rechts): Name und Thema, Mitglieder mit Rollen, Einladen, Entfernen, Ausschließen, angeheftete Nachrichten, Sprung zu einem Datum und Verlassen. Angeboten wird nur, was die eigene Rolle erlaubt; entscheiden muss der Homeserver. Vor dem Ausschließen, dem Vergeben der Admin-Rolle und dem Verlassen fragt die App nach.
+- **Mitteilungen je Raum:** wie im Konto, alle, Erwähnungen und Stichwörter oder stumm. Stichwörter stehen unter Einstellungen → Chat. Beides liegt im Matrix-Konto und gilt auf allen Geräten.
+- **Anheften** und fremde Nachrichten **löschen** kann, wem der Raum es erlaubt. Die Knöpfe stehen dann neben der Nachricht.
+
+## Spaces
+
+![Space „Mailclient“ mit seinen Räumen und zwei weiteren zum Beitreten, rechts der Verlauf mit „2 Antworten“ unter der ersten Nachricht eines Threads](bilder/chat-spaces.png)
+
+- Ein Space fasst Räume zusammen. Er steht links unter „Spaces“; ein Klick zeigt nur seine Räume, auch die aus enthaltenen Spaces.
+- „Weitere Räume im Space“ nennt Räume, in denen man noch nicht ist. Man tritt jedem einzeln bei.
+- Anlegen: „Neuer Chat“ → „Neuer Raum“ → „Space“. Räume aufnehmen: Details des Raums → „Gehört zu“. Wer Mitglied des Raums ist, ändert sich dadurch nicht.
+
+## Threads
+
+![Geöffneter Thread: erste Nachricht, zwei Antworten und das Eingabefeld „Im Thread antworten“](bilder/chat-thread.png)
+
+- „Im Thread antworten“ beginnt oder öffnet einen Thread. Seine Nachrichten stehen auch im Raum, gekennzeichnet mit „Aus einem Thread“. So übersieht man nichts.
+- Als gelesen gelten sie erst im Raum. Angefangene Texte speichert die App nur für den Raum, nicht für Threads.
 
 ## Nachrichten
 
@@ -32,10 +60,9 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 - **Blockieren:** Nachrichten blockierter Personen blendet die App aus, Einladungen von ihnen auch. Die Liste liegt beim Matrix-Konto und gilt auf allen Geräten; aufheben unter Einstellungen → Chat.
 - **Markdown:** Überschriften, Listen, Tabellen, Zitate, Code und Hervorhebungen gehen formatiert hinaus. HTML in eigenen Nachrichten bleibt Text.
 - **Kopieren:** Eine Nachricht kommt als Markdown in die Zwischenablage, ein Codeblock unverändert. Kopiert wird, was zu sehen ist, nicht der mitgesendete Rohtext.
-- **Weiterleiten:** an andere Räume, Direktchats und Kontakte mit Matrix-Adresse. Weitergegeben wird der Text ohne Absender und Zitat. Gibt es mit einem Kontakt noch keinen Direktchat, legt die App einen verschlüsselten an und lädt die Person ein. Vor einem unverschlüsselten Ziel warnt sie. Einen unverschlüsselten Direktchat nimmt sie für einen Kontakt nie von selbst. Solange das Gerät nicht bestätigt ist, lehnt sie das Weiterleiten in verschlüsselte Räume ab und lädt niemanden ein.
+- **Weiterleiten:** an andere Räume, Direktchats und Kontakte mit Matrix-Adresse. Weitergegeben wird Text oder Datei ohne Absender und Zitat. Gibt es mit einem Kontakt noch keinen Direktchat, legt die App einen verschlüsselten an und lädt die Person ein. Vor einem unverschlüsselten Ziel warnt sie. Einen unverschlüsselten Direktchat nimmt sie für einen Kontakt nie von selbst. Solange das Gerät nicht bestätigt ist, lehnt sie das Weiterleiten in verschlüsselte Räume ab und lädt niemanden ein.
 - **Kontakte:** Ein Klick auf Name oder Bild zeigt die Matrix-Adresse und speichert die Person im Adressbuch, neu oder bei einem vorhandenen Kontakt (vCard `IMPP:matrix:u/name:server`).
-- In verschlüsselten Räumen braucht das Senden ein bestätigtes Gerät. Das Bestätigen folgt mit Schritt 4; bis dahin nennt die App diesen Grund.
-- Bilder und Dateien erscheinen bisher nur mit ihrem Namen.
+- In verschlüsselten Räumen braucht das Senden ein bestätigtes Gerät. Fehlt es, nennt die App diesen Grund ([Geräte bestätigen](#geräte-bestätigen-und-wiederherstellen)).
 
 ![Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird](bilder/chat-markdown.png)
 
@@ -46,6 +73,70 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 ![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
 
 Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
+
+## Antworten, reagieren, bearbeiten
+![Verlauf mit zitierten Antworten, Reaktionen und der schnellen Auswahl von Emojis, darunter „Carla Neumann schreibt …“ und eine angefangene Antwort](bilder/chat-antworten.png)
+
+Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder sie den Fokus hat.
+
+- **Antworten** zitiert die Nachricht und erwähnt ihren Absender. Ein Klick auf ein Zitat springt zur Nachricht; ist sie nicht geladen, holt die App die Stelle vom Server. Esc verwirft den Bezug.
+- **Reagieren:** sechs Emojis direkt, alle anderen über „+“. Der Hinweis an einer Reaktion nennt die Personen, ein Klick setzt oder nimmt die eigene.
+- **Bearbeiten:** eigene Texte und Bildunterschriften, auch mit Pfeil nach oben im leeren Eingabefeld. Andere sehen „bearbeitet“.
+- **Löschen:** eigene Nachrichten nach Rückfrage, für alle. In der Moderation auch fremde.
+- **Tippanzeige:** Die App zeigt, wer gerade schreibt, und meldet das eigene Schreiben dem Raum, bis nach fünf Sekunden Pause, dem Senden oder Verlassen.
+
+## Bilder, PDF und Dateien
+![Verlauf mit Bild, erster Seite eines PDF und einer Datei zum Speichern, darunter zwei ausgewählte Dateien vor dem Senden](bilder/chat-dateien.png)
+
+![Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern](bilder/chat-pdf.png)
+
+- **Bilder** (PNG, JPEG, GIF, WebP) und die erste Seite eines **PDF** stehen direkt im Verlauf. Ein Klick öffnet die große Ansicht: Seiten mit Pfeiltasten oder Bild auf/ab, Größe mit `+` und `-`, schließen mit Esc.
+- Geladen wird, was in die Nähe des Fensters kommt. Dateien über 20 MB lädt erst ein Klick. Von animierten GIF erscheint nur das erste Bild.
+- **Alles andere**, auch Video und Ton, erscheint mit Name und Größe zum Speichern.
+- **Speichern** erst nach dem Hinweis, dass die Datei ungeprüft ist und die Kopie unverschlüsselt außerhalb des Tresors liegt. Ort wählt der Systemdialog.
+- **Senden** über „+“, durch Ziehen in den Raum oder Einfügen eines Bilds. Bis zu zehn Dateien auf einmal, je höchstens 100 MB oder die Grenze des Homeservers. Der Text gehört zur ersten Datei.
+- Bis zum Senden liegt die Auswahl nur im Arbeitsspeicher; beim Wechsel des Raums und beim Sperren verfällt sie.
+- **Fotos gehen unverändert hinaus**, auch mit Aufnahmeort und Kameradaten, falls die Datei sie enthält.
+- Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
+
+## Geräte bestätigen und wiederherstellen
+
+![Dialog „Gerät bestätigen“ mit sieben Symbolen und den Antworten „Ja, sie sind gleich“ und „Nein, sie sind anders“](bilder/chat-vergleich.png)
+
+![Einstellungen, Reiter Chat, Karte „Sicherheit“: Gerät noch nicht bestätigt, Vergleich, Schlüssel eingeben und Liste der Geräte](bilder/chat-sicherheit.png)
+
+Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Gerät ist erst bestätigt nach einem dieser Wege:
+
+1. **Mit anderem Gerät vergleichen:** Beide Geräte zeigen sieben Symbole. Sind sie gleich, auf beiden bestätigen.
+2. **Schlüssel eingeben:** der Wiederherstellungsschlüssel aus dieser oder einer anderen Matrix-App.
+3. **Beides fehlt:** Identität zurücksetzen, je nach Server mit Passwort oder Zustimmung im Browser. Nachrichten, deren Schlüssel nur in der Sicherung lagen, bleiben unlesbar, und Kontakte sehen einen Hinweis.
+
+- **Wiederherstellung einrichten:** Die App legt eine verschlüsselte Sicherung der Nachrichtenschlüssel auf dem Homeserver an und zeigt den Schlüssel dazu einmal. Sie speichert ihn nicht. „Neuer Schlüssel“ macht den alten ungültig.
+- Gibt es schon eine Sicherung, die dieses Gerät nicht kennt, überschreibt die App sie nicht, sondern verlangt deren Schlüssel.
+- **Personen bestätigen:** Klick auf Name oder Bild, dann „Symbole vergleichen“. Der Vergleich gehört in ein Gespräch oder Telefonat, nicht in denselben Chat. Anfragen anderer nimmt die App nur aus Direktchats an.
+- **Neue Identität:** Der Raum zeigt eine Warnung. War die Person bestätigt, gehen verschlüsselte Nachrichten erst wieder raus, wenn neu verglichen oder ausdrücklich ohne Vergleich fortgefahren wird.
+
+## Suche
+
+![Suche nach „mailclient“: Treffer mit Absender, Raum und markierter Fundstelle, darüber Zeitraum, Räume und Personen, rechts der Verlauf an der gefundenen Stelle](bilder/chat-suche.png)
+
+- Ab zwei Zeichen zeigt die Raumliste darunter passende Nachrichten, neueste zuerst, höchstens 100. Alle Wörter müssen vorkommen, das letzte auch als Wortanfang. Groß- und Kleinschreibung und Akzente zählen nicht.
+- **Zeitraum:** 6 Monate (Standard), 12 Monate oder alle Nachrichten, einstellbar in der Suche und unter Einstellungen → Chat. Weitere Filter: Raum und Absender.
+- Gesucht wird nur auf dem Gerät. Der Homeserver erfährt den Suchbegriff nicht.
+- Dafür lädt die App den Verlauf aller Räume für den Zeitraum im Hintergrund, Neueres zuerst; das lässt sich anhalten. Die Suche nennt immer, ab wann sie vollständig ist. Der gerade geöffnete Raum ist erst an der Reihe, wenn man ihn verlässt.
+- Ein Klick öffnet den Raum an der Fundstelle. Diese Stelle liefert der Homeserver, dafür braucht es eine Verbindung.
+- Bearbeitete Nachrichten erscheinen mit dem neuen Text, gelöschte und die blockierter Personen nicht. Dateinamen sind durchsuchbar, Inhalte von Dateien nicht.
+- Fehlt der Schlüssel zu Nachrichten, nennt die Suche ihre Zahl.
+
+## Speichergrenze
+
+![Einstellungen, Reiter Chat: Zeitraum der Suche, Stand des Ladens und größter Speicherplatz](bilder/chat-speicher.png)
+
+- 1, 2 (Standard), 5, 10 GB oder alle Nachrichten. Die Grenze gilt für die ganze Datei `chat.db`: Nachrichten, Suchindex, Bilder und Verwaltungsdaten.
+- Ist sie überschritten, räumt die App beim Entsperren und beim Ändern der Einstellung auf, bis 90 % erreicht sind: zuerst Bilder und Dateien, dann die ältesten Nachrichten aller Räume. Dateien, die noch gesendet werden, bleiben. Dazwischen kann der Chat durch neue Nachrichten etwas darüber liegen.
+- Schlüssel, Raumdaten und die neuesten Nachrichten je Raum bleiben immer. Auch damit kann die Grenze überschritten sein.
+- Entferntes lädt beim Hochscrollen vom Homeserver nach. Dafür merkt sich die App dessen Marken im Verlauf. Nimmt er eine alte Marke nicht mehr an, lädt der Raum an dieser Stelle nicht weiter.
+- Das Laden für die Suche hält bei 90 % der Grenze an.
 
 ## Mitteilungen
 
@@ -88,24 +179,32 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Löschen:** Abmelden und Remote-Wipe löschen zuerst den Schlüssel, dann die Dateien. „Master-Passwort vergessen“ entfernt beide Datenbanken.
 - **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen, direkt zum Homeserver und nicht über den Relay. Der Homeserver sieht die IP-Adresse des Geräts.
 - **Verschlüsselung:** `matrix-sdk-crypto`. Nur Geräte, die ihr Besitzer bestätigt hat, erhalten Nachrichtenschlüssel.
-
+- **Wiederherstellungsschlüssel:** Er öffnet die Sicherung und die Identität. Die App hält ihn nur bis zum Bestätigen in der Anzeige und schreibt ihn weder in den Tresor noch in Protokolle. Kopiert liegt er in der Zwischenablage des Systems.
+- **Vergleich:** Die Symbole entstehen aus einem Schlüsselaustausch beider Geräte (SAS). Der Homeserver kann sich nicht unbemerkt dazwischensetzen, wenn beide Seiten wirklich vergleichen.
 - **Fremder Text:** Der Kern übersetzt formatierte Nachrichten in eine feste Auswahl von Elementen. Die Oberfläche erhält nie HTML, keine Bilder aus Nachrichten und keine Steuerzeichen oder Zeichen, die die Schreibrichtung umkehren. Zu tief oder zu umfangreich geschachtelte Nachrichten erscheinen als einfacher Text.
 - **Links:** nur `https` und `http` ohne Zugangsdaten, fremde Schriften im Servernamen als `xn--`. Die App zeigt die vollständige Adresse und öffnet sie erst nach Bestätigung im Browser.
 - **Absturzschutz:** Das Matrix-SDK liest HTML rekursiv; eine einzige Nachricht könnte die App mit üblichem Stapel beenden. Die App gibt ihren Hintergrund-Threads deshalb 32 MiB.
 - **Profilbilder:** Die App lädt sie nur vom eigenen Homeserver, höchstens 5 MB. Ein eigener Prozess ohne Schlüssel wandelt PNG, JPEG, GIF und WebP in 96 × 96 Bildpunkte um; die Oberfläche erhält nie die Datei. Bei Absturz, falscher Antwort oder nach fünf Sekunden stehen Initialen da. Der Prozess läuft mit den Rechten des Nutzers, nicht in einer Sandbox.
+- **Bilder und PDF aus Nachrichten:** Ein zweiter Prozess gleicher Art wandelt sie in höchstens 2400 Bildpunkte je Seite um. PDF liest `hayro`, in Rust geschrieben; Skripte, Formulare, Links und eingebettete Dateien führt es nicht aus. Die Oberfläche erhält Bildpunkte, Namen und Größen, nie die Datei oder einen Pfad.
 - **Warnungen:** Unverschlüsselte Nachrichten in verschlüsselten Räumen und nicht prüfbare Absender sind gekennzeichnet.
 
 ## Aufbau
 
-- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
-- `crates/bild`: Bilder in einem eigenen Prozess umwandeln
+- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Suche (`search.rs`), Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
+- `crates/chatkern/src/talk.rs`: Antworten, Reaktionen, Bearbeiten, Löschen, Tippanzeige
+- `crates/chatkern/src/manage.rs`, `src-tauri/src/chat_manage.rs`: Räume anlegen, finden und verwalten, Mitteilungen je Raum
+- `crates/chatkern/src/spaces.rs`: Spaces und ihre Räume
+- `crates/chatkern/src/files.rs`, `src-tauri/src/chat_files.rs`: Dateien laden, speichern, senden
+- `crates/bild`: Bilder und PDF in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
 - `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche
-- `crates/chatspeicher`: Speicher des SDK im Tresor; Herkunft und Pflege in `UPSTREAM.md`
+- `src-tauri/src/chat_search.rs`: Einstellungen und Stand der Suche
+- `src-tauri/src/chat_trust.rs`: Vergleich, Wiederherstellung und Geräteliste; der Kern steht in `crates/chatkern/src/trust.rs`
+- `crates/chatspeicher`: Speicher des SDK im Tresor, Suchindex (FTS5) und Speichergrenze (`search.rs`); Herkunft und Pflege in `UPSTREAM.md`
 
 ## Test mit Homeserver
 
-`cargo test` prüft Speicher, Sperre und TLS ohne fremden Server. Der Test mit zwei Nutzern und verschlüsselten Nachrichten braucht einen lokalen Homeserver mit offener Registrierung, z. B. Synapse:
+`cargo test` prüft Speicher, Sperre und TLS ohne fremden Server. Die Tests mit mehreren Nutzern und Geräten brauchen einen lokalen Homeserver mit offener Registrierung, z. B. Synapse:
 
 ```
 SMC_MATRIX_TEST=127.0.0.1:8008 cargo test -p chatkern -- --ignored

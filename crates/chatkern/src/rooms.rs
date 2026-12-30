@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use matrix_sdk::notification_settings::RoomNotificationMode;
 use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedRoomId, RoomId, UserId};
 use matrix_sdk::store::{ComposerDraft, ComposerDraftType};
@@ -15,7 +16,7 @@ use crate::timeline::{Person, person, summary};
 use crate::{Chat, Error, Result, text};
 
 /// So lange sammelt die Liste Änderungen, bevor sie sich meldet.
-const GATHER: Duration = Duration::from_millis(150);
+pub(crate) const GATHER: Duration = Duration::from_millis(150);
 /// Längster Entwurf. Er darf länger sein als eine Nachricht, damit beim Kürzen
 /// nichts verloren geht.
 const MAX_DRAFT: usize = 200_000;
@@ -32,9 +33,13 @@ pub struct Room {
     pub avatar: Option<String>,
     /// Einladung: Wer hat eingeladen?
     pub invited: bool,
+    /// Einladung in einen Space statt in einen Raum.
+    pub space: bool,
     pub inviter: Option<Person>,
     pub unread: u64,
     pub mentioned: bool,
+    /// Stummgeschaltet: keine Mitteilungen.
+    pub muted: bool,
     pub last: Option<Last>,
     /// Zeit der letzten Nachricht, in Millisekunden seit 1970.
     pub time: Option<u64>,
@@ -54,6 +59,10 @@ pub struct Last {
 /// Meldet die Raumliste sofort und nach jeder Änderung, bis der Tresor sperrt.
 pub async fn watch(chat: &Chat, on: impl Fn(&[Room])) {
     let Ok(client) = chat.client() else { return };
+    let Ok(rules) = chat.rules().await else {
+        return;
+    };
+    let mut rules = rules.subscribe_to_changes();
     let mut updates = client.room_info_notable_update_receiver();
     let mut known: BTreeMap<OwnedRoomId, Room> = BTreeMap::new();
     let mut shown: Option<Vec<Room>> = None;
@@ -86,7 +95,12 @@ pub async fn watch(chat: &Chat, on: impl Fn(&[Room])) {
             on(&list);
             shown = Some(list);
         }
-        let mut ids = match updates.recv().await {
+        let next = tokio::select! {
+            u = updates.recv() => u,
+            // Andere Mitteilungsregeln: Welche Räume stumm sind, steht dort.
+            Ok(()) | Err(RecvError::Lagged(_)) = rules.recv() => continue,
+        };
+        let mut ids = match next {
             Ok(u) => vec![u.room_id],
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
@@ -121,8 +135,8 @@ async fn view(chat: &Chat, id: &RoomId) -> Option<Room> {
         RoomState::Invited => true,
         _ => return None,
     };
-    // Spaces folgen mit #215, Schritt 7.
-    if room.is_space() {
+    // Eigene Spaces zeigt `spaces::watch`.
+    if room.is_space() && !invited {
         return None;
     }
     let name = match room.display_name().await {
@@ -155,6 +169,7 @@ async fn view(chat: &Chat, id: &RoomId) -> Option<Room> {
         encrypted: room.encryption_state().is_encrypted(),
         avatar: avatar(&room, invited),
         invited,
+        space: room.is_space(),
         inviter,
         unread: match invited {
             true => 0,
@@ -164,6 +179,13 @@ async fn view(chat: &Chat, id: &RoomId) -> Option<Room> {
                 .max(u64::from(room.is_marked_unread())),
         },
         mentioned: room.num_unread_mentions() > 0,
+        muted: match chat.rules().await {
+            Ok(r) => {
+                let mode = r.get_user_defined_room_notification_mode(id).await;
+                mode == Some(RoomNotificationMode::Mute)
+            }
+            Err(_) => false,
+        },
         last,
         time,
     })

@@ -8,7 +8,11 @@ mod attachments;
 mod autoconfig;
 mod backup;
 mod chat;
+mod chat_files;
+mod chat_manage;
 mod chat_rooms;
+mod chat_search;
+mod chat_trust;
 mod crypto;
 mod dav;
 mod drafts;
@@ -680,6 +684,7 @@ pub fn run() {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let app = window.app_handle();
                 if let Some(state) = app.try_state::<Arc<AppState>>()
+                    && !chat_files::dropped(app, &state, paths)
                     && !drafts::attach_dropped(app, &state, paths)
                 {
                     keys::import_dropped(app, &state, paths);
@@ -812,6 +817,10 @@ pub fn run() {
             chat_rooms::chat_room_read,
             chat_rooms::chat_send,
             chat_rooms::chat_send_retry,
+            chat_rooms::chat_edit,
+            chat_rooms::chat_delete,
+            chat_rooms::chat_react,
+            chat_rooms::chat_typing,
             chat_rooms::chat_send_discard,
             chat_rooms::chat_invite_accept,
             chat_rooms::chat_invite_decline,
@@ -822,6 +831,51 @@ pub fn run() {
             chat_rooms::chat_members,
             chat_rooms::chat_draft,
             chat_rooms::chat_draft_set,
+            chat_rooms::chat_room_newer,
+            chat_search::chat_search,
+            chat_search::chat_search_set,
+            chat_search::chat_search_state,
+            chat_files::chat_file_view,
+            chat_files::chat_file_save,
+            chat_files::chat_pick,
+            chat_files::chat_paste,
+            chat_files::chat_pick_view,
+            chat_files::chat_pick_remove,
+            chat_files::chat_drop,
+            chat_files::chat_send_files,
+            chat_manage::chat_create,
+            chat_manage::chat_join,
+            chat_manage::chat_public,
+            chat_manage::chat_details,
+            chat_manage::chat_mode,
+            chat_manage::chat_keywords,
+            chat_manage::chat_keyword_set,
+            chat_manage::chat_pin,
+            chat_manage::chat_name,
+            chat_manage::chat_topic,
+            chat_manage::chat_invite,
+            chat_manage::chat_kick,
+            chat_manage::chat_ban,
+            chat_manage::chat_role,
+            chat_manage::chat_leave,
+            chat_manage::chat_at_time,
+            chat_manage::chat_direct,
+            chat_manage::chat_space_rooms,
+            chat_manage::chat_space_put,
+            chat_rooms::chat_spaces,
+            chat_trust::chat_trust,
+            chat_trust::chat_devices,
+            chat_trust::chat_compare_start,
+            chat_trust::chat_compare_accept,
+            chat_trust::chat_compare_answer,
+            chat_trust::chat_compare_close,
+            chat_trust::chat_recovery_create,
+            chat_trust::chat_recover,
+            chat_trust::chat_reset,
+            chat_trust::chat_reset_finish,
+            chat_trust::chat_reset_cancel,
+            chat_trust::chat_known,
+            chat_trust::chat_known_accept,
             chat_rooms::chat_report,
             chat_rooms::chat_blocked,
             chat_rooms::chat_block,

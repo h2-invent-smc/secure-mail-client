@@ -3,8 +3,10 @@
   // Verhalten im gesperrten Zustand. Vorgaben des Relays sind nicht änderbar.
   import { onDestroy, onMount } from "svelte";
   import * as api from "./api";
+  import { ChatSearchState, LIMITS, RANGES } from "./searchStore.svelte";
   import { chat } from "./chatStore.svelte";
   import ChatStatus from "./ChatStatus.svelte";
+  import ChatTrust from "./ChatTrust.svelte";
 
   let settings = $state<api.ChatSettings | null>(null);
   let input = $state("");
@@ -20,6 +22,12 @@
   let info = $state("");
   /** `null`: noch nicht geladen, z. B. ohne Verbindung. */
   let blocked = $state<string[] | null>(null);
+  let words = $state<string[] | null>(null);
+  let word = $state("");
+
+  const search = new ChatSearchState();
+  onMount(() => search.follow());
+  const size = (b: number) => (b < 1e8 ? `${Math.ceil(b / 1e6)} MB` : `${(b / 1e9).toLocaleString("de-DE", { maximumFractionDigits: 1 })} GB`);
 
   const account = $derived(settings?.account ?? null);
   const expired = $derived(chat.view.connection.state === "failed" && chat.view.connection.reason === "signedOut");
@@ -54,11 +62,22 @@
       .chatBlocked()
       .then((l) => (blocked = l))
       .catch(() => {});
+    void api
+      .chatKeywords()
+      .then((l) => (words = l))
+      .catch(() => {});
   });
   const unblock = (id: string) =>
     run(async () => {
       await api.chatBlock(id, false);
       blocked = (blocked ?? []).filter((b) => b !== id);
+    });
+
+  const setWord = (w: string, on: boolean) =>
+    run(async () => {
+      await api.chatKeywordSet(w, on);
+      if (on) word = "";
+      words = await api.chatKeywords();
     });
 
   const setEnabled = (on: boolean) => run(async () => apply(await api.chatEnabledSet(on)));
@@ -189,6 +208,8 @@
       <p class="hint">Der Chat verbindet sich direkt mit dem Matrix-Server, nie durch den Relay. Je nach Server geschieht die Anmeldung im Browser oder mit Passwort; das Passwort wird nicht gespeichert.</p>
     </section>
 
+    {#if account && !expired}<ChatTrust />{/if}
+
     <section class="card" aria-labelledby="chat-sperre-titel">
       <h2 id="chat-sperre-titel">Im gesperrten Zustand</h2>
       <label class="check">
@@ -203,11 +224,55 @@
       </label>
       <p class="hint">
         {settings.lockedAvailable
-          ? "Gesperrt ruft die App keine Nachrichten ab und zeigt nur, ob sie verbunden ist. Dafür liegen Server und Matrix-Adresse außerhalb des Tresors, der Zugang bleibt im Schlüsselbund."
+          ? "Gesperrt zeigt die App nur, ob sie verbunden ist und ob es neue Nachrichten gibt. Dafür liegen Server und Matrix-Adresse außerhalb des Tresors, der Zugang bleibt im Schlüsselbund."
           : "Dafür fehlt der Schlüsselbund des Systems. Nach jedem Sperren ist eine neue Anmeldung nötig."}
       </p>
     </section>
   {/if}
+  {#if settings?.enabled && account && search.view}
+    {@const s = search.view.settings}
+    <section class="card" aria-labelledby="chat-suche-titel">
+      <h2 id="chat-suche-titel">Suche und Speicher</h2>
+      <label class="line">
+        Nachrichten durchsuchen
+        <select value={s.range} onchange={(e) => search.set({ range: e.currentTarget.value as api.ChatSearchRange })} data-testid="chat-zeitraum">
+          {#each RANGES as [v, label] (v)}<option value={v}>{label}</option>{/each}
+        </select>
+      </label>
+      <p class="hint">Dafür lädt die App den Verlauf aller Räume im Hintergrund. Gesucht wird nur auf diesem Gerät; der Server erfährt den Suchbegriff nicht.</p>
+      <p class="hint" role="status" data-testid="chat-suche-stand">{search.reach}</p>
+      {#if !search.view.progress.complete && !search.view.progress.full}
+        <div class="actions"><button type="button" class="secondary" onclick={() => search.set({ paused: !s.paused })} data-testid="chat-laden-pause">{s.paused ? "Laden fortsetzen" : "Laden anhalten"}</button></div>
+      {/if}
+      <label class="line">
+        Höchstens offline speichern
+        <select value={s.limit} onchange={(e) => search.set({ limit: e.currentTarget.value as api.ChatStorageLimit })} data-testid="chat-speicher">
+          {#each LIMITS as [v, label] (v)}<option value={v}>{label}</option>{/each}
+        </select>
+      </label>
+      <p class="hint">Belegt: {size(search.view.progress.used)}. Ist die Grenze überschritten, entfernt die App beim Entsperren zuerst Bilder, dann die ältesten Nachrichten von diesem Gerät. Auf dem Server bleiben sie und laden beim Hochscrollen nach.</p>
+      {#if search.error}<p class="error" role="alert">{search.error}</p>{/if}
+    </section>
+  {/if}
+
+  {#if settings?.enabled && account && words}
+    <section class="card" aria-labelledby="chat-stichwort-titel">
+      <h2 id="chat-stichwort-titel">Stichwörter</h2>
+      <p class="hint">Nachrichten mit einem dieser Wörter melden sich wie eine Erwähnung. Die Wörter liegen unverschlüsselt in deinem Matrix-Konto und gelten auf allen deinen Geräten.</p>
+      {#if words.length}
+        <ul>
+          {#each words as w (w)}
+            <li><span>{w}</span><button type="button" class="secondary" disabled={busy} onclick={() => setWord(w, false)} aria-label={`Stichwort ${w} entfernen`}>Entfernen</button></li>
+          {/each}
+        </ul>
+      {/if}
+      <form class="line" onsubmit={(e) => (e.preventDefault(), void setWord(word.trim(), true))}>
+        <input bind:value={word} maxlength="100" aria-label="Neues Stichwort" data-testid="chat-stichwort" />
+        <button type="submit" class="secondary" disabled={busy || !word.trim()}>Hinzufügen</button>
+      </form>
+    </section>
+  {/if}
+
   {#if settings?.enabled && account && blocked?.length}
     <section class="card" aria-labelledby="chat-blockiert-titel">
       <h2 id="chat-blockiert-titel">Blockierte Personen</h2>
@@ -245,6 +310,14 @@
     display: grid;
     gap: var(--sp-3);
     width: min(100%, 520px);
+  }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-base);
+    color: var(--text);
   }
   .check {
     display: flex;

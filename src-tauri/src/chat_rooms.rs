@@ -6,10 +6,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chatkern::alerts::Alert;
 use chatkern::rooms::{self, Room};
-use chatkern::timeline::{Change, Members, Timeline};
+use chatkern::spaces::{self, Space};
+use chatkern::timeline::{Change, Members, Person, Timeline};
+use chatkern::trust::{self, Known};
 use chatkern::{Chat, avatar};
 use mailkern::chat::ChatContact;
 use mailkern::store::Db;
+use serde::Serialize;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Semaphore;
@@ -19,6 +22,12 @@ use crate::{AppState, CmdResult};
 
 /// Neue Raumliste (`Vec<Room>`).
 const EVENT_ROOMS: &str = "chat-rooms";
+/// Spaces, in denen ich Mitglied bin (`Vec<Space>`).
+const EVENT_SPACES: &str = "chat-spaces";
+/// Personen mit neuer Identität im geöffneten Raum ([`Changed`]).
+const EVENT_CHANGED: &str = "chat-changed";
+/// Wer im geöffneten Raum gerade schreibt ([`Writers`]).
+const EVENT_TYPING: &str = "chat-typing";
 /// So viele Profilbilder lädt die App gleichzeitig.
 const LOADS: usize = 4;
 
@@ -30,6 +39,7 @@ pub(crate) struct RoomState {
 #[derive(Default)]
 struct Inner {
     list: Vec<Room>,
+    spaces: Vec<Space>,
     open: Option<Open>,
     /// Zählt das Öffnen: Bei schnellem Wechsel gilt nur der letzte Raum.
     opening: u64,
@@ -37,6 +47,18 @@ struct Inner {
     wanted: Option<String>,
     /// Eigener Prozess für fremde Bilder.
     images: Option<Arc<bild::Converter>>,
+}
+
+#[derive(Clone, Serialize)]
+struct Changed<'a> {
+    room: &'a str,
+    people: Vec<(Person, Known)>,
+}
+
+#[derive(Clone, Serialize)]
+struct Writers<'a> {
+    room: &'a str,
+    people: Vec<Person>,
 }
 
 /// Der geöffnete Raum.
@@ -93,14 +115,25 @@ impl RoomState {
     }
 }
 
-/// Hält die Raumliste aktuell, bis der Tresor sperrt.
+/// Hält Räume und Spaces aktuell, bis der Tresor sperrt.
 pub(crate) async fn watch(app: &AppHandle, chat: &Chat) {
-    rooms::watch(chat, |list| {
-        let state = app.state::<Arc<AppState>>();
-        state.chat.rooms.lock().list = list.to_vec();
-        let _ = app.emit(EVENT_ROOMS, list);
-    })
-    .await;
+    let state = app.state::<Arc<AppState>>();
+    tokio::join!(
+        rooms::watch(chat, |list| {
+            state.chat.rooms.lock().list = list.to_vec();
+            let _ = app.emit(EVENT_ROOMS, list);
+        }),
+        spaces::watch(chat, |list| {
+            state.chat.rooms.lock().spaces = list.to_vec();
+            let _ = app.emit(EVENT_SPACES, list);
+        })
+    );
+}
+
+/// Leere Liste: Die Oberfläche schließt den geöffneten Raum.
+pub(crate) fn gone(app: &AppHandle) {
+    let _ = app.emit(EVENT_ROOMS, Vec::<Room>::new());
+    let _ = app.emit(EVENT_SPACES, Vec::<Space>::new());
 }
 
 /// Zeigt eine Systemmeldung, außer der Raum liegt gerade offen vorn. `session`:
@@ -116,7 +149,7 @@ pub(crate) fn announce(app: &AppHandle, session: u64, a: Alert) {
     crate::notify::new_chat(app, session, &a);
 }
 
-fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
+pub(crate) fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
     state
         .chat
         .open()
@@ -124,7 +157,7 @@ fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
 }
 
 /// Verbindung und Verlauf, wenn `room` noch geöffnet ist.
-fn opened(state: &AppState, room: &str) -> CmdResult<(Arc<Chat>, Arc<Timeline>)> {
+pub(crate) fn opened(state: &AppState, room: &str) -> CmdResult<(Arc<Chat>, Arc<Timeline>)> {
     let c = chat(state)?;
     let i = state.chat.rooms.lock();
     match &i.open {
@@ -142,12 +175,24 @@ pub fn chat_rooms(state: State<'_, Arc<AppState>>) -> Vec<Room> {
     }
 }
 
+#[tauri::command]
+pub fn chat_spaces(state: State<'_, Arc<AppState>>) -> Vec<Space> {
+    match state.chat.open() {
+        Some(c) if c.client().is_ok() => state.chat.rooms.lock().spaces.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// Öffnet einen Raum statt des bisherigen. `changes` erhält erst den ganzen
-/// Verlauf, dann jede Änderung.
+/// Verlauf, dann jede Änderung. `at`: Fundstelle, bei der er beginnt.
+/// `thread`: nur der Thread, der mit dieser Nachricht beginnt.
 #[tauri::command]
 pub async fn chat_room_open(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     room: String,
+    at: Option<String>,
+    thread: Option<String>,
     changes: Channel<Vec<Change>>,
 ) -> CmdResult<()> {
     let c = chat(&state)?;
@@ -160,13 +205,30 @@ pub async fn chat_room_open(
         i.opening += 1;
         i.opening
     };
-    let timeline = Arc::new(Timeline::open(&c, &room).await.map_err(msg)?);
-    let (t, c2) = (Arc::clone(&timeline), Arc::clone(&c));
+    let timeline = Arc::new(
+        match thread {
+            Some(root) => Timeline::thread(&c, &room, &root).await,
+            None => Timeline::open(&c, &room, at.as_deref()).await,
+        }
+        .map_err(msg)?,
+    );
+    let (t, c2, r) = (Arc::clone(&timeline), Arc::clone(&c), room.clone());
     let task = tauri::async_runtime::spawn(async move {
         let send = |l: Vec<Change>| {
             let _ = changes.send(l);
         };
-        tokio::join!(t.follow(&c2, send), t.members());
+        let changed = |people| {
+            let _ = app.emit(EVENT_CHANGED, Changed { room: &r, people });
+        };
+        let writers = |people| {
+            let _ = app.emit(EVENT_TYPING, Writers { room: &r, people });
+        };
+        tokio::join!(
+            t.follow(&c2, send),
+            t.members(),
+            t.writers(&c2, writers),
+            trust::changed(&c2, &r, changed)
+        );
     });
     let open = Open {
         room,
@@ -195,6 +257,10 @@ pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
         }
         i.wanted = None;
         i.opening += 1;
+        drop(i);
+        if let Ok(c) = chat(&state) {
+            c.idle();
+        }
     }
 }
 
@@ -203,6 +269,14 @@ pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
 pub async fn chat_room_older(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<bool> {
     let (c, t) = opened(&state, &room)?;
     t.older(&c).await.map_err(msg)
+}
+
+/// Lädt neuere Nachrichten nach einer Fundstelle. `true`: Das Ende ist
+/// erreicht.
+#[tauri::command]
+pub async fn chat_room_newer(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<bool> {
+    let (c, t) = opened(&state, &room)?;
+    t.newer(&c).await.map_err(msg)
 }
 
 #[tauri::command]
@@ -216,9 +290,54 @@ pub async fn chat_send(
     state: State<'_, Arc<AppState>>,
     room: String,
     text: String,
+    reply: Option<String>,
 ) -> CmdResult<()> {
     let (c, t) = opened(&state, &room)?;
-    t.send(&c, &text).await.map_err(msg)
+    match reply {
+        Some(to) => t.reply(&c, &to, &text).await,
+        None => t.send(&c, &text).await,
+    }
+    .map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_edit(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    text: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.edit(&c, &key, &text).await.map_err(msg)
+}
+
+/// Löscht eine eigene Nachricht für alle.
+#[tauri::command]
+pub async fn chat_delete(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.delete(&c, &key).await.map_err(msg)
+}
+
+/// Setzt die eigene Reaktion oder nimmt sie zurück.
+#[tauri::command]
+pub async fn chat_react(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    reaction: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.react(&c, &key, &reaction).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_typing(state: State<'_, Arc<AppState>>, room: String, on: bool) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.typing(&c, on).await.map_err(msg)
 }
 
 #[tauri::command]
@@ -363,7 +482,11 @@ pub async fn chat_avatar(state: State<'_, Arc<AppState>>, uri: String) -> CmdRes
     let _one = state.chat.rooms.loads.acquire().await.map_err(|_| none())?;
     let file = avatar::load(&c, &uri).await.map_err(msg)?;
     let images = state.chat.rooms.images().ok_or_else(none)?;
-    let px = images.convert(&file).await.ok_or_else(none)?;
+    let px = images
+        .convert(&file, bild::Job::Avatar)
+        .await
+        .ok_or_else(none)?
+        .data;
     c.client().map_err(msg)?;
     Ok(Response::new(px))
 }

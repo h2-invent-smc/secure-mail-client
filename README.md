@@ -95,7 +95,23 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 </tr>
 <tr>
 <td width="50%"><img src="docs/bilder/chat-erwaehnung.png" alt="Liste der Mitglieder nach dem Tippen von „@“ im Eingabefeld, oben der Knopf „5 ungelesene Nachrichten“"></td>
-<td width="50%"></td>
+<td width="50%"><img src="docs/bilder/chat-suche.png" alt="Suche nach „mailclient“: Treffer mit Absender, Raum und markierter Fundstelle, rechts der Verlauf an der gefundenen Stelle"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-vergleich.png" alt="Dialog „Gerät bestätigen“ mit sieben Symbolen und den Antworten „Ja, sie sind gleich“ und „Nein, sie sind anders“"></td>
+<td width="50%"><img src="docs/bilder/chat-sicherheit.png" alt="Einstellungen, Reiter Chat, Karte „Sicherheit“: Gerät noch nicht bestätigt, Vergleich, Schlüssel eingeben und Liste der Geräte"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-dateien.png" alt="Verlauf mit Bild, erster Seite eines PDF und einer Datei zum Speichern, darunter zwei ausgewählte Dateien vor dem Senden"></td>
+<td width="50%"><img src="docs/bilder/chat-pdf.png" alt="Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-antworten.png" alt="Verlauf mit zitierten Antworten, Reaktionen und der schnellen Auswahl von Emojis, darunter „Carla Neumann schreibt …“ und eine angefangene Antwort"></td>
+<td width="50%"><img src="docs/bilder/chat-details.png" alt="Raum „Team Matrix“ mit geöffnetem Detailbereich: Thema, Mitteilungen, Sprung zu einem Datum, angeheftete Nachricht und Mitglieder mit Rollen"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-neu.png" alt="Dialog „Neuer Chat“, Reiter „Neuer Raum“: Name, Thema, Einladungen und Schalter für „Öffentlich“ und „Ende-zu-Ende verschlüsselt“"></td>
+<td width="50%"><img src="docs/bilder/chat-spaces.png" alt="Space „Mailclient“ mit seinen Räumen und zwei weiteren zum Beitreten, rechts der Verlauf mit „2 Antworten“ unter der ersten Nachricht eines Threads"></td>
 </tr>
 </table>
 
@@ -105,9 +121,15 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Weiterleiten und Kontakte:** Nachrichten gehen an andere Chats oder an Kontakte mit Matrix-Adresse. Personen aus dem Chat lassen sich im Adressbuch speichern.
 - **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.
 - **Ungelesen und Entwürfe:** Ein Knopf springt zur ersten ungelesenen Nachricht. Angefangene Texte bleiben je Raum verschlüsselt gespeichert.
+- **Alle Nachrichten durchsuchen:** auch verschlüsselte, nur auf dem Gerät, für 6 Monate, 12 Monate oder alles. Ein Klick springt zur Fundstelle.
+- **Speichergrenze:** 1, 2, 5, 10 GB oder unbegrenzt. Älteres lädt beim Hochscrollen vom Server nach.
 - **Melden und blockieren:** Nachrichten lassen sich an den Homeserver melden, Personen blockieren.
 - **Links wie bei E-Mails:** Der Browser öffnet sich erst, nachdem die vollständige Adresse bestätigt ist.
-- **Noch nicht enthalten:** Suche, Dateien, Reaktionen und die Bestätigung von Geräten. In verschlüsselten Räumen kann die App deshalb noch nicht senden, und manche Nachrichten bleiben unlesbar.
+- **Geräte und Personen bestätigen:** mit sieben Symbolen oder dem Wiederherstellungsschlüssel. Die App warnt, wenn sich die Identität einer Person ändert.
+- **Bilder, PDF und Dateien:** Bilder und PDF erscheinen direkt im Verlauf und groß auf Klick, andere Dateien lassen sich speichern. Senden per Knopf, Ziehen oder Einfügen, bis zu zehn auf einmal.
+- **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Die App zeigt, wer gerade schreibt.
+- **Räume verwalten:** Räume anlegen, öffentliche finden, Mitglieder einladen und Rollen vergeben, Nachrichten anheften, zu einem Datum springen. Mitteilungen lassen sich je Raum einstellen, Strg/⌘ + K wechselt den Raum.
+- **Spaces und Threads:** Spaces fassen Räume zusammen und filtern die Liste. Antworten lassen sich in einem Thread bündeln und stehen trotzdem im Raum.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
 - **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 
