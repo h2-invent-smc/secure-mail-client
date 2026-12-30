@@ -297,7 +297,7 @@ impl Timeline {
             };
             let send = self.inner.send_attachment(source, mime, config);
             let send: crate::Boxed<'_, _> = Box::pin(send.use_send_queue().into_future());
-            send.await.map_err(|_| Error::Send)?;
+            chat.bound(send).await?.map_err(|_| Error::Send)?;
             chat.check()?;
         }
         Ok(())

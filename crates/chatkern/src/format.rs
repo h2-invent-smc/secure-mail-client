@@ -240,9 +240,10 @@ impl Reader {
                 .map_or(rest.len(), |n| at + n);
             let mut url = rest[at..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
             // „(siehe https://…)“: Die Klammer gehört zum Satz.
-            while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
-                url = &url[..url.len() - 1];
-            }
+            let open = url.matches('(').count();
+            let extra = url.matches(')').count().saturating_sub(open);
+            let last = url.len() - url.trim_end_matches(')').len();
+            url = &url[..url.len() - extra.min(last)];
             let end = at + url.len();
             match web(url) {
                 Some(href) => {
@@ -512,6 +513,35 @@ mod tests {
         );
         let table = html_of("|a|b|\n|-|-|\n|1||").unwrap();
         assert!(json(&table).contains(r#""td""#));
+    }
+
+    #[test]
+    fn klammern_am_ende_einer_adresse() {
+        let href = |s: &str| {
+            let mut r = Reader {
+                nodes: 0,
+                links: 0,
+                chars: 0,
+                find_links: true,
+            };
+            let mut out = Vec::new();
+            r.text(s.to_owned(), &mut out).unwrap();
+            out.iter().find_map(|n| match n {
+                Node::Element(e) => e.href.clone(),
+                Node::Text(_) => None,
+            })
+        };
+        let is = |s: &str, want: &str| assert_eq!(href(s).as_deref(), Some(want), "{s}");
+        is("(siehe https://a.example/b)", "https://a.example/b");
+        is("https://a.example/b_(c)", "https://a.example/b_(c)");
+        is("(https://a.example/b_(c)))", "https://a.example/b_(c)");
+        // Eine Nachricht aus lauter Klammern hielt die Anzeige früher auf.
+        let start = std::time::Instant::now();
+        is(
+            &format!("https://a.example/{}", ")".repeat(19_000)),
+            "https://a.example/",
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

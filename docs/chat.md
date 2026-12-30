@@ -152,7 +152,7 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 
 ## Status
 
-Punkt am Reiter, links unten im Chat, in den Einstellungen und auf dem Sperrbildschirm: grün verbunden, gelb wird verbunden, rot getrennt. Bei ungültigem Zertifikat oder abgelaufener Anmeldung steht der Grund dabei, auf dem Sperrbildschirm nie.
+Punkt am Reiter, links unten im Chat, in den Einstellungen und auf dem Sperrbildschirm: grün verbunden, gelb wird verbunden, rot getrennt. Bei ungültigem Zertifikat, abgelaufener Anmeldung oder gescheitertem Start, z. B. bei voller Festplatte, steht der Grund dabei, auf dem Sperrbildschirm nie.
 
 ## Gesperrter Zustand
 

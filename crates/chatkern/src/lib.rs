@@ -8,7 +8,7 @@
 //! Schutzgrenzen:
 //! - Nachrichten, Chat-Schlüssel, Zustand und Medien liegen nur im Tresor.
 //! - Nur HTTPS, Zertifikatsprüfung nach `docs/tls-profil.md`, keine
-//!   Weiterleitungen. Der Chat verbindet sich direkt, nicht über den Relay.
+//!   Weiterleitungen, direkt oder auf Wunsch nur über den Relay ([`Net`]).
 //! - Geräte, die ihr Besitzer nicht bestätigt hat, erhalten keine
 //!   Nachrichtenschlüssel.
 

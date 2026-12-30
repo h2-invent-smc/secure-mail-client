@@ -235,7 +235,7 @@ pub async fn put(chat: &Chat, space: &str, room: &str, on: bool) -> Result<()> {
             false => s.remove_child_from_space(room, space).await,
         }
     });
-    change.await.map_err(|_| Error::Manage)?;
+    chat.bound(change).await?.map_err(|_| Error::Manage)?;
     chat.check()
 }
 

@@ -243,14 +243,15 @@ async fn last(room: &matrix_sdk::Room) -> (Option<Last>, Option<u64>) {
 /// Nimmt eine Einladung an.
 pub async fn join(chat: &Chat, id: &str) -> Result<()> {
     let room = invitation(chat, id)?;
-    room.join().await.map_err(|_| Error::Join)?;
+    chat.bound(room.join()).await?.map_err(|_| Error::Join)?;
     chat.check()
 }
 
 /// Lehnt eine Einladung ab.
 pub async fn decline(chat: &Chat, id: &str) -> Result<()> {
     let room = invitation(chat, id)?;
-    room.leave().await.map_err(|_| Error::Decline)?;
+    let r = chat.bound(room.leave()).await?;
+    r.map_err(|_| Error::Decline)?;
     chat.check()
 }
 
@@ -289,7 +290,7 @@ pub async fn direct(chat: &Chat, person: &str) -> Result<matrix_sdk::Room> {
         None => {
             confirmed(client).await?;
             let create: crate::Boxed<'_, _> = Box::pin(client.create_dm(&id));
-            create.await.map_err(|_| Error::Invite)?
+            chat.bound(create).await?.map_err(|_| Error::Invite)?
         }
     };
     chat.check()?;
@@ -327,10 +328,13 @@ pub async fn blocked(chat: &Chat) -> Result<Vec<String>> {
 pub async fn block(chat: &Chat, person: &str, on: bool) -> Result<()> {
     let account = chat.client()?.account();
     let id = UserId::parse(person).map_err(|_| Error::BadAddress)?;
-    let r = match on {
-        true => account.ignore_user(&id).await,
-        false => account.unignore_user(&id).await,
+    let change = async {
+        match on {
+            true => account.ignore_user(&id).await,
+            false => account.unignore_user(&id).await,
+        }
     };
+    let r = chat.bound(change).await?;
     r.map_err(|_| Error::Block)?;
     chat.check()
 }

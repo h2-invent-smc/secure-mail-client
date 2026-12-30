@@ -777,7 +777,7 @@ export interface PhoneHistoryRow {
   outcome: CallOutcome;
 }
 // Matrix-Chat
-export type ChatReason = "certificate" | "signedOut" | "relay";
+export type ChatReason = "certificate" | "signedOut" | "relay" | "start";
 export type ChatConnection = { state: "connecting" } | { state: "online" } | { state: "failed"; reason: ChatReason };
 export interface ChatView {
   /** Eingeschaltet; sonst fehlt der Bereich überall. */

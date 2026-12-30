@@ -6,6 +6,7 @@ const REASON: Record<api.ChatReason, string> = {
   certificate: "Das Zertifikat des Matrix-Servers ist ungültig oder nicht vertrauenswürdig.",
   signedOut: "Der Matrix-Server hat die Sitzung beendet. Bitte melde dich neu an.",
   relay: "Der Chat soll über den Relay laufen, der Relay ist aber nicht nutzbar. Eine direkte Verbindung baut die App dann nicht auf.",
+  start: "Der Chat konnte nicht starten. Prüfe, ob auf dem Laufwerk noch Platz ist, und versuche es erneut.",
 };
 
 class ChatStore {
@@ -53,7 +54,7 @@ export function chatState(v: api.ChatView): ChatState {
     case "online":
       return { tone: "ok", text: "Chat verbunden", reason: null, retry: false };
     case "failed":
-      return { tone: "bad", text: "Chat getrennt", reason: REASON[v.connection.reason], retry: v.connection.reason === "certificate" };
+      return { tone: "bad", text: "Chat getrennt", reason: REASON[v.connection.reason], retry: v.connection.reason === "certificate" || v.connection.reason === "start" };
     default:
       return { tone: "wait", text: "Chat verbindet …", reason: null, retry: true };
   }

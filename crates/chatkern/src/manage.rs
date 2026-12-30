@@ -172,7 +172,7 @@ pub async fn create(chat: &Chat, new: &New) -> Result<String> {
         r.initial_state = vec![state.to_raw_any()];
     }
     let create: crate::Boxed<'_, _> = Box::pin(client.create_room(r));
-    let room = create.await.map_err(|_| Error::Create)?;
+    let room = chat.bound(create).await?.map_err(|_| Error::Create)?;
     chat.check()?;
     Ok(room.room_id().to_string())
 }
@@ -206,7 +206,7 @@ pub async fn join(chat: &Chat, at: &str) -> Result<String> {
         via.push(s.to_owned());
     }
     let join: crate::Boxed<'_, _> = Box::pin(client.join_room_by_id_or_alias(&id, &via));
-    let room = join.await.map_err(|_| Error::Join)?;
+    let room = chat.bound(join).await?.map_err(|_| Error::Join)?;
     chat.check()?;
     Ok(room.room_id().to_string())
 }
@@ -338,21 +338,19 @@ pub async fn set_mode(chat: &Chat, id: &str, mode: Mode) -> Result<()> {
     let room = joined(chat, id)?;
     let set = chat.rules().await?;
     let id = room.room_id();
-    let r = match mode {
-        Mode::Default => set.delete_user_defined_room_rules(id).await,
-        Mode::All => {
-            let m = RoomNotificationMode::AllMessages;
-            set.set_room_notification_mode(id, m).await
-        }
-        Mode::Mentions => {
-            let m = RoomNotificationMode::MentionsAndKeywordsOnly;
-            set.set_room_notification_mode(id, m).await
-        }
-        Mode::Mute => {
-            let m = RoomNotificationMode::Mute;
-            set.set_room_notification_mode(id, m).await
+    let m = match mode {
+        Mode::Default => None,
+        Mode::All => Some(RoomNotificationMode::AllMessages),
+        Mode::Mentions => Some(RoomNotificationMode::MentionsAndKeywordsOnly),
+        Mode::Mute => Some(RoomNotificationMode::Mute),
+    };
+    let change = async {
+        match m {
+            None => set.delete_user_defined_room_rules(id).await,
+            Some(m) => set.set_room_notification_mode(id, m).await,
         }
     };
+    let r = chat.bound(change).await?;
     r.map_err(|_| Error::Manage)?;
     chat.check()
 }
@@ -373,13 +371,13 @@ pub async fn set_keyword(chat: &Chat, word: &str, on: bool) -> Result<()> {
             if word.is_empty() {
                 return Err(Error::Manage);
             }
-            set.add_keyword(word).await
+            chat.bound(set.add_keyword(word)).await?
         }
         false => {
             // Angezeigt wird die bereinigte Fassung.
             let l = set.enabled_keywords().await;
             match l.iter().find(|k| text::name(k) == word) {
-                Some(k) => set.remove_keyword(k).await,
+                Some(k) => chat.bound(set.remove_keyword(k)).await?,
                 None => return Ok(()),
             }
         }
@@ -429,10 +427,13 @@ async fn pinned(room: &Room) -> Vec<Pinned> {
 pub async fn pin(chat: &Chat, id: &str, event: &str, on: bool) -> Result<()> {
     let room = joined(chat, id)?;
     let event = EventId::parse(event).map_err(|_| Error::NoMessage)?;
-    let r = match on {
-        true => room.pin_event(&event).await,
-        false => room.unpin_event(&event).await,
+    let change = async {
+        match on {
+            true => room.pin_event(&event).await,
+            false => room.unpin_event(&event).await,
+        }
     };
+    let r = chat.bound(change).await?;
     r.map_err(|_| Error::Manage)?;
     chat.check()
 }
@@ -443,13 +444,15 @@ pub async fn set_name(chat: &Chat, id: &str, name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(Error::NoName);
     }
-    room.set_name(name).await.map_err(|_| Error::Manage)?;
+    let r = chat.bound(room.set_name(name)).await?;
+    r.map_err(|_| Error::Manage)?;
     chat.check()
 }
 
 pub async fn set_topic(chat: &Chat, id: &str, new: &str) -> Result<()> {
     let room = joined(chat, id)?;
-    let r = room.set_room_topic(&topic(new)).await;
+    let new = topic(new);
+    let r = chat.bound(room.set_room_topic(&new)).await?;
     r.map_err(|_| Error::Manage)?;
     chat.check()
 }
@@ -461,7 +464,7 @@ pub async fn invite(chat: &Chat, id: &str, person: &str) -> Result<()> {
         let r = room.invite_user_by_id(&person).await;
         r.map_err(|_| Error::Invite)
     });
-    send.await?;
+    chat.bound(send).await??;
     chat.check()
 }
 
@@ -469,7 +472,8 @@ pub async fn invite(chat: &Chat, id: &str, person: &str) -> Result<()> {
 /// eingeladen werden.
 pub async fn kick(chat: &Chat, id: &str, person: &str) -> Result<()> {
     let room = joined(chat, id)?;
-    let r = room.kick_user(&user(person)?, None).await;
+    let person = user(person)?;
+    let r = chat.bound(room.kick_user(&person, None)).await?;
     r.map_err(|_| Error::Manage)?;
     chat.check()
 }
@@ -478,10 +482,13 @@ pub async fn kick(chat: &Chat, id: &str, person: &str) -> Result<()> {
 pub async fn ban(chat: &Chat, id: &str, person: &str, on: bool) -> Result<()> {
     let room = joined(chat, id)?;
     let person = user(person)?;
-    let r = match on {
-        true => room.ban_user(&person, None).await,
-        false => room.unban_user(&person, None).await,
+    let change = async {
+        match on {
+            true => room.ban_user(&person, None).await,
+            false => room.unban_user(&person, None).await,
+        }
     };
+    let r = chat.bound(change).await?;
     r.map_err(|_| Error::Manage)?;
     chat.check()
 }
@@ -494,9 +501,9 @@ pub async fn set_role(chat: &Chat, id: &str, person: &str, role: Role) -> Result
         Role::Moderator => ruma::int!(50),
         Role::User => ruma::int!(0),
     };
-    let r = room
-        .update_power_levels(vec![(&user(person)?, level)])
-        .await;
+    let person = user(person)?;
+    let change = room.update_power_levels(vec![(&person, level)]);
+    let r = chat.bound(change).await?;
     r.map_err(|_| Error::Manage)?;
     chat.check()
 }
@@ -504,7 +511,7 @@ pub async fn set_role(chat: &Chat, id: &str, person: &str, role: Role) -> Result
 pub async fn leave(chat: &Chat, id: &str) -> Result<()> {
     let room = joined(chat, id)?;
     let leave: crate::Boxed<'_, _> = Box::pin(room.leave());
-    leave.await.map_err(|_| Error::Manage)?;
+    chat.bound(leave).await?.map_err(|_| Error::Manage)?;
     chat.check()
 }
 

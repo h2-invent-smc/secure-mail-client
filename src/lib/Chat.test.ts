@@ -84,6 +84,9 @@ describe("Status", () => {
     expect(zert.reason).toContain("Zertifikat");
     // Hier hilft kein neuer Versuch, nur eine neue Anmeldung.
     expect(chatState({ ...AN, connection: { state: "failed", reason: "signedOut" } })).toMatchObject({ tone: "bad", retry: false });
+    const start = chatState({ ...AN, connection: { state: "failed", reason: "start" } });
+    expect(start).toMatchObject({ tone: "bad", retry: true });
+    expect(start.reason).toContain("Platz");
     expect(chatState({ ...AN, account: false }).tone).toBe("neutral");
   });
 
