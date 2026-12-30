@@ -863,6 +863,8 @@ export interface ChatElement {
 }
 export type ChatNode = string | ChatElement;
 export interface ChatReaction {
+  /** Unterscheidet auch gleich aussehende; nicht anzeigen. */
+  id: string;
   key: string;
   count: number;
   own: boolean;
@@ -1047,8 +1049,8 @@ export const chatSearch = (text: string, room: string | null, sender: string | n
   invoke<ChatHit[]>("chat_search", { text, room, sender });
 /** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
 /** Bild oder PDF-Seite: Breite, Höhe, Seiten (je vier Bytes), dann RGBA. */
-export const chatFileView = (room: string, key: string, page: number, width: number, height: number, small: boolean) =>
-  invoke<ArrayBuffer>("chat_file_view", { room, key, page, width, height, small });
+export const chatFileView = (room: string, key: string, page: number, width: number, height: number, auto: boolean) =>
+  invoke<ArrayBuffer>("chat_file_view", { room, key, page, width, height, auto });
 export const chatFileSave = (room: string, key: string) => invoke<{ saved: boolean; path: string | null }>("chat_file_save", { room, key });
 /** Zum Senden ausgewählte Datei; der Inhalt bleibt im Kern. */
 export interface ChatPick {

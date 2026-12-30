@@ -1,7 +1,7 @@
 //! Fremde Bilder und PDF sicher anzeigen (#215).
 //!
 //! Ein eigener Prozess liest die Datei und gibt nur Bildpunkte zurück. Stürzt er ab, hängt er oder antwortet er falsch, beendet ihn die App
-//! und zeigt kein Bild. Die Oberfläche erhält nie die Originaldatei.
+//! und zeigt kein Bild. Sein Arbeitsspeicher ist begrenzt ([`MAX_MEMORY`]). Die Oberfläche erhält nie die Originaldatei.
 //!
 //! Der Prozess ist die App selbst mit [`ARG`]. Er bekommt nur die Datei, keine
 //! Schlüssel und keine Pfade. Er läuft mit den Rechten des Nutzers; eine
@@ -35,6 +35,14 @@ pub const MAX_OUT: u32 = 2400;
 pub const MAX_AVATAR: usize = 5 * 1024 * 1024;
 /// Größte angenommene Datei.
 pub const MAX_FILE: usize = 50 * 1024 * 1024;
+
+/// So viel Arbeitsspeicher darf der eigene Prozess belegen. Reicht das nicht,
+/// endet er, und es gibt kein Bild.
+pub const MAX_MEMORY: usize = 1024 * 1024 * 1024;
+
+/// Zählt mit; eine Grenze setzt nur [`worker`]. Die App selbst hat keine.
+#[global_allocator]
+static MEMORY: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
 
 /// Was aus der Datei werden soll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +264,9 @@ pub fn jpeg(p: &Pixels) -> Option<Vec<u8>> {
 /// ([`Job`], Länge, Datei), antwortet mit `1`, Maßen und Bildpunkten oder mit
 /// `0`. Endet mit der Eingabe.
 pub fn worker() {
+    if MEMORY.set_limit(MAX_MEMORY).is_err() {
+        return;
+    }
     let (mut i, mut o) = (std::io::stdin().lock(), std::io::stdout().lock());
     loop {
         let (mut job, mut len) = ([0u8; 12], [0u8; 4]);

@@ -86,10 +86,10 @@ const msg = (key: string, file: api.ChatFile | null, text = ""): api.ChatMessage
   mentioned: false,
   warning: null,
 });
-function pixels(w = 2, h = 1, pages = 1): ArrayBuffer {
-  const b = new ArrayBuffer(12 + w * h * 4);
+function pixels(w = 2, h = 1, pages = 1, pdf = 0): ArrayBuffer {
+  const b = new ArrayBuffer(16 + w * h * 4);
   const d = new DataView(b);
-  [w, h, pages].forEach((n, i) => d.setUint32(i * 4, n, true));
+  [w, h, pages, pdf].forEach((n, i) => d.setUint32(i * 4, n, true));
   return b;
 }
 async function open(...items: api.ChatMessage[]) {
@@ -125,8 +125,8 @@ afterEach(() => {
 });
 
 it("Bildpunkte und Platz im Verlauf", () => {
-  const p = picture(pixels(3, 2, 5));
-  expect([p.image.width, p.image.height, p.pages, p.image.data.length]).toEqual([3, 2, 5, 24]);
+  const p = picture(pixels(3, 2, 5, 1));
+  expect([p.image.width, p.image.height, p.pages, p.pdf, p.image.data.length]).toEqual([3, 2, 5, true, 24]);
   expect(box(FOTO)).toEqual({ width: 320, height: 240 });
   // Kleines wächst nicht, extreme Maße bleiben anklickbar.
   expect(box({ ...FOTO, width: 100, height: 80 })).toEqual({ width: 100, height: 80 });
@@ -138,7 +138,7 @@ describe("Anzeigen", () => {
   it("Bild direkt, PDF mit erster Seite und Karte, anderes nur als Karte", async () => {
     await open(msg("1", FOTO, "Vom Ausflug"), msg("2", PLAN), msg("3", ZIP));
     await waitFor(() => expect(api.chatFileView).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(api.chatFileView).mock.calls.map((c) => [c[1], c[2], c[5]])).toEqual([["1", 0, true], ["2", 0, false]]);
+    expect(vi.mocked(api.chatFileView).mock.calls.map((c) => [c[1], c[2], c[5]])).toEqual([["1", 0, true], ["2", 0, true]]);
     const [foto, plan, zip] = screen.getAllByTestId("chat-datei").map((e) => within(e));
     expect(foto!.queryByTestId("datei-speichern")).toBeNull();
     expect(screen.getByText("Vom Ausflug")).toBeTruthy();
@@ -162,6 +162,14 @@ describe("Anzeigen", () => {
     expect(api.chatFileView).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByTestId("datei-anzeigen"));
     await waitFor(() => expect(api.chatFileView).toHaveBeenCalledTimes(1));
+  });
+
+  it("ohne Angabe der Größe lädt nichts von selbst", async () => {
+    await open(msg("1", { ...FOTO, size: null }), msg("2", { ...PLAN, size: null }));
+    expect(api.chatFileView).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getAllByTestId("datei-anzeigen")[0]!);
+    await waitFor(() => expect(api.chatFileView).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.chatFileView).mock.lastCall?.[5]).toBe(false);
   });
 
   it("große Ansicht blättert im PDF und schließt mit Esc", async () => {

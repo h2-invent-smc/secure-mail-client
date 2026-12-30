@@ -996,13 +996,14 @@ async fn dateien_senden_laden_und_weiterleiten() {
         data: data.to_vec().into(),
         picture,
     };
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\ngrosses Bild";
     let picture = Picture {
         width: 4000,
         height: 3000,
         preview: Some((b"kleines Bild".to_vec(), 800, 600)),
     };
     let list = vec![
-        file("Foto.png", "image/png", b"grosses Bild", Some(picture)),
+        file("Foto.png", "image/png", PNG, Some(picture)),
         file("Plan.pdf", "application/pdf", b"%PDF-Inhalt", None),
         // Nicht lesbar: geht als Datei hinaus, nicht als Bild.
         file("kaputt.png", "image/png", b"kein Bild", None),
@@ -1021,13 +1022,13 @@ async fn dateien_senden_laden_und_weiterleiten() {
     };
     let foto = get(&b, "Foto.png").await;
     let f = foto.file.clone().unwrap();
-    assert_eq!((f.kind, f.size), (Kind::Image, Some(12)));
+    assert_eq!((f.kind, f.size), (Kind::Image, Some(PNG.len() as u64)));
     assert_eq!((f.width, f.height), (Some(4000), Some(3000)));
     assert_eq!(foto.text, "Vom **Ausflug**");
     assert!(foto.content.is_some(), "Unterschrift ist formatiert");
     assert_eq!(foto.warning, None);
     let (_, data) = b.t.file(&bernd.chat, &foto.key).await.unwrap();
-    assert_eq!(&data[..], b"grosses Bild");
+    assert_eq!(&data[..], PNG);
     let small = b.t.preview(&bernd.chat, &foto.key).await.unwrap();
     assert_eq!(&small[..], b"kleines Bild");
     let plan = get(&b, "Plan.pdf").await;
@@ -1048,7 +1049,7 @@ async fn dateien_senden_laden_und_weiterleiten() {
     let c = bernd.open(&to).await;
     let copy = get(&c, "Foto.png").await;
     let (_, data) = c.t.file(&bernd.chat, &copy.key).await.unwrap();
-    assert_eq!(&data[..], b"grosses Bild");
+    assert_eq!(&data[..], PNG);
 
     // Eine Textnachricht hat keine Datei.
     a.t.send(&anna.chat, "nur Text").await.unwrap();

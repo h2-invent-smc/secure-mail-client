@@ -139,8 +139,17 @@ describe("Antworten", () => {
 });
 
 describe("Reaktionen", () => {
+  it("gleich aussehende Reaktionen stehen nebeneinander, der Klick trifft die gemeinte", async () => {
+    const r = (id: string, own: boolean) => ({ id, key: "ok", count: 1, own, people: ["@erika:example.org"] });
+    await open(msg("1", "Fertig", { reactions: [r("ok", false), r("\u202eok", true)] }));
+    const l = screen.getAllByTestId("reaktion");
+    expect(l.map((e) => e.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
+    await fireEvent.click(l[1]!);
+    expect(vi.mocked(api.chatReact).mock.lastCall?.[2]).toBe("\u202eok");
+  });
+
   it("zeigt, wer reagiert hat, und schaltet die eigene um", async () => {
-    await open(msg("1", "Fertig", { reactions: [{ key: "👍", count: 12, own: true, people: ["@erika:example.org", "@ich:example.org", "@x:example.org"] }] }));
+    await open(msg("1", "Fertig", { reactions: [{ id: "👍", key: "👍", count: 12, own: true, people: ["@erika:example.org", "@ich:example.org", "@x:example.org"] }] }));
     const r = screen.getByTestId("reaktion");
     await waitFor(() => expect(r.title).toBe("Erika Muster, Du, @x:example.org und 9 weitere"));
     expect(r.getAttribute("aria-pressed")).toBe("true");

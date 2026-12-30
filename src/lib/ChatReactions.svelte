@@ -2,7 +2,7 @@
   // Reaktionen unter einer Nachricht; ein Klick setzt oder nimmt die eigene.
   import type * as api from "./api";
 
-  let { reactions, name, onreact }: { reactions: api.ChatReaction[]; name: (id: string) => string; onreact: (key: string) => void } = $props();
+  let { reactions, name, onreact }: { reactions: api.ChatReaction[]; name: (id: string) => string; onreact: (id: string) => void } = $props();
 
   const who = (r: api.ChatReaction) => {
     const more = r.count - r.people.length;
@@ -11,8 +11,8 @@
 </script>
 
 <div class="reactions" role="group" aria-label="Reaktionen">
-  {#each reactions as r (r.key)}
-    <button type="button" class:own={r.own} aria-pressed={r.own} title={who(r)} aria-label={`${r.key}, ${r.count}: ${who(r)}`} onclick={() => onreact(r.key)} data-testid="reaktion">
+  {#each reactions as r (r.id)}
+    <button type="button" class:own={r.own} aria-pressed={r.own} title={who(r)} aria-label={`${r.key}, ${r.count}: ${who(r)}`} onclick={() => onreact(r.id)} data-testid="reaktion">
       <span>{r.key}</span>{r.count}
     </button>
   {/each}
