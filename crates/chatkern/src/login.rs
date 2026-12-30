@@ -21,7 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
-use crate::{Chat, Error, Result, Session, Tokens, http};
+use crate::{Chat, Error, Net, Result, Session, Tokens, http};
 
 const APP_NAME: &str = "Secure Mailclient";
 const APP_URL: &str = "https://github.com/h2-invent-smc/secure-mail-client";
@@ -100,12 +100,17 @@ fn well_known(body: &[u8]) -> Result<Url> {
 }
 
 /// Findet den Homeserver zur Eingabe und fragt, wie man sich dort anmeldet.
-pub async fn discover(input: &str, tls: rustls::ClientConfig) -> Result<Server> {
-    let direct = http::client(tls.clone(), 0)?;
+pub async fn discover(input: &str, net: impl Into<Net>) -> Result<Server> {
+    let net = net.into();
+    let again = Net {
+        tls: net.tls.clone(),
+        proxy: net.proxy.clone(),
+    };
+    let direct = http::client(again, 0)?;
     let (homeserver, user) = match parse_input(input)? {
         Input::Homeserver(u) => (u, None),
         Input::Name { domain, user } => {
-            let c = http::client(tls, 3)?;
+            let c = http::client(net, 3)?;
             let url = http::endpoint(&domain, "/.well-known/matrix/client")?;
             let found = match http::send(c.get(url)).await {
                 Ok((200, body)) => well_known(&body)?,

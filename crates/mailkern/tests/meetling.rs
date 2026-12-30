@@ -169,6 +169,9 @@ fn konferenz_text_wie_im_outlook_addin() {
     assert!(c.text.ends_with(
         "(nur für Moderatoren):\nhttps://meet.example.org/meetling/room/dashboard?editConference_id=268"
     ));
+    // Die Einladung enthält alles außer dem Bearbeitungslink.
+    assert!(c.invite.ends_with("Einwahl-PIN: 001234") && c.text.starts_with(&c.invite));
+    assert!(!c.invite.contains("editConference_id"));
 }
 
 /// Ungültige Zusatzangaben verwerfen nie die schon angelegte Konferenz und

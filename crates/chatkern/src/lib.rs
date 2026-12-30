@@ -51,7 +51,21 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub use chatspeicher::{clear, is_empty};
+pub use reqwest::Proxy;
 pub use rustls::ClientConfig as TlsConfig;
+
+/// Zertifikatsprüfung und Weg ins Netz.
+pub struct Net {
+    pub tls: TlsConfig,
+    /// Alle Verbindungen gehen hierüber, nie daran vorbei. `None`: direkt.
+    pub proxy: Option<Proxy>,
+}
+
+impl From<TlsConfig> for Net {
+    fn from(tls: TlsConfig) -> Net {
+        Net { tls, proxy: None }
+    }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const USER_AGENT: &str = "SecureMailclient";
@@ -252,13 +266,13 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// Öffnet Speicher und Verbindung zu `homeserver`. `tls` enthält die
+    /// Öffnet Speicher und Verbindung zu `homeserver`. `net` enthält die
     /// Zertifikatsprüfung der App (`mailkern::tls::client_config`). Belegt der
     /// Chat mehr als `limit`, räumt er vorher auf.
     pub async fn open(
         vault: Arc<Vault>,
         homeserver: &Url,
-        tls: rustls::ClientConfig,
+        net: impl Into<Net>,
         limit: search::Limit,
     ) -> Result<Chat> {
         check_url(homeserver)?;
@@ -272,12 +286,9 @@ impl Chat {
             let trim = search.trim(max, search::goal(max)).await;
             trim.map_err(|_| Error::Store)?;
         }
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .https_only(true)
+        let http = http::builder(net.into())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(TIMEOUT)
-            .user_agent(USER_AGENT)
             .build()
             .map_err(|_| Error::Tls)?;
         let media = chatspeicher::MediaStore::open(vault.clone(), session)

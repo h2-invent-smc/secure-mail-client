@@ -79,12 +79,12 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ### Chat (im Aufbau)
 
-![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](docs/bilder/chat.png)
+![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Reaktionen und den Knöpfen neben einer Nachricht](docs/bilder/chat.png)
 
 <table>
 <tr>
 <td width="50%"><img src="docs/bilder/chat-emojis.png" alt="Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen"></td>
-<td width="50%"><img src="docs/bilder/chat-einstellungen.png" alt="Einstellungen, Reiter Chat: Schalter „Chat anzeigen“, angemeldetes Matrix-Konto mit grünem Punkt „Chat verbunden“ und Schalter „Verbunden bleiben“ für den gesperrten Zustand"></td>
+<td width="50%"><img src="docs/bilder/chat-einstellungen.png" alt="Einstellungen, Reiter Chat: Sicherheit des Geräts, Schalter „Über den Relay verbinden“ und „Verbunden bleiben“ für den gesperrten Zustand"></td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/bilder/chat-markdown.png" alt="Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird"></td>
@@ -103,7 +103,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 <td width="50%"><img src="docs/bilder/chat-pdf.png" alt="Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern"></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/bilder/chat-antworten.png" alt="Verlauf mit zitierten Antworten, Reaktionen und der schnellen Auswahl von Emojis, darunter „Carla Neumann schreibt …“ und eine angefangene Antwort"></td>
+<td width="50%"><img src="docs/bilder/chat-antworten.png" alt="Verlauf mit Reaktionen und der schnellen Auswahl von Emojis, darunter eine angefangene Antwort"></td>
 <td width="50%"><img src="docs/bilder/chat-details.png" alt="Raum „Team Matrix“ mit geöffnetem Detailbereich: Thema, Mitteilungen, Sprung zu einem Datum, angeheftete Nachricht und Mitglieder mit Rollen"></td>
 </tr>
 <tr>
@@ -127,6 +127,8 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Die App zeigt, wer gerade schreibt.
 - **Räume verwalten:** Räume anlegen, öffentliche finden, Mitglieder einladen und Rollen vergeben, Nachrichten anheften, zu einem Datum springen. Mitteilungen lassen sich je Raum einstellen, Strg/⌘ + K wechselt den Raum.
 - **Spaces und Threads:** Spaces fassen Räume zusammen und filtern die Liste. Antworten lassen sich in einem Thread bündeln und stehen trotzdem im Raum.
+- **Mit Meetling, Kalender und Kontakten verbunden:** eine Konferenz starten und den Raum einladen, aus einer Nachricht einen Termin machen, Kontakten mit Matrix-Adresse direkt schreiben.
+- **Direkt oder über den Relay:** Der Chat verbindet sich direkt mit dem Matrix-Server, auf Wunsch nur über den Relay.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
 - **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 
@@ -157,7 +159,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Mail-Anzeige** standardmäßig als reiner Text; HTML nur auf Wunsch, bereinigt und abgeschottet (siehe oben).
 - **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar, außer du schaltest ihre Durchsuchbarkeit bewusst ein. Die Suche auf dem Server nennt vorher das Zielkonto.
 - **Mitteilungen** bei neuen Mails (sofort per IMAP IDLE) und Terminerinnerungen; gesperrt nur mit Konto- bzw. Kalendername.
-- **Relay (optional):** Alle Verbindungen außer Telefon und Chat können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
+- **Relay (optional):** Alle Verbindungen außer dem Telefon können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
 - **Sicherung** in einer separat verschlüsselten Datei mit eigenem Wiederherstellungsgeheimnis.
 - **Oberfläche** nach den Vorgaben in `AGENTS.md` Abschnitt 12.
 

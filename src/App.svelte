@@ -36,9 +36,15 @@
   // Nummer aus einem tel-Link für das Wählfeld (jedes neue Objekt gilt einmal).
   let dialTo = $state<{ number: string } | null>(null);
 
+  // Direktchat aus einem Kontakt und Termin aus einer Nachricht.
+  let chatWith = $state<{ address: string } | null>(null);
+  let eventDraft = $state<{ title: string; note: string } | null>(null);
+
+  function drop() {
+    composeTo = dialTo = chatWith = eventDraft = null;
+  }
   function setMode(m: Mode) {
-    composeTo = null;
-    dialTo = null;
+    drop();
     mode = shown(m) ? m : "mail";
   }
   // Telefon und Chat lassen sich in den Einstellungen und vom Relay abschalten.
@@ -211,8 +217,7 @@
       resetWord = "";
       settingsOpen = false;
       mode = "mail";
-      composeTo = null;
-      dialTo = null;
+      drop();
       error = "";
       info = api.lockReasonText[reason];
     });
@@ -220,7 +225,7 @@
       .onRelayWipe((w) => {
         settingsOpen = false;
         mode = "mail";
-        composeTo = null;
+        drop();
         if (w.scope === "all" && w.complete === false) {
           // #184: Nicht alles gelöscht: nie „vollständig gelöscht“ melden.
           wipeNotice = null;
@@ -281,7 +286,7 @@
       {#if mode === "mail"}
         <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
       {:else if mode === "calendar"}
-        <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
+        <Calendar draft={eventDraft} onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
       {:else if mode === "phone"}
         <Phone
           {dialTo}
@@ -294,6 +299,11 @@
         />
       {:else if mode === "chat"}
         <Chat
+          direct={chatWith}
+          onevent={(d) => {
+            setMode("calendar");
+            eventDraft = d;
+          }}
           onsettings={(tab) => {
             settingsTab = tab;
             settingsOpen = true;
@@ -310,6 +320,12 @@
             mode = "mail";
             composeTo = { address };
           }}
+          onchat={chat.view.account
+            ? (address) => {
+                setMode("chat");
+                chatWith = { address };
+              }
+            : null}
         />
       {/if}
     {/key}

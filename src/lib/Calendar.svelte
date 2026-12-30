@@ -33,11 +33,14 @@
     onmode,
     onsettings = () => {},
     onlock = () => {},
+    draft = null,
     now = () => new Date(),
   }: {
     onmode: (m: Mode) => void;
     onsettings?: () => void;
     onlock?: () => void;
+    /** Vorgabe für einen neuen Termin, z. B. aus einer Chat-Nachricht. */
+    draft?: { title: string; note: string } | null;
     /** Nur für Tests. */
     now?: () => Date;
   } = $props();
@@ -59,7 +62,7 @@
   let error = $state("");
   let notice = $state("");
   // Rechter Bereich: Termin ansehen oder neu anlegen.
-  let panel = $state<{ kind: "item"; id: number; occ?: api.EventOccurrence } | { kind: "new"; day: Date; slot: { start: Date; end: Date } } | null>(null);
+  let panel = $state<{ kind: "item"; id: number; occ?: api.EventOccurrence } | { kind: "new"; day: Date; slot: { start: Date; end: Date }; prefill?: { title: string; note: string } } | null>(null);
 
   const calendars = $derived(collections.filter((c) => c.kind === "calendar"));
   // Neue Termine nur in eingeschalteten, beschreibbaren Kalendern (keine Abos).
@@ -83,9 +86,24 @@
     }
   }
 
+  // Die Vorgabe gilt einmal, sobald die Kalender bekannt sind.
+  let drafted = false;
+  function takeDraft() {
+    if (!draft || drafted) return;
+    drafted = true;
+    if (!canCreate) {
+      error = "Es gibt keinen Kalender, in dem du Termine anlegen kannst.";
+      return;
+    }
+    const at = now();
+    newEvent(at.getHours() === 23 ? addDays(at, 1) : at);
+    if (panel?.kind === "new") panel.prefill = draft;
+  }
+
   async function loadAll() {
     try {
       [accounts, collections] = await Promise.all([api.davListAccounts(), api.davListCollections()]);
+      takeDraft();
     } catch (e) {
       error = api.errorText(e);
     }
@@ -514,6 +532,7 @@
       occurrence={panel.kind === "item" ? (panel.occ ?? null) : null}
       day={panel.kind === "new" ? panel.day : null}
       slot={panel.kind === "new" ? panel.slot : null}
+      prefill={panel.kind === "new" ? panel.prefill : undefined}
       {calendars}
       onclose={() => (panel = null)}
       onnotice={(m) => (notice = m)}

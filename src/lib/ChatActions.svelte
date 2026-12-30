@@ -18,6 +18,7 @@
     ondelete,
     onpin,
     onforward,
+    onevent,
     onreport,
   }: {
     message: api.ChatMessage;
@@ -35,6 +36,8 @@
     ondelete: () => void;
     onpin: () => void;
     onforward: () => void;
+    /** Termin mit dem Text der Nachricht. */
+    onevent: () => void;
     onreport: () => void;
   } = $props();
 
@@ -77,6 +80,7 @@
     {#if message.editable && there}<button type="button" class="iconbtn" title="Bearbeiten" aria-label="Bearbeiten" onclick={onedit} data-testid="nachricht-bearbeiten"><Icon name="edit" size="s" /></button>{/if}
     {#if !message.file || message.text}<button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(message), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>{/if}
     <button type="button" class="iconbtn" title="Weiterleiten" aria-label="Weiterleiten" onclick={onforward} data-testid="nachricht-weiter"><Icon name="forward" size="s" /></button>
+    {#if message.text}<button type="button" class="iconbtn" title="Termin anlegen" aria-label="Termin anlegen" onclick={onevent} data-testid="nachricht-termin"><Icon name="calendarPlus" size="s" /></button>{/if}
     {#if pin && there}<button type="button" class="iconbtn" title="Anheften" aria-label="Anheften" onclick={onpin} data-testid="nachricht-anheften"><Icon name="tack" size="s" /></button>{/if}
     {#if (message.own || redact) && there}<button type="button" class="iconbtn" title="Löschen" aria-label="Löschen" onclick={() => (open = "delete")} data-testid="nachricht-loeschen"><Icon name="trash" size="s" /></button>{/if}
     {#if !message.own}<button type="button" class="iconbtn" title="Melden" aria-label="Melden" onclick={onreport} data-testid="nachricht-melden"><Icon name="flag" size="s" /></button>{/if}

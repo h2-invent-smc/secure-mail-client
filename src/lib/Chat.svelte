@@ -1,6 +1,7 @@
 <script lang="ts">
   // Bereich Chat (Matrix): Räume, Einladungen und der geöffnete Raum (#215).
   import { onMount, untrack } from "svelte";
+  import * as api from "./api";
   import type { ChatPerson as ChatPersonData } from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
   import ChatDetails from "./ChatDetails.svelte";
@@ -17,6 +18,7 @@
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
   import { LIST_DEFAULT, LIST_MAX, LIST_MIN, prefs } from "./prefs.svelte";
+  import { showToast } from "./toast.svelte";
   import { trust } from "./trustStore.svelte";
   import Splitter from "./Splitter.svelte";
 
@@ -24,7 +26,17 @@
     onmode,
     onsettings = () => {},
     onlock = () => {},
-  }: { onmode: (m: Mode) => void; onsettings?: (tab?: "chat") => void; onlock?: () => void } = $props();
+    direct: contact = null,
+    onevent = () => {},
+  }: {
+    onmode: (m: Mode) => void;
+    onsettings?: (tab?: "chat") => void;
+    onlock?: () => void;
+    /** Direktchat mit dieser Matrix-Adresse öffnen. */
+    direct?: { address: string } | null;
+    /** Neuer Termin mit diesem Inhalt. */
+    onevent?: (d: { title: string; note: string }) => void;
+  } = $props();
 
   type Kind = "all" | "unread" | "direct" | "group" | "mention";
   const KINDS: [Kind, string][] = [
@@ -38,6 +50,15 @@
 
   const store = new RoomStore();
   onMount(() => store.follow());
+  onMount(() => {
+    if (!contact) return;
+    const known = store.id;
+    api
+      .chatDirect(contact.address)
+      // Hat der Nutzer inzwischen selbst gewählt, bleibt es dabei.
+      .then((id) => store.id === known && store.enter(id))
+      .catch((e) => showToast(api.errorText(e)));
+  });
 
   // Nach dem Abmelden bleibt nichts vom alten Konto stehen.
   $effect(() => {
@@ -229,7 +250,7 @@
   <div class="main">
     {#if chat.view.account && store.room}
       <div class="open">
-        {#key `${store.room.id} ${store.at ?? ""} ${store.thread ?? ""}`}<ChatRoom bind:this={view} {store} room={store.room} />{/key}
+        {#key `${store.room.id} ${store.at ?? ""} ${store.thread ?? ""}`}<ChatRoom bind:this={view} {store} room={store.room} {onevent} />{/key}
         {#if store.details === "room" && !store.room.invited}
           {#key store.room.id}
             <ChatDetails {store} room={store.room} onshow={(e) => view?.show(e)} onperson={(p) => view?.showPerson(p)} onclose={() => (store.details = null)} />

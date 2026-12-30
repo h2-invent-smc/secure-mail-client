@@ -9,6 +9,7 @@ const KONF = {
   url: "https://meet.example.org/join/a1",
   editUrl: null,
   text: "Meetling-Konferenz\nTeilnehmen: https://meet.example.org/join/a1",
+  invite: "Meetling-Konferenz\nTeilnehmen: https://meet.example.org/join/a1",
   location: "Meetling Konferenz",
 };
 const kalender = [{ id: 1, accountId: "d1", kind: "calendar", name: "Arbeit", color: "#0a64d8", enabled: true, count: 1, local: false, readonly: false }];

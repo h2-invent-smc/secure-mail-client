@@ -20,11 +20,11 @@ use std::time::Duration;
 
 use chatkern::connection::{self, End, Reason, Status, TokenStore};
 use chatkern::login::{self, Known, Method};
-use chatkern::{Chat, Session, Tokens};
+use chatkern::{Chat, Net, Session, Tokens};
 use mailkern::autoconfig;
 use mailkern::chat::{self as konto, ChatAccount};
 use mailkern::credentials::{CachedStore, CredentialKey, CredentialStore};
-use mailkern::relay::Url;
+use mailkern::relay::{self, RelayConfig, Url};
 use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -48,6 +48,8 @@ struct Local {
     enabled: bool,
     /// Auch gesperrt verbunden.
     locked: bool,
+    /// Über den Relay statt direkt zum Homeserver.
+    relay: bool,
     /// Nur gesetzt, wenn `enabled` und `locked` gelten.
     account: Option<ChatAccount>,
 }
@@ -57,6 +59,7 @@ impl Default for Local {
         Local {
             enabled: false,
             locked: true,
+            relay: false,
             account: None,
         }
     }
@@ -100,12 +103,45 @@ struct Inner {
 
 struct Running {
     mode: Mode,
+    route: Route,
     account: ChatAccount,
     stop: watch::Sender<bool>,
     retry: Arc<Notify>,
     task: tauri::async_runtime::JoinHandle<()>,
     /// Die offene Verbindung, für das Abmelden.
     chat: Arc<Mutex<Option<Arc<Chat>>>>,
+}
+
+/// Weg zum Homeserver.
+#[derive(Clone)]
+enum Route {
+    Direct,
+    Relay(Arc<RelayConfig>),
+    /// Der Relay ist gewünscht, aber aus oder nicht eingerichtet. Dann gibt es
+    /// keine Verbindung, auch keine direkte.
+    Blocked,
+}
+
+impl Route {
+    fn new(over_relay: bool, relay: relay::Mode) -> Route {
+        match (over_relay, relay) {
+            (false, _) => Route::Direct,
+            (true, relay::Mode::Relay(c)) => Route::Relay(c),
+            (true, relay::Mode::Direct | relay::Mode::Blocked(_)) => Route::Blocked,
+        }
+    }
+
+    fn same(&self, other: &Route) -> bool {
+        match (self, other) {
+            (Route::Direct, Route::Direct) | (Route::Blocked, Route::Blocked) => true,
+            (Route::Relay(a), Route::Relay(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+fn route(state: &AppState) -> Route {
+    Route::new(state.chat.lock().local.relay, relay::mode())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,10 +206,23 @@ fn config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     crate::appdirs::config(app).map_err(|_| "Interner Fehler.".to_owned())
 }
 
-fn tls(state: &AppState) -> CmdResult<chatkern::TlsConfig> {
-    mailkern::tls::client_config(&state.trust)
-        .map(|c| (*c).clone())
-        .map_err(kern)
+/// Zertifikatsprüfung der App und der eingestellte Weg.
+fn net(state: &AppState, route: Route) -> CmdResult<Net> {
+    let tls = mailkern::tls::client_config(&state.trust).map_err(kern)?;
+    let proxy = match route {
+        Route::Direct => None,
+        Route::Relay(c) => Some(relay::http_proxy(c).map_err(kern)?),
+        Route::Blocked => {
+            return Err(
+                "Der Chat soll über den Relay laufen, der Relay ist aber nicht eingeschaltet."
+                    .into(),
+            );
+        }
+    };
+    Ok(Net {
+        tls: (*tls).clone(),
+        proxy,
+    })
 }
 
 fn session_of(a: &ChatAccount, tokens: Tokens) -> Option<Session> {
@@ -235,15 +284,23 @@ pub fn init(app: &AppHandle) {
     let a = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut lock = a.state::<Arc<AppState>>().lock_gen.subscribe();
-        refresh(&a).await;
-        while lock.changed().await.is_ok() {
+        let mut relay = relay::changes();
+        loop {
             refresh(&a).await;
+            let on = tokio::select! {
+                r = lock.changed() => r,
+                r = relay.changed() => r,
+            };
+            if on.is_err() {
+                return;
+            }
         }
     });
 }
 
 struct Wanted {
     mode: Mode,
+    route: Route,
     account: ChatAccount,
     /// `None`: Das Token fehlt; eine neue Anmeldung ist nötig.
     tokens: Option<Tokens>,
@@ -275,6 +332,7 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<Wanted> {
         let tokens = state.creds.load(&CredentialKey::chat(&account));
         return Some(Wanted {
             mode: Mode::Open(d.session()),
+            route: route(state),
             tokens: tokens
                 .ok()
                 .flatten()
@@ -296,6 +354,7 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<Wanted> {
     }
     Some(Wanted {
         mode: Mode::Locked,
+        route: route(state),
         tokens: Ring::new(state, &account).load(),
         account,
     })
@@ -339,14 +398,18 @@ async fn switch(app: &AppHandle, state: &Arc<AppState>) {
         return;
     };
     let same = match (&state.chat.lock().running, &want) {
-        (Some(r), Some(w)) => r.mode == w.mode && r.account == w.account,
+        (Some(r), Some(w)) => r.mode == w.mode && r.account == w.account && r.route.same(&w.route),
         _ => false,
     };
     if !same {
         stop(state).await;
         match want {
+            Some(Wanted {
+                route: Route::Blocked,
+                ..
+            }) => state.chat.lock().status = Status::Failed(Reason::Relay),
             Some(w) => match w.tokens.and_then(|t| session_of(&w.account, t)) {
-                Some(s) => start(app, state, w.mode, w.account, s, None),
+                Some(s) => start(app, state, (w.mode, w.route), w.account, s, None),
                 None => state.chat.lock().status = Status::Failed(Reason::SignedOut),
             },
             None => state.chat.lock().status = Status::Connecting,
@@ -376,7 +439,7 @@ async fn stop(state: &AppState) {
 fn start(
     app: &AppHandle,
     state: &Arc<AppState>,
-    mode: Mode,
+    (mode, route): (Mode, Route),
     account: ChatAccount,
     session: Session,
     chat: Option<Arc<Chat>>,
@@ -403,6 +466,7 @@ fn start(
         }
     };
     let ring = Ring::new(state, &account);
+    let way = route.clone();
     let (app, st) = (app.clone(), Arc::clone(state));
     let (retry2, slot2, acc) = (Arc::clone(&retry), Arc::clone(&slot), account.clone());
     let task = tauri::async_runtime::spawn(async move {
@@ -410,10 +474,10 @@ fn start(
             Mode::Locked => {
                 let news = || crate::notify::chat_while_locked(&app);
                 let ask = crate::notify::wants_locked_chat(&st);
-                if let Ok(tls) = tls(&st) {
+                if let Ok(net) = net(&st, way) {
                     let _ = connection::run_locked(
                         &session,
-                        tls,
+                        net,
                         &ring,
                         stopped,
                         report,
@@ -427,7 +491,7 @@ fn start(
                 let run = async {
                     let chat = match chat {
                         Some(c) => c,
-                        None => match open(&st, &session, ring).await {
+                        None => match open(&st, &session, way, ring).await {
                             Ok(c) => Arc::new(c),
                             Err(_) => return,
                         },
@@ -473,6 +537,7 @@ fn start(
     });
     i.running = Some(Running {
         mode,
+        route,
         account,
         stop,
         retry,
@@ -482,10 +547,10 @@ fn start(
 }
 
 /// Öffnet Speicher und Verbindung mit der gespeicherten Sitzung.
-async fn open(state: &AppState, s: &Session, ring: Ring) -> chatkern::Result<Chat> {
+async fn open(state: &AppState, s: &Session, way: Route, ring: Ring) -> chatkern::Result<Chat> {
     let vault = state.vault().ok_or(chatkern::Error::Locked)?;
-    let tls = tls(state).map_err(|_| chatkern::Error::Tls)?;
-    let chat = Chat::open(vault, &s.homeserver, tls, crate::chat_search::limit(state)).await?;
+    let net = net(state, way).map_err(|_| chatkern::Error::Tls)?;
+    let chat = Chat::open(vault, &s.homeserver, net, crate::chat_search::limit(state)).await?;
     chat.on_new_tokens(Box::new(move |t| ring.save(t)))?;
     chat.restore(s).await?;
     Ok(chat)
@@ -569,6 +634,10 @@ pub struct ChatSettings {
     locked: bool,
     /// Ohne dauerhaften Schlüsselbund geht das nicht.
     locked_available: bool,
+    /// Über den Relay statt direkt.
+    relay: bool,
+    /// Ein Relay ist eingeschaltet.
+    relay_available: bool,
 }
 
 #[derive(Serialize)]
@@ -595,6 +664,8 @@ fn settings(state: &AppState) -> CmdResult<ChatSettings> {
         }),
         locked: i.local.locked,
         locked_available: state.creds.persistent(),
+        relay: i.local.relay,
+        relay_available: !matches!(relay::mode(), relay::Mode::Direct),
     })
 }
 
@@ -648,6 +719,19 @@ pub async fn chat_locked_set(
     settings(&state)
 }
 
+/// Verbindet über den Relay oder direkt.
+#[tauri::command]
+pub async fn chat_relay_set(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    on: bool,
+) -> CmdResult<ChatSettings> {
+    db(&state)?;
+    change_local(&app, &state, |l| l.relay = on)?;
+    refresh(&app).await;
+    settings(&state)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatServer {
@@ -683,9 +767,9 @@ async fn abortable<T>(state: &AppState, fut: impl Future<Output = CmdResult<T>>)
 #[tauri::command]
 pub async fn chat_find(state: State<'_, Arc<AppState>>, input: String) -> CmdResult<ChatServer> {
     let target = login_target(&state, &input)?;
-    let tls = tls(&state)?;
+    let net = net(&state, route(&state))?;
     let s = abortable(&state, async {
-        login::discover(&target, tls).await.map_err(msg)
+        login::discover(&target, net).await.map_err(msg)
     })
     .await?;
     let typed = input.trim();
@@ -749,13 +833,14 @@ async fn sign_in(
         // Reste eines abgebrochenen Abmeldens oder eines gelöschten Geräts.
         clear_store(&vault).await?;
     }
-    let tls = tls(state)?;
+    let way = route(state);
+    let net = net(state, way.clone())?;
     let (chat, session) = abortable(state, async {
         let known = old.as_ref().map(|a| Known {
             user_id: &a.user_id,
             device_id: &a.device_id,
         });
-        let chat = Chat::open(vault, &base, tls, crate::chat_search::limit(state))
+        let chat = Chat::open(vault, &base, net, crate::chat_search::limit(state))
             .await
             .map_err(msg)?;
         let s = match &password {
@@ -794,7 +879,14 @@ async fn sign_in(
         .map_err(msg)?;
     state.chat.lock().known = true;
     let mode = Mode::Open(db(state)?.session());
-    start(app, state, mode, account, session, Some(Arc::new(chat)));
+    start(
+        app,
+        state,
+        (mode, way),
+        account,
+        session,
+        Some(Arc::new(chat)),
+    );
     // Trägt das Konto in `chat.json` nach.
     switch(app, state).await;
     Ok(())
@@ -891,6 +983,17 @@ mod tests {
         }
     }
 
+    /// Fehlt der gewünschte Relay, gibt es keine direkte Verbindung.
+    #[test]
+    fn relay_wird_nie_umgangen() {
+        use relay::Mode as M;
+        let blocked = |m| matches!(Route::new(true, m), Route::Blocked);
+        assert!(blocked(M::Direct) && blocked(M::Blocked("Token fehlt")));
+        let direct = |m| matches!(Route::new(false, m), Route::Direct);
+        assert!(direct(M::Direct) && direct(M::Blocked("Token fehlt")));
+        assert!(!Local::default().relay);
+    }
+
     /// Ohne Einschalten gibt es keinen Chat, auch nicht mit Konto.
     #[test]
     fn standard_aus() {
@@ -911,6 +1014,7 @@ mod tests {
             local: Local {
                 enabled: true,
                 locked: true,
+                relay: false,
                 account: Some(account()),
             },
             known: true,
@@ -930,6 +1034,7 @@ mod tests {
         let l = Local {
             enabled: true,
             locked: true,
+            relay: true,
             account: Some(account()),
         };
         write(&serde_json::to_string(&l).unwrap());

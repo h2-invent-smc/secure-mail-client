@@ -3,32 +3,41 @@
 
 use std::time::Duration;
 
-use reqwest::{Client, RequestBuilder, redirect};
+use reqwest::{Client, ClientBuilder, RequestBuilder, redirect};
 use serde::de::DeserializeOwned;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::{Error, Result};
+use crate::{Error, Net, Result};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Höchstgröße einer Antwort.
 const MAX_BODY: usize = 256 * 1024;
 
+/// Grundlage aller Verbindungen des Chats.
+pub(crate) fn builder(net: Net) -> ClientBuilder {
+    let b = Client::builder()
+        .tls_backend_preconfigured(net.tls)
+        .https_only(true)
+        .user_agent(crate::USER_AGENT);
+    match net.proxy {
+        Some(p) => b.no_proxy().proxy(p),
+        None => b,
+    }
+}
+
 /// Nur HTTPS mit der Zertifikatsprüfung der App. Weiterleitungen folgt nur
 /// die Suche nach dem Homeserver (so verlangt es die Spezifikation), höchstens
 /// dreimal und nur auf HTTPS.
-pub(crate) fn client(tls: rustls::ClientConfig, redirects: usize) -> Result<Client> {
+pub(crate) fn client(net: Net, redirects: usize) -> Result<Client> {
     let policy = match redirects {
         0 => redirect::Policy::none(),
         n => redirect::Policy::limited(n),
     };
-    Client::builder()
-        .tls_backend_preconfigured(tls)
-        .https_only(true)
+    builder(net)
         .redirect(policy)
         .referer(false)
         .timeout(TIMEOUT)
-        .user_agent(crate::USER_AGENT)
         .build()
         .map_err(|_| Error::Tls)
 }

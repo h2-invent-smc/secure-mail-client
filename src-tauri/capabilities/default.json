@@ -105,6 +105,7 @@
     "allow-chat-settings-get",
     "allow-chat-enabled-set",
     "allow-chat-locked-set",
+    "allow-chat-relay-set",
     "allow-chat-find",
     "allow-chat-login",
     "allow-chat-login-cancel",

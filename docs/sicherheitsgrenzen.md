@@ -125,7 +125,10 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 ## Chat (#215)
 
 - Der Chat verbindet sich direkt mit dem Homeserver, auch bei eingeschaltetem Relay (Entscheidung des
-  Inhabers). Der Homeserver sieht die IP-Adresse des Geräts.
+  Inhabers). Der Homeserver sieht die IP-Adresse des Geräts. Auf Wunsch läuft er nur über den Relay;
+  fehlt dieser, verbindet er sich nicht, auch nicht direkt. Ausgenommen ist die Anmeldung im Browser.
+- Ein Termin aus einer Nachricht legt deren Text auf dem Kalenderserver ab, eine Meetling-Konferenz
+  Link und Einwahl im Raum. Beides geschieht erst nach einem weiteren Klick.
 - Gesperrt bleibt er verbunden (abschaltbar) und prüft jede Minute, ob die Sitzung noch gilt. Für
   Mitteilungen fragt er dabei die letzten drei Einträge von `/notifications` ab (getrennt
   abschaltbar). Die Antwort kann Text aus unverschlüsselten Räumen enthalten; ausgewertet werden nur

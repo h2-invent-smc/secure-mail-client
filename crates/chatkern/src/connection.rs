@@ -25,7 +25,7 @@ use tokio::time::Instant;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::{Chat, Error, Result, Session, Tokens, http};
+use crate::{Chat, Error, Net, Result, Session, Tokens, http};
 
 /// Wartezeit des Servers je Abgleich, wenn nichts Neues vorliegt.
 const POLL: Duration = Duration::from_secs(30);
@@ -55,6 +55,8 @@ pub enum Reason {
     Certificate,
     /// Der Server kennt die Sitzung nicht mehr.
     SignedOut,
+    /// Der Chat soll über den Relay laufen, und der ist nicht nutzbar.
+    Relay,
 }
 
 /// Warum die Verbindung endete.
@@ -285,14 +287,14 @@ pub trait TokenStore: Send + Sync {
 /// die App nicht danach.
 pub async fn run_locked(
     s: &Session,
-    tls: rustls::ClientConfig,
+    net: impl Into<Net>,
     store: &dyn TokenStore,
     mut stop: watch::Receiver<bool>,
     on: impl Fn(Status),
     tick: Duration,
     news: Option<&(dyn Fn() + Sync)>,
 ) -> Result<End> {
-    let c = http::client(tls, 0)?;
+    let c = http::client(net.into(), 0)?;
     let mut tokens = s.tokens.clone();
     let mut failures = 0;
     // Zeit der neuesten Mitteilung; `None`: noch nicht gefragt.

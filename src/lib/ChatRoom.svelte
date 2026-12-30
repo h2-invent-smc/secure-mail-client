@@ -5,6 +5,7 @@
   import * as api from "./api";
   import ChatActions from "./ChatActions.svelte";
   import ChatAvatar from "./ChatAvatar.svelte";
+  import ChatConference from "./ChatConference.svelte";
   import ChatContent from "./ChatContent.svelte";
   import ChatFile from "./ChatFile.svelte";
   import ChatForward from "./ChatForward.svelte";
@@ -21,7 +22,11 @@
   import LinkConfirm from "./LinkConfirm.svelte";
   import Loading from "./Loading.svelte";
 
-  let { store, room }: { store: RoomStore; room: api.ChatRoom } = $props();
+  let {
+    store,
+    room,
+    onevent = () => {},
+  }: { store: RoomStore; room: api.ChatRoom; /** Neuer Termin mit diesem Inhalt. */ onevent?: (d: { title: string; note: string }) => void } = $props();
 
   /** So nah am Rand gilt als „ganz unten“ bzw. „ganz oben“. */
   const EDGE = 80;
@@ -49,6 +54,13 @@
   /** Angeklickter Link, bis er bestätigt ist. */
   let link = $state<{ key: string; n: number; href: string } | null>(null);
   let forward = $state<api.ChatMessage | null>(null);
+  /** Angemeldet bei Meetling: Konferenzen sind möglich. */
+  let meetling = $state(false);
+  let conference = $state(false);
+  void Promise.resolve()
+    .then(() => api.meetlingGet())
+    .then((s) => (meetling = !!s?.url))
+    .catch(() => {});
   let person = $state<api.ChatPerson | null>(null);
   let report = $state<api.ChatMessage | null>(null);
   /** Groß angezeigte Datei. */
@@ -290,6 +302,13 @@
     void store.act((r) => api.chatReact(r, m.key, key));
   };
 
+  function plan(m: api.ChatMessage) {
+    const first = m.text.split("\n").find((l) => l.trim())?.trim() ?? "";
+    const title = first.length > 100 ? `${first.slice(0, 99)}…` : first;
+    const when = new Date(m.time).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+    onevent({ title, note: `${m.text.slice(0, 8000)}\n\nAus dem Chat: ${m.sender.name}, ${room.name}, ${when}` });
+  }
+
   async function pin(m: api.ChatMessage) {
     const event = m.event;
     if (event && (await store.act((r) => api.chatPin(r, event, true)))) store.touched++;
@@ -416,6 +435,9 @@
         <span class="enc"><Icon name="unlock" size="s" /> Nicht verschlüsselt</span>
       {/if}
     </div>
+    {#if meetling && !room.invited && !thread}
+      <button type="button" class="iconbtn" title="Meetling-Konferenz starten" aria-label="Meetling-Konferenz starten" onclick={() => (conference = true)} data-testid="chat-konferenz"><Icon name="video" /></button>
+    {/if}
     {#if !room.invited}
       <button type="button" class="iconbtn info-btn" title="Details zum Raum" aria-label="Details zum Raum" aria-pressed={store.details === "room"} onclick={() => (store.details = store.details === "room" ? null : "room")} data-testid="chat-details-knopf"><Icon name="pane" /></button>
     {/if}
@@ -494,6 +516,7 @@
                 ondelete={() => store.act((r) => api.chatDelete(r, i.key))}
                 onpin={() => pin(i)}
                 onforward={() => (forward = i)}
+                onevent={() => plan(i)}
                 onreport={() => (report = i)}
               />
             {/if}
@@ -585,6 +608,7 @@
 
 {#if viewed}<ChatViewer room={id} message={viewed} onclose={() => (viewed = null)} />{/if}
 {#if forward}<ChatForward {store} {room} message={forward} onclose={() => (forward = null)} />{/if}
+{#if conference}<ChatConference {room} onclose={() => (conference = false)} />{/if}
 {#if report}<ChatReport {room} message={report} onclose={() => (report = null)} />{/if}
 {#if person}<ChatPerson {store} {person} onclose={() => (person = null)} />{/if}
 

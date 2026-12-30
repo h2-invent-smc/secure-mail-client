@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use chatkern::search::Limit;
 use chatkern::{Chat, Error};
+use chatkern::{Net, Proxy};
 use testserver::TestCa;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -134,6 +135,72 @@ async fn sperre_beendet_die_verbindung_endgueltig() {
     chat.close();
     let chat = Chat::open(v, &url, tls(&ca), Limit::None).await.unwrap();
     chat.probe().await.unwrap();
+}
+
+/// Proxy, der sich die Ziele merkt und alles an `to` durchreicht.
+async fn proxy(to: u16) -> (Via, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut a, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0; 4096];
+                let n = a.read(&mut buf).await.unwrap();
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                log.lock()
+                    .unwrap()
+                    .push(head.lines().next().unwrap().into());
+                a.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                let mut b = TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+            });
+        }
+    });
+    (Via(port), seen)
+}
+
+/// Port eines Proxys.
+struct Via(u16);
+
+impl Via {
+    fn net(&self, ca: &TestCa) -> Net {
+        let p = Proxy::all(format!("http://127.0.0.1:{}", self.0)).unwrap();
+        Net {
+            tls: tls(ca),
+            proxy: Some(p),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mit_proxy_geht_nichts_direkt() {
+    let (_dir, vault, _) = vault();
+    let ca = TestCa::new("Test-CA");
+    let name = "matrix.example.org";
+    let real = server(&ca, &[name], versions()).await;
+    let url = Url::parse(&format!("https://{name}")).unwrap();
+    let (p, seen) = proxy(real.port().unwrap()).await;
+    let chat = Chat::open(vault.clone(), &url, p.net(&ca), Limit::Two)
+        .await
+        .unwrap();
+    chat.probe().await.unwrap();
+    let to = format!("CONNECT {name}:443 HTTP/1.1");
+    assert_eq!(*seen.lock().unwrap(), [to.as_str()]);
+    // Auch die Suche nach dem Homeserver.
+    let _ = chatkern::login::discover(name, p.net(&ca)).await;
+    let l = seen.lock().unwrap().clone();
+    assert!(l.len() > 1 && l.iter().all(|t| *t == to), "{l:?}");
+
+    // Ist der Proxy weg, bleibt der erreichbare Server unerreicht.
+    let gone = Via(1);
+    let open = server(&ca, &["localhost"], versions()).await;
+    let chat = Chat::open(vault, &open, gone.net(&ca), Limit::Two)
+        .await
+        .unwrap();
+    assert!(matches!(chat.probe().await, Err(Error::Connect)));
 }
 
 /// TLS vor einem Homeserver, der nur Klartext auf 127.0.0.1 spricht.
