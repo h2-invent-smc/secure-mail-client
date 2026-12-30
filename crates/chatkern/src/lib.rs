@@ -275,6 +275,7 @@ pub struct Chat {
     comparing: AtomicUsize,
     /// Mitteilungsregeln des Kontos; hält sich selbst aktuell.
     rules: OnceCell<NotificationSettings>,
+    setup: Setup,
 }
 
 impl Chat {
@@ -346,6 +347,7 @@ impl Chat {
             kinds: Default::default(),
             comparing: AtomicUsize::new(0),
             rules: OnceCell::new(),
+            setup: Setup::new()?,
         };
         chat.check()?;
         Ok(chat)
@@ -410,6 +412,12 @@ impl Chat {
         bound(|| self.check().is_ok(), f).await
     }
 
+    /// Wie [`Chat::bound`], für An- und Wiederanmeldung. Was das SDK dabei im
+    /// Hintergrund startet, endet mit dieser Verbindung.
+    async fn begin<T>(&self, f: impl Future<Output = T>) -> Result<T> {
+        self.bound(self.setup.within(f)).await
+    }
+
     fn check(&self) -> Result<()> {
         if self.vault.is_chat_session(self.session) {
             Ok(())
@@ -422,6 +430,41 @@ impl Chat {
 /// Verpackt eine Anfrage des SDK, damit Aufrufer die Schachtelung nicht prüfen
 /// müssen.
 type Boxed<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Eigene Laufzeit für das, was das SDK bei der Anmeldung startet: Geräteschlüssel
+/// und Sicherung einrichten. Diese Aufgabe hält das SDK selbst am Leben und
+/// fragte sonst nach einer Sperre den Server weiter.
+struct Setup(Option<tokio::runtime::Runtime>);
+
+impl Setup {
+    fn new() -> Result<Setup> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("chat-setup")
+            .enable_all()
+            .build();
+        Ok(Setup(Some(rt.map_err(|_| Error::Connect)?)))
+    }
+
+    /// Führt `f` hier aus; nur neue Aufgaben laufen auf der eigenen Laufzeit.
+    async fn within<T>(&self, f: impl Future<Output = T>) -> T {
+        let mut f = std::pin::pin!(f);
+        std::future::poll_fn(|cx| {
+            let _in = self.0.as_ref().map(|rt| rt.enter());
+            f.as_mut().poll(cx)
+        })
+        .await
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            // Wartet nicht; das ist in einer Aufgabe verboten.
+            rt.shutdown_background();
+        }
+    }
+}
 
 /// So lange läuft eine wartende Anfrage nach einer Sperre höchstens weiter.
 const LOCK_CHECK: Duration = Duration::from_millis(50);

@@ -142,6 +142,8 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   fehlt dieser, verbindet er sich nicht, auch nicht direkt. Ausgenommen ist die Anmeldung im Browser.
 - Ein Termin aus einer Nachricht legt deren Text auf dem Kalenderserver ab, eine Meetling-Konferenz
   Link und Einwahl im Raum. Beides geschieht erst nach einem weiteren Klick.
+- Eine Sperre beendet auch, was das Matrix-SDK nach der Anmeldung im Hintergrund einrichtet
+  (Geräteschlüssel, Sicherung). Nur eine schon abgeschickte Anfrage kommt beim Server noch an.
 - Gesperrt bleibt er verbunden (abschaltbar) und prüft jede Minute, ob die Sitzung noch gilt. Für
   Mitteilungen fragt er dabei die letzten drei Einträge von `/notifications` ab (getrennt
   abschaltbar). Die Antwort kann Text aus unverschlüsselten Räumen enthalten; ausgewertet werden nur

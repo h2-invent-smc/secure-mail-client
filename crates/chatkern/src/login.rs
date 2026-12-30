@@ -212,7 +212,7 @@ pub async fn with_password(
         b = b.device_id(k.device_id);
     }
     let login: crate::Boxed<'_, _> = Box::pin(async move { b.send().await });
-    login.await.map_err(|e| login_error(&e))?;
+    chat.begin(login).await?.map_err(|e| login_error(&e))?;
     finish(chat, known).await
 }
 
@@ -271,7 +271,7 @@ pub async fn with_browser(
     };
     chat.check()?;
     let done: crate::Boxed<'_, _> = Box::pin(oauth.finish_login(UrlOrQuery::Query(query)));
-    done.await.map_err(|e| login_error(&e))?;
+    chat.begin(done).await?.map_err(|e| login_error(&e))?;
     finish(chat, known).await
 }
 
@@ -373,7 +373,7 @@ impl Chat {
     pub async fn restore(&self, s: &Session) -> Result<()> {
         let client = self.client()?;
         let restore: crate::Boxed<'_, _> = Box::pin(client.restore_session(s.to_sdk()?));
-        restore.await.map_err(|_| Error::Store)?;
+        self.begin(restore).await?.map_err(|_| Error::Store)?;
         self.check()
     }
 
