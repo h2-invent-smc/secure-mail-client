@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-secure"
+description = "Enables the phone_secure command without any pre-configured scope."
+commands.allow = ["phone_secure"]
+
+[[permission]]
+identifier = "deny-phone-secure"
+description = "Denies the phone_secure command without any pre-configured scope."
+commands.deny = ["phone_secure"]
