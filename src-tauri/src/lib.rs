@@ -556,6 +556,13 @@ pub fn run() {
     // #188: App-Ordner des alten Bezeichners übernehmen, bevor Tauri oder ein
     // Plugin einen neuen Ordner anlegt.
     appdirs::migrate(APP_IDENTIFIER);
+    // Das Matrix-SDK braucht für fremde Nachrichten mehr Stapel als üblich.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(chatkern::format::STACK)
+        .build()
+        .expect("Laufzeit für Hintergrundaufgaben");
+    tauri::async_runtime::set(runtime.handle().clone());
     tauri::Builder::default()
         // Zuerst: nur eine Instanz. Ein zweiter Start (z. B. über einen
         // mailto-Link) gibt Link und Fokus an die laufende App weiter.
@@ -803,6 +810,9 @@ pub fn run() {
             chat_rooms::chat_invite_accept,
             chat_rooms::chat_invite_decline,
             chat_rooms::chat_avatar,
+            chat_rooms::chat_forward,
+            chat_rooms::chat_open_link,
+            chat_rooms::chat_contacts,
             ui::flag_color_get,
             ui::flag_color_set,
             ui::work_hours_get,

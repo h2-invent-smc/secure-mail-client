@@ -25,7 +25,7 @@ mailkern = { path = "../crates/mailkern" }
 telefon = { path = "../crates/telefon" }
 chatkern = { path = "../crates/chatkern" }
 bild = { path = "../crates/bild" }
-tokio = { version = "1", features = ["sync", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 systemsperre = { path = "../crates/systemsperre" }
 zeroize = "1.8"
 serde_json = "1"

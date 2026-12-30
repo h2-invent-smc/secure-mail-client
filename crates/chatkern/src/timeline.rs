@@ -1,6 +1,6 @@
 //! Verlauf eines Raums: Nachrichten lesen, nachladen, senden.
 //!
-//! Die Oberfläche erhält Text ohne Formatierung und nie HTML. Bilder und Dateien
+//! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Bilder und Dateien
 //! nennt sie bisher nur mit Namen (#215, Schritt 5).
 
 use std::sync::Arc;
@@ -9,7 +9,10 @@ use eyeball_im::VectorDiff;
 use futures_util::StreamExt;
 use matrix_sdk::ruma::UserId;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
-use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::message::{
+    FormattedBody, MessageFormat, MessageType, RoomMessageEventContent,
+};
+use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 use matrix_sdk::store::QueueWedgeError;
 use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
 use matrix_sdk_ui::timeline::{
@@ -20,6 +23,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::Serialize;
 
+use crate::format::{self, Node};
 use crate::{Chat, Error, Result, rooms, text};
 
 /// Nachrichten je Nachladen.
@@ -109,6 +113,8 @@ pub struct Message {
     pub own: bool,
     pub time: u64,
     pub text: String,
+    /// Formatierter Inhalt, wenn es mehr als einfachen Text gibt.
+    pub content: Option<Vec<Node>>,
     pub style: Style,
     /// Nur bis zu drei Emojis: groß anzeigen.
     pub big: bool,
@@ -216,17 +222,21 @@ impl Timeline {
     }
 
     /// Stellt eine Nachricht in die Warteschlange; sie erscheint sofort im
-    /// Verlauf.
+    /// Verlauf. Markdown geht formatiert hinaus.
     pub async fn send(&self, chat: &Chat, body: &str) -> Result<()> {
         chat.check()?;
         let body = body.trim_matches(['\n', '\r']);
         if body.trim().is_empty() {
             return Ok(());
         }
-        if body.len() > MAX_SEND {
+        let html = format::markdown(body);
+        if body.len() + html.as_ref().map_or(0, String::len) > MAX_SEND {
             return Err(Error::TooLong);
         }
-        let content = RoomMessageEventContent::text_plain(body);
+        let content = match html {
+            Some(html) => RoomMessageEventContent::text_html(body, html),
+            None => RoomMessageEventContent::text_plain(body),
+        };
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
         send.await.map_err(|_| Error::Send)?;
         chat.check()
@@ -253,6 +263,48 @@ impl Timeline {
         // Dahinter wartende Nachrichten gehen jetzt hinaus.
         self.room.send_queue().set_enabled(true);
         Ok(())
+    }
+
+    /// Leitet den Text einer Nachricht weiter, ohne Absender und Zitat.
+    pub async fn forward(&self, chat: &Chat, key: &str, to: &matrix_sdk::Room) -> Result<()> {
+        chat.check()?;
+        let mut kind = match self.event(key).await?.content().as_message() {
+            Some(m) => m.msgtype().clone(),
+            None => return Err(Error::Forward),
+        };
+        let (MessageType::Text(_) | MessageType::Notice(_) | MessageType::Emote(_)) = &kind else {
+            return Err(Error::Forward);
+        };
+        // Nur weitergeben, was die Spezifikation als Formatierung erlaubt. Den
+        // Text einer beantworteten Nachricht hat das SDK schon entfernt.
+        kind.sanitize(HtmlSanitizerMode::Strict, RemoveReplyFallback::No);
+        if rooms::encrypted(to).await? {
+            rooms::confirmed(&to.client()).await?;
+        }
+        let content = RoomMessageEventContent::new(kind);
+        let send = to.send_queue();
+        let send: crate::Boxed<'_, _> = Box::pin(send.send(content.into()).into_future());
+        send.await.map_err(|_| Error::Send)?;
+        chat.check()
+    }
+
+    /// Adresse des Links `n` einer Nachricht.
+    pub async fn link(&self, chat: &Chat, key: &str, n: usize) -> Result<String> {
+        chat.check()?;
+        let e = self.event(key).await?;
+        let nodes = match e.content() {
+            TimelineItemContent::MsgLike(m) => formatted(&m.kind),
+            _ => None,
+        };
+        let href = nodes.as_deref().and_then(|l| format::link(l, n));
+        href.map(str::to_owned).ok_or(Error::NoMessage)
+    }
+
+    async fn event(&self, key: &str) -> Result<EventTimelineItem> {
+        let items = self.inner.items().await;
+        let found = items.iter().find(|i| i.unique_id().0 == key);
+        let e = found.and_then(|i| i.as_event());
+        e.cloned().ok_or(Error::NoMessage)
     }
 
     async fn unsent(&self, key: &str) -> Option<ui::TimelineEventItemId> {
@@ -346,6 +398,7 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
         own,
         time,
         text: text::body(&body),
+        content: formatted(&m.kind),
         style,
         big: style == Style::Text && e.contains_only_emojis(),
         edited: matches!(&m.kind, MsgLikeKind::Message(m) if m.is_edited()),
@@ -356,6 +409,25 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
         warning: warning(e),
         sender: who,
     }))
+}
+
+/// Formatierter Inhalt einer Textnachricht.
+fn formatted(k: &MsgLikeKind) -> Option<Vec<Node>> {
+    let html = |f: &Option<FormattedBody>| {
+        f.as_ref()
+            .filter(|f| f.format == MessageFormat::Html)
+            .map(|f| f.body.clone())
+    };
+    let MsgLikeKind::Message(m) = k else {
+        return None;
+    };
+    let (body, html) = match m.msgtype() {
+        MessageType::Text(t) => (&t.body, html(&t.formatted)),
+        MessageType::Emote(t) => (&t.body, html(&t.formatted)),
+        MessageType::Notice(t) => (&t.body, html(&t.formatted)),
+        _ => return None,
+    };
+    format::content(body, html.as_deref())
 }
 
 /// Text einer Nachricht. `None`: nichts, was sich anzeigen ließe.

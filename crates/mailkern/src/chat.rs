@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::dav::ical;
 use crate::error::{Error, Result};
 use crate::store::{get_setting, set_setting};
 
@@ -66,6 +67,40 @@ impl ChatAccount {
                 && u.fragment().is_none()
         })
     }
+}
+
+/// Person aus dem Adressbuch mit Matrix-Adresse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChatContact {
+    pub id: String,
+    pub name: String,
+}
+
+/// Kontakte mit Matrix-Adresse aus den eingeblendeten Adressbüchern.
+pub fn contacts(conn: &Connection) -> Result<Vec<ChatContact>> {
+    let mut st = conn.prepare(
+        "SELECT i.raw
+         FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+              JOIN dav_accounts a ON a.id = c.account_id
+         WHERE c.kind = 'addressbook' AND a.active = 1 AND c.enabled = 1
+           AND (i.pending IS NULL OR i.pending <> 'delete')
+           AND instr(lower(i.raw), 'matrix:') > 0
+         ORDER BY i.title COLLATE NOCASE, i.id",
+    )?;
+    let rows: Vec<String> = st
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows
+        .iter()
+        .filter_map(|raw| ical::contact(raw).ok())
+        .flat_map(|c| {
+            let name = c.full_name;
+            c.chats.into_iter().map(move |id| ChatContact {
+                id,
+                name: name.clone(),
+            })
+        })
+        .collect())
 }
 
 pub fn account(conn: &Connection) -> Result<Option<ChatAccount>> {

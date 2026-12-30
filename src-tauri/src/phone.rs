@@ -224,7 +224,7 @@ fn db(state: &AppState) -> Option<VaultDb> {
     state.vault().and_then(VaultDb::new)
 }
 
-fn unlocked_db(state: &AppState) -> CmdResult<VaultDb> {
+pub(crate) fn unlocked_db(state: &AppState) -> CmdResult<VaultDb> {
     db(state).ok_or_else(|| tresor::Error::Locked.to_string())
 }
 

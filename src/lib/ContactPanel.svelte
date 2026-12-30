@@ -53,6 +53,7 @@
   let note = $state("");
   let emails = $state<api.ContactEntry[]>([]);
   let phones = $state<api.ContactEntry[]>([]);
+  let chats = $state<string[]>([]);
   let bookId = $state<number | null>(null);
 
   // OpenPGP-Schlüssel (vCard KEY): Bearbeitungsliste und lokaler Schlüsselbund.
@@ -127,6 +128,7 @@
     note = v?.note ?? "";
     emails = v ? v.emails.map((e) => ({ ...e })) : [{ kind: "home", value: "" }];
     phones = v ? v.phones.map((e) => ({ ...e })) : [];
+    chats = [...(v?.chats ?? [])];
     const ke = (v?.keys ?? []).map((k) => ({ keep: k.index, label: keyLabel(k) }));
     keyEdits = ke;
     keyOrig = JSON.stringify(ke.map((k) => k.keep));
@@ -189,6 +191,7 @@
         note,
         emails: emails.filter((e) => e.value.trim()),
         phones: phones.filter((p) => p.value.trim()),
+        chats: chats.filter((c) => c.trim()),
         keys:
           JSON.stringify(keyEdits.map((k) => k.keep ?? k.fingerprint)) === keyOrig
             ? null
@@ -339,6 +342,16 @@
           {/each}
           <button type="button" class="link" onclick={() => (phones = [...phones, { kind: "cell", value: "" }])}>Telefon hinzufügen</button>
         </fieldset>
+        <fieldset>
+          <legend>Matrix</legend>
+          {#each chats as _, i (i)}
+            <div class="entry">
+              <input bind:value={chats[i]} maxlength="255" placeholder="@name:example.org" aria-label="Matrix-Adresse" />
+              <button type="button" class="iconbtn" aria-label="Entfernen" onclick={() => (chats = chats.filter((_, j) => j !== i))}><Icon name="minus" /></button>
+            </div>
+          {/each}
+          <button type="button" class="link" onclick={() => (chats = [...chats, ""])}>Matrix-Adresse hinzufügen</button>
+        </fieldset>
         <label>Notiz <textarea bind:value={note} rows="4" maxlength="10000"></textarea></label>
         <fieldset data-testid="kontakt-schluessel-bearbeiten">
           <legend>OpenPGP-Schlüssel</legend>
@@ -385,6 +398,7 @@
                 <p class="v-title">{item.server.fullName}</p>
                 {#each item.server.emails as e (e.value)}<p class="v-meta">{e.value}</p>{/each}
                 {#each item.server.phones as p (p.value)}<p class="v-meta">{p.value}</p>{/each}
+                {#each item.server.chats ?? [] as c (c)}<p class="v-meta">{c}</p>{/each}
               {:else}<p class="hint">Auf dem Server gelöscht.</p>{/if}
             </section>
             <section>
@@ -392,6 +406,7 @@
               <p class="v-title">{item.mine.fullName}</p>
               {#each item.mine.emails as e (e.value)}<p class="v-meta">{e.value}</p>{/each}
               {#each item.mine.phones as p (p.value)}<p class="v-meta">{p.value}</p>{/each}
+              {#each item.mine.chats ?? [] as c (c)}<p class="v-meta">{c}</p>{/each}
             </section>
           </div>
           <div class="actions">
@@ -437,6 +452,14 @@
                   </button>
                 {/if}
               </dd>
+            {/each}
+          </dl>
+        {/if}
+        {#if v.chats?.length}
+          <dl>
+            {#each v.chats as c (c)}
+              <dt>Matrix</dt>
+              <dd><span class="val">{c}</span></dd>
             {/each}
           </dl>
         {/if}

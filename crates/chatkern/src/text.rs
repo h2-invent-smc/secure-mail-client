@@ -2,7 +2,7 @@
 //! ohne Steuerzeichen und ohne Zeichen, die die Schreibrichtung umkehren.
 
 /// Längste angezeigte Nachricht; die Spezifikation erlaubt je Ereignis 64 KiB.
-const MAX_BODY: usize = 20_000;
+pub(crate) const MAX_BODY: usize = 20_000;
 const MAX_NAME: usize = 100;
 const MAX_PREVIEW: usize = 200;
 
@@ -39,12 +39,15 @@ pub(crate) fn preview(s: &str) -> String {
 }
 
 pub(crate) fn body(s: &str) -> String {
-    let clean = s
-        .chars()
+    cut(clean(s), MAX_BODY)
+}
+
+/// Höchstens [`MAX_BODY`] Zeichen und eines, an dem man die Kürzung erkennt.
+pub(crate) fn clean(s: &str) -> String {
+    s.chars()
         .filter(|c| !hidden(*c) && (!c.is_control() || matches!(c, '\n' | '\t')))
         .take(MAX_BODY + 1)
-        .collect();
-    cut(clean, MAX_BODY)
+        .collect()
 }
 
 #[cfg(test)]

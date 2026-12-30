@@ -23,10 +23,17 @@ vi.mock("./api", async (orig) => ({
   chatInviteAccept: vi.fn(async () => {}),
   chatInviteDecline: vi.fn(async () => {}),
   chatAvatar: vi.fn(),
+  chatForward: vi.fn(async () => {}),
+  chatOpenLink: vi.fn(async () => {}),
+  chatContacts: vi.fn(async () => []),
+  davListCollections: vi.fn(async () => [{ id: 7, kind: "addressbook", name: "Privat", enabled: true, readonly: false }]),
+  davContacts: vi.fn(async () => []),
+  davSaveContact: vi.fn(async () => ({ id: 1, outcome: "saved" })),
 }));
 
 import * as api from "./api";
 import Chat from "./Chat.svelte";
+import { messageMarkdown } from "./chatMarkdown";
 import { applyChanges } from "./chatRooms.svelte";
 import { chat } from "./chatStore.svelte";
 
@@ -52,6 +59,7 @@ const msg = (key: string, text: string, more: Partial<api.ChatMessage> = {}): ap
   own: false,
   time: 1_700_000_000_000,
   text,
+  content: null,
   style: "text",
   big: false,
   edited: false,
@@ -241,5 +249,107 @@ describe("Profilbild", () => {
     await waitFor(() => expect(api.chatAvatar).toHaveBeenCalledWith(avatar));
     expect(api.chatAvatar).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: /Erika Muster/ }).querySelector(".av")!.textContent).toContain("EM");
+  });
+});
+
+describe("Formatierte Nachrichten", () => {
+  const code = 'fn main() {\n    println!("`");\n}';
+  const content: api.ChatNode[] = [
+    { t: "p", c: ["Ein ", { t: "strong", c: ["fetter"] }, " Satz mit ", { t: "a", href: "https://example.org/x", n: 1, c: ["Link"] }] },
+    { t: "pre", code, lang: "rust" },
+    { t: "ul", c: [{ t: "li", c: ["eins", { t: "ol", start: 3, c: [{ t: "li", c: ["drei"] }] }] }, { t: "li", c: [{ t: "p", c: ["zwei"] }] }] },
+  ];
+  const markdown = "Ein **fetter** Satz mit [Link](https://example.org/x)\n\n```rust\n" + code + "\n```\n\n- eins\n  3. drei\n- zwei";
+  let copied = "";
+
+  beforeEach(() => {
+    copied = "";
+    document.execCommand = vi.fn(() => {
+      copied = (document.activeElement as HTMLTextAreaElement).value;
+      return true;
+    });
+  });
+  const show = async () => {
+    await open();
+    await click(/Team/);
+    await waitFor(() => expect(onItems).toBeTruthy());
+    onItems!([{ op: "reset", items: [{ kind: "start", key: "s" }, msg("1", "roh", { content })] }]);
+    await screen.findByText("fetter");
+  };
+
+  it("kopiert die Nachricht als Markdown und den Code unverändert", async () => {
+    await show();
+    expect(screen.getByTestId("chat-verlauf").querySelector("strong")!.textContent).toBe("fetter");
+    await fireEvent.click(screen.getByTestId("nachricht-kopieren"));
+    expect(copied).toBe(markdown);
+    await fireEvent.click(screen.getByTestId("code-kopieren"));
+    expect(copied).toBe(code);
+  });
+
+  it("Markdown für Zitat, Tabelle und Code mit Backticks", () => {
+    const md = (c: api.ChatNode[]) => messageMarkdown({ text: "", content: c });
+    expect(md([{ t: "blockquote", c: [{ t: "p", c: ["a", { t: "br" }, "b"] }] }, "c"])).toBe("> a\n> b\n\nc");
+    const cell = (t: "th" | "td", x: string): api.ChatNode => ({ t, c: [x] });
+    expect(
+      md([{ t: "table", c: [{ t: "thead", c: [{ t: "tr", c: [cell("th", "A"), cell("th", "B")] }] }, { t: "tbody", c: [{ t: "tr", c: [cell("td", "1|2"), { t: "td" }] }] }] }]),
+    ).toBe("| A | B |\n| --- | --- |\n| 1\\|2 |  |");
+    // Ein Schrägstrich vor | darf die Maskierung nicht aufheben; andere bleiben.
+    expect(md([{ t: "table", c: [{ t: "tr", c: [cell("td", "C:\\x\\|y")] }] }])).toBe("| C:\\x\\\\\\|y |\n| --- |");
+    // Lange Folgen kosten nur lineare Zeit.
+    const long = "\\".repeat(60_000);
+    const start = performance.now();
+    expect(md([{ t: "table", c: [{ t: "tr", c: [cell("td", long)] }] }])).toBe(`| ${long} |\n| --- |`);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(md([{ t: "code", c: ["a`b"] }, " ", { t: "a", href: "https://example.org/", n: 1, c: ["https://example.org"] }])).toBe("``a`b`` https://example.org");
+    expect(md([{ t: "pre", code: "```" }])).toBe("````\n```\n````");
+    expect(messageMarkdown({ text: "a  b\n", content: null })).toBe("a  b\n");
+  });
+
+  it("Link öffnet erst nach der Bestätigung mit sichtbarem Ziel", async () => {
+    await show();
+    await fireEvent.click(screen.getByTestId("chat-link"));
+    expect(api.chatOpenLink).not.toHaveBeenCalled();
+    expect(screen.getByText("https://example.org/x")).toBeTruthy();
+    await click(/^Abbrechen/);
+    expect(screen.queryByTestId("chat-link-ja")).toBeNull();
+    await fireEvent.click(screen.getByTestId("chat-link"));
+    await fireEvent.click(screen.getByTestId("chat-link-ja"));
+    expect(api.chatOpenLink).toHaveBeenCalledWith(TEAM.id, "1", 1);
+    expect(api.chatOpenLink).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Weiterleiten und Kontakte", () => {
+  it("an Chat und Kontakt; warnt vor unverschlüsselten Zielen; Fehler bleiben ausgewählt", async () => {
+    vi.mocked(api.chatContacts).mockResolvedValue([{ id: "@max:example.org", name: "Max Muster" }]);
+    vi.mocked(api.chatForward).mockImplementation(async (_r, _k, to) => {
+      if (to.startsWith("@")) throw "Der Chat mit dieser Person lässt sich nicht anlegen.";
+    });
+    await open([TEAM, room("!offen:example.org", "Offen", { encrypted: false }), EINLADUNG]);
+    await click(/Team/);
+    await waitFor(() => expect(onItems).toBeTruthy());
+    onItems!([{ op: "reset", items: [msg("1", "Hallo")] }]);
+    await fireEvent.click(await screen.findByTestId("nachricht-weiter"));
+    const d = within(screen.getByTestId("weiterleiten"));
+    expect(d.queryByText("Projekt")).toBeNull();
+    expect(d.queryByText("Team")).toBeNull();
+    await fireEvent.click(await d.findByRole("checkbox", { name: /Max Muster/ }));
+    expect(d.queryByRole("status")).toBeNull();
+    await fireEvent.click(d.getByRole("checkbox", { name: /Offen/ }));
+    expect(d.getByRole("status").textContent).toContain("nicht verschlüsselt");
+    await fireEvent.click(d.getByTestId("weiterleiten-ja"));
+    expect((await d.findByRole("alert")).textContent).toContain("Max Muster");
+    expect(vi.mocked(api.chatForward).mock.calls.map((c) => c[2])).toEqual(["!offen:example.org", "@max:example.org"]);
+    expect((d.getByRole("checkbox", { name: /Offen/ }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("speichert die Matrix-Adresse einer Person im Adressbuch", async () => {
+    await openTeam();
+    await fireEvent.click(screen.getByTestId("chat-absender"));
+    expect(screen.getByTestId("chat-person").textContent).toContain(erika.id);
+    await fireEvent.click(screen.getByTestId("person-speichern"));
+    expect(((await screen.findByTestId("kontakt-matrix")) as HTMLInputElement).value).toBe(erika.id);
+    await fireEvent.click(screen.getByTestId("kontakt-anlegen"));
+    expect(api.davSaveContact).toHaveBeenCalledWith(7, null, expect.objectContaining({ given: "Erika", family: "Muster", chats: [erika.id] }));
   });
 });

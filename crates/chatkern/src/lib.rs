@@ -17,6 +17,7 @@
 
 pub mod avatar;
 pub mod connection;
+pub mod format;
 mod http;
 pub mod login;
 pub mod rooms;
@@ -91,6 +92,22 @@ pub enum Error {
     TooLong,
     #[error("Die Nachricht lässt sich nicht senden.")]
     Send,
+    #[error("Diese Nachricht gibt es nicht mehr.")]
+    NoMessage,
+    #[error("Weiterleiten lassen sich bisher nur Textnachrichten.")]
+    Forward,
+    #[error("Die Matrix-Adresse ist ungültig, z. B. @name:example.org.")]
+    BadAddress,
+    #[error("Der Chat mit dieser Person lässt sich nicht anlegen.")]
+    Invite,
+    #[error(
+        "Dieses Gerät ist noch nicht bestätigt. In verschlüsselten Räumen kann es deshalb nicht senden."
+    )]
+    Unconfirmed,
+    #[error(
+        "Der Direktchat mit dieser Person ist nicht verschlüsselt. Bitte den Raum unter „Chats“ auswählen."
+    )]
+    OpenDirect,
     #[error("Das Bild lässt sich nicht laden.")]
     Picture,
 }

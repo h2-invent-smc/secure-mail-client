@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-contacts"
+description = "Enables the chat_contacts command without any pre-configured scope."
+commands.allow = ["chat_contacts"]
+
+[[permission]]
+identifier = "deny-chat-contacts"
+description = "Denies the chat_contacts command without any pre-configured scope."
+commands.deny = ["chat_contacts"]

@@ -1074,6 +1074,8 @@ pub struct Contact {
     pub org: String,
     pub emails: Vec<Entry>,
     pub phones: Vec<Entry>,
+    /// Matrix-Adressen (`IMPP`, RFC 6350 Abschn. 6.4.3).
+    pub chats: Vec<String>,
     pub note: String,
     /// `KEY`-Eigenschaften in Reihenfolge der vCard.
     pub keys: Vec<ContactKey>,
@@ -1218,6 +1220,53 @@ fn types_of(l: &Line) -> String {
         .join(",")
 }
 
+const MAX_CHATS: usize = 20;
+
+/// `@name:server` nach der Matrix-Spezifikation, ohne Leer- und Steuerzeichen.
+fn valid_matrix(s: &str) -> bool {
+    s.len() <= 255
+        && s.strip_prefix('@')
+            .and_then(|r| r.split_once(':'))
+            .is_some_and(|(name, server)| {
+                !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_graphic())
+                    && !server.is_empty()
+                    && server
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c))
+            })
+}
+
+/// Matrix-Adresse einer `IMPP`-Zeile (`matrix:u/name:server`, auch die ältere
+/// Form `matrix:@name:server`).
+fn matrix_address(l: &Line) -> Option<String> {
+    let v = unescape(l.value.trim());
+    let (scheme, rest) = v.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("matrix") {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let id = match rest.strip_prefix("u/") {
+        Some(r) => format!("@{r}"),
+        None => rest.to_owned(),
+    };
+    let id = String::from_utf8(percent_decode(&id)?).ok()?;
+    valid_matrix(&id).then_some(id)
+}
+
+/// `IMPP`-Zeile als Matrix-URI.
+fn matrix_line(id: &str) -> Line {
+    let mut uri = String::from("matrix:u/");
+    for b in id.trim().trim_start_matches('@').bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:[]=+".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Line::new("IMPP", &uri)
+}
+
 /// Liest den ersten Kontakt eines vCard-Objekts.
 pub fn contact(text: &str) -> Result<Contact> {
     let lines = parse(text)?;
@@ -1246,6 +1295,7 @@ pub fn contact(text: &str) -> Result<Contact> {
                 kind: Kind::from_types(&types_of(l)),
                 value: unescape(l.value.trim_start_matches("tel:")),
             }),
+            "IMPP" if c.chats.len() < MAX_CHATS => c.chats.extend(matrix_address(l)),
             "KEY" => {
                 if key_index < MAX_CONTACT_KEYS
                     && let Some(k) = contact_key(key_index, l)
@@ -1285,6 +1335,9 @@ pub struct ContactInput {
     pub emails: Vec<Entry>,
     pub phones: Vec<Entry>,
     pub note: String,
+    /// Matrix-Adressen: `None` = unverändert.
+    #[serde(default)]
+    pub chats: Option<Vec<String>>,
     /// Schlüssel: `None` = unverändert. Sonst die gewünschte Liste.
     #[serde(default)]
     pub keys: Option<Vec<KeyInput>>,
@@ -1327,7 +1380,10 @@ impl ContactInput {
             "Organisation ist zu lang oder ungültig",
         )?;
         check_text(&self.note, 10_000, true, "Notiz ist zu lang oder ungültig")?;
-        if self.emails.len() > 20 || self.phones.len() > 20 {
+        if self.emails.len() > 20
+            || self.phones.len() > 20
+            || self.chats.as_ref().is_some_and(|c| c.len() > MAX_CHATS)
+        {
             return Err(Error::InvalidInput("Zu viele Einträge"));
         }
         for e in &self.emails {
@@ -1355,6 +1411,13 @@ impl ContactInput {
                 if !ok {
                     return Err(Error::InvalidInput("Schlüsselangabe ist ungültig"));
                 }
+            }
+        }
+        for c in self.chats.iter().flatten() {
+            if !valid_matrix(c.trim()) {
+                return Err(Error::InvalidInput(
+                    "Matrix-Adresse ist ungültig, z. B. @name:example.org",
+                ));
             }
         }
         for p in &self.phones {
@@ -1432,6 +1495,7 @@ pub fn new_contact(uid: &str, input: &ContactInput, now: i64) -> Result<String> 
         Line::new("REV", &utc_stamp(now)),
     ];
     l.extend(input.lines());
+    l.extend(input.chats.iter().flatten().map(|c| matrix_line(c)));
     for k in input.keys.iter().flatten() {
         match &k.data {
             Some(d) if k.keep.is_none() => l.push(key_line(d, false)),
@@ -1483,6 +1547,23 @@ pub fn update_contact(raw: &str, input: &ContactInput, now: i64) -> Result<Strin
     for (changed, names) in changes {
         if changed {
             replace_field(&mut lines, false, names, &pick(names)).ok_or(Error::Unparsable)?;
+        }
+    }
+    if let Some(chats) = &input.chats {
+        let new: Vec<String> = chats.iter().map(|c| c.trim().to_owned()).collect();
+        if new != current.chats {
+            // Andere Dienste (`IMPP:xmpp:…`) bleiben samt Beschriftung stehen.
+            let r = master(&lines, false).ok_or(Error::Unparsable)?;
+            let old: Vec<usize> = own_lines(&lines, r)
+                .into_iter()
+                .filter(|(_, l)| l.name == "IMPP" && matrix_address(l).is_some())
+                .map(|(i, _)| i)
+                .collect();
+            for i in old.into_iter().rev() {
+                lines.remove(i);
+            }
+            let (_, end) = master(&lines, false).ok_or(Error::Unparsable)?;
+            lines.splice(end..end, new.iter().map(|c| matrix_line(c)));
         }
     }
     if let Some(keys) = &input.keys {
@@ -2229,7 +2310,14 @@ const EVENT_FIELDS: &[&[&str]] = &[
     &["DESCRIPTION"],
     &["DTSTART", "DTEND", "DURATION"],
 ];
-const CONTACT_FIELDS: &[&[&str]] = &[&["FN", "N"], &["ORG"], &["EMAIL"], &["TEL"], &["NOTE"]];
+const CONTACT_FIELDS: &[&[&str]] = &[
+    &["FN", "N"],
+    &["ORG"],
+    &["EMAIL"],
+    &["TEL"],
+    &["IMPP"],
+    &["NOTE"],
+];
 
 /// Bereich des Haupteintrags: erster VEVENT ohne RECURRENCE-ID bzw. erste VCARD.
 fn master(lines: &[Line], event: bool) -> Option<(usize, usize)> {
@@ -2556,6 +2644,7 @@ mod tests {
             }],
             phones: vec![],
             note: String::new(),
+            chats: None,
             keys: None,
         };
         let out = update_contact(KARTE, &input, 0).unwrap();
@@ -2578,6 +2667,7 @@ mod tests {
             emails: vec![],
             phones: vec![],
             note: String::new(),
+            chats: None,
             keys: None,
         };
         assert!(i.validate().is_err());
@@ -2714,6 +2804,7 @@ mod tests {
                 value: "+49 170 1111111".into(),
             }],
             note: "Erste Zeile\nZweite".into(),
+            chats: None,
             keys: None,
         };
         let mine = update_contact(base, &input, 0).unwrap();
@@ -2772,6 +2863,7 @@ mod tests {
             }],
             phones: vec![],
             note: String::new(),
+            chats: None,
             keys,
         }
     }
@@ -2955,5 +3047,60 @@ mod tests {
         }
         // Neuer Kontakt kennt keine vorhandenen Zeilen.
         assert!(new_contact("u", &eingabe(Some(vec![behalten(0)])), 1).is_err());
+    }
+
+    #[test]
+    fn matrix_adresse_im_kontakt() {
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:k1\r\nFN:Erika\r\nN:;Erika;;;\r\nitem1.IMPP;X-SERVICE-TYPE=Jabber:xmpp:erika@example.org\r\nitem1.X-ABLabel:Arbeit\r\nIMPP:matrix:@alt:example.org\r\nIMPP:matrix:roomid/x:example.org\r\nEND:VCARD\r\n";
+        let c = contact(raw).unwrap();
+        assert_eq!(c.chats, ["@alt:example.org"]);
+        let mut input = ContactInput {
+            given: "Erika".into(),
+            family: String::new(),
+            org: String::new(),
+            emails: vec![],
+            phones: vec![],
+            note: String::new(),
+            chats: None,
+            keys: None,
+        };
+        let same = update_contact(raw, &input, 0).unwrap();
+        assert_eq!(contact(&same).unwrap().chats, c.chats);
+        input.chats = Some(vec![
+            "@alt:example.org".into(),
+            "@a/b=2f:matrix.example.org:8448".into(),
+        ]);
+        let new = update_contact(raw, &input, 0).unwrap();
+        assert_eq!(Some(contact(&new).unwrap().chats), input.chats);
+        for keep in [
+            "xmpp:erika@example.org",
+            "X-ABLABEL:Arbeit",
+            "matrix:roomid/x",
+        ] {
+            assert!(new.contains(keep), "{new}");
+        }
+        assert!(new.contains("IMPP:matrix:u/alt:example.org"));
+        assert_eq!(
+            contact(&new_contact("k2", &input, 0).unwrap())
+                .unwrap()
+                .chats
+                .len(),
+            2
+        );
+        // Einseitig ergänzt: Die eigene Fassung geht nicht verloren.
+        let Merge::Clean { data, changed } = merge(false, raw, &new, raw, 0).unwrap() else {
+            panic!("Konflikt");
+        };
+        assert!(changed && data.contains("matrix:u/a%2Fb"));
+        for bad in [
+            "erika",
+            "@erika",
+            "@:example.org",
+            "@a b:example.org",
+            "@a:example.org/x",
+        ] {
+            input.chats = Some(vec![bad.into()]);
+            assert!(input.validate().is_err(), "{bad}");
+        }
     }
 }

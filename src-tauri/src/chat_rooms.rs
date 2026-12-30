@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chatkern::rooms::{self, Room};
 use chatkern::timeline::{Change, Timeline};
 use chatkern::{Chat, avatar};
+use mailkern::chat::ChatContact;
+use mailkern::store::Db;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Semaphore;
@@ -223,6 +225,55 @@ pub async fn chat_invite_accept(state: State<'_, Arc<AppState>>, room: String) -
 pub async fn chat_invite_decline(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<()> {
     let c = chat(&state)?;
     rooms::decline(&c, &room).await.map_err(msg)
+}
+
+/// Leitet eine Textnachricht aus dem geöffneten Raum weiter: in einen Raum
+/// (`!…`) oder an eine Person (`@…`).
+#[tauri::command]
+pub async fn chat_forward(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    to: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    let target = if to.starts_with('@') {
+        rooms::direct(&c, &to).await
+    } else {
+        rooms::joined(&c, &to)
+    };
+    t.forward(&c, &key, &target.map_err(msg)?)
+        .await
+        .map_err(msg)
+}
+
+/// Öffnet den Link `link` einer Nachricht im Browser. Die Adresse kommt aus
+/// dem Kern; die Oberfläche fragt vorher nach.
+#[tauri::command]
+pub async fn chat_open_link(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    link: usize,
+) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let (c, t) = opened(&state, &room)?;
+    let href = t.link(&c, &key, link).await.map_err(msg)?;
+    app.opener()
+        .open_url(href.as_str(), None::<&str>)
+        .map_err(|_| "Der Browser konnte nicht geöffnet werden.".to_owned())
+}
+
+/// Kontakte mit Matrix-Adresse aus dem Adressbuch.
+#[tauri::command]
+pub async fn chat_contacts(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ChatContact>> {
+    let d = crate::phone::unlocked_db(&state)?;
+    crate::blocking(move || {
+        d.run(|c| mailkern::chat::contacts(c))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Profilbild als Bildpunkte (RGBA, [`bild::SIDE`] im Quadrat).
