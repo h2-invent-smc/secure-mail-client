@@ -31,6 +31,8 @@ vi.mock("./api", async (orig) => {
     phoneHangup: vi.fn(async () => {}),
     phoneMute: vi.fn(async () => {}),
     phoneKey: vi.fn(async () => {}),
+    phoneSecure: vi.fn(async () => {}),
+    phoneUnsecured: vi.fn(async () => {}),
     phoneDial: vi.fn(async () => {}),
     phoneRetry: vi.fn(async () => {}),
     phoneSettingsGet: vi.fn(),
@@ -68,7 +70,7 @@ import PhoneSettings from "./PhoneSettings.svelte";
 import PhoneStatus from "./PhoneStatus.svelte";
 
 const BEREIT: api.PhoneView = { enabled: true, configured: true, account: true, registration: { state: "online" }, call: null };
-const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false, encrypted: false };
+const ANRUF: api.PhoneCall = { id: 7, incoming: true, number: "+4930123456", name: "Erika Beispiel", remoteName: "Netzname", phase: "incoming", since: null, muted: false, encrypted: false, e2e: { state: "off" as const } };
 const EINST: api.PhoneSettings = { enabled: true, enabledManaged: false, account: ZUGANG, managed: false, locked: true, lockedAvailable: true, devices: LEER };
 
 beforeEach(() => {
@@ -423,6 +425,43 @@ describe("Einstellungen", () => {
     expect(screen.queryByTestId("anruf-verschluesselt")).toBeNull();
     phone.view = { ...BEREIT, call: { ...active, encrypted: true } };
     expect((await screen.findByTestId("anruf-verschluesselt")).textContent).toContain("bis zum Anbieter");
+  });
+
+  it("Ende-zu-Ende: im Gespräch einschalten, Code nur bei bestehender Verschlüsselung", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1, encrypted: true };
+    const show = (e2e: api.CallE2e) => (phone.view = { ...BEREIT, call: { ...active, e2e } });
+    // Beim Klingeln gibt es nichts zu verschlüsseln.
+    phone.view = { ...BEREIT, call: { ...ANRUF } };
+    render(CallOverlay);
+    expect(screen.queryByTestId("anruf-e2e-an")).toBeNull();
+    show({ state: "off" });
+    await fireEvent.click(await screen.findByTestId("anruf-e2e-an"));
+    expect(api.phoneSecure).toHaveBeenCalledWith(active.id);
+    show({ state: "pending" });
+    expect((await screen.findByTestId("anruf-e2e")).textContent).toContain("wird aufgebaut");
+    expect([screen.queryByTestId("anruf-code"), screen.queryByTestId("anruf-e2e-an")]).toEqual([null, null]);
+    show({ state: "active", code: "1234 5678 9012" });
+    expect((await screen.findByTestId("anruf-code")).textContent).toBe("1234 5678 9012");
+    // Der schwächere Hinweis entfällt.
+    expect(screen.queryByTestId("anruf-verschluesselt")).toBeNull();
+    show({ state: "broken", code: "1234 5678 9012" });
+    await waitFor(() => expect(screen.getByTestId("anruf-e2e").textContent).toContain("gestört"));
+    expect(screen.queryByTestId("anruf-code")).toBeNull();
+  });
+
+  it("Ende-zu-Ende schlägt fehl: klare Anzeige, bei Pflicht entscheidet der Nutzer", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1 };
+    phone.view = { ...BEREIT, call: { ...active, e2e: { state: "failed", waiting: false } } };
+    render(CallOverlay);
+    expect(screen.getByTestId("anruf-e2e").textContent).toContain("Nicht Ende-zu-Ende");
+    expect(screen.queryByTestId("anruf-e2e-ohne")).toBeNull();
+    phone.view = { ...BEREIT, call: { ...active, e2e: { state: "failed", waiting: true } } };
+    await waitFor(() => expect(screen.getByTestId("anruf-e2e").textContent).toContain("Mikrofon ist aus"));
+    await fireEvent.click(screen.getByTestId("anruf-e2e-erneut"));
+    expect(api.phoneSecure).toHaveBeenCalledWith(active.id);
+    expect(api.phoneUnsecured).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("anruf-e2e-ohne"));
+    expect(api.phoneUnsecured).toHaveBeenCalledWith(active.id);
   });
 
   it("vom Relay vorgegeben: keine Eingabefelder, Tongeräte bleiben wählbar", async () => {

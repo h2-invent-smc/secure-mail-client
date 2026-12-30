@@ -120,6 +120,11 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Rufnummern aus E-Mails und `tel:`-Links sind fremde Eingaben: Der Kern prüft sie, verwirft
   Steuercodes (`*`, `#`), und die App zeigt immer die Nummer, die gewählt wird. Links aus anderen
   Programmen füllen nur das Wählfeld. Kostenpflichtige Nummern erkennt die App nicht.
+- Ende-zu-Ende geht nur zwischen zwei Secure Mail Clients und nur auf Wunsch (im Gespräch oder je
+  Kontakt). Gegen einen Server, der sich aktiv dazwischenschaltet, schützt erst der Vergleich des
+  Codes. Ein Server kann den Aufbau verhindern; das wird angezeigt, und bei einem Kontakt mit
+  eingeschaltetem Schalter bleibt das Mikrofon aus. Verbindungsdaten und Tastentöne sieht er weiter.
+  Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
 - Einzelheiten: [telefon.md](telefon.md).
 
 ## Chat (#215)
