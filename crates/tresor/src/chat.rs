@@ -17,14 +17,17 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::header::hex_encode;
 use crate::kdf::{self, KEY_LEN};
-use crate::vault::{CHAT_DB_FILE, Vault, db_files, open_db, rekey, remove_files};
+use crate::vault::{CHAT_DB_FILE, Vault, db_files, open_db_with, rekey, remove_files};
 
 const SETTING_KEY: &str = "chat_db_key";
 /// Während einer Erneuerung der neue Schlüssel; welcher gilt, zeigt die Datei.
 const SETTING_NEXT_KEY: &str = "chat_db_key_next";
 
 /// Schrittweise Schema-Migrationen, genutzt von `crates/chatspeicher`.
-const MIGRATIONS: &[&str] = &[include_str!("chat_schema.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("chat_schema.sql"),
+    include_str!("chat_search.sql"),
+];
 
 type Key = Zeroizing<[u8; KEY_LEN]>;
 
@@ -121,14 +124,14 @@ impl Vault {
             remove_files(db_files(self.dir(), CHAT_DB_FILE))?;
             let key = kdf::random_bytes::<KEY_LEN>()?;
             durable(main, |c| store_key(c, SETTING_KEY, &key))?;
-            return open_db(&path, &key, true, MIGRATIONS);
+            return open_chat_file(&path, &key, true);
         };
         let next = load_key(main, SETTING_NEXT_KEY)?;
-        let conn = match open_db(&path, &key, !path.exists(), MIGRATIONS) {
+        let conn = match open_chat_file(&path, &key, !path.exists()) {
             // Unterbrochene Erneuerung nach dem Neuverschlüsseln.
             Err(Error::CorruptHeader) if next.is_some() => {
                 let next = next.as_ref().ok_or(Error::CorruptHeader)?;
-                let conn = open_db(&path, next, false, MIGRATIONS)?;
+                let conn = open_chat_file(&path, next, false)?;
                 promote(main)?;
                 return Ok(conn);
             }
@@ -168,6 +171,18 @@ impl Vault {
         self.rotation_fault(12)?;
         promote(main)
     }
+}
+
+/// Die Datei kann wieder kleiner werden (Speichergrenze). Das muss feststehen,
+/// bevor die erste Tabelle entsteht.
+fn open_chat_file(path: &std::path::Path, key: &[u8; KEY_LEN], create: bool) -> Result<Connection> {
+    open_db_with(
+        path,
+        key,
+        create,
+        "PRAGMA auto_vacuum = INCREMENTAL;",
+        MIGRATIONS,
+    )
 }
 
 fn load_key(main: &Connection, name: &str) -> Result<Option<Key>> {

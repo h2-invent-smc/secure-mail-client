@@ -9,6 +9,7 @@ mod autoconfig;
 mod backup;
 mod chat;
 mod chat_rooms;
+mod chat_search;
 mod crypto;
 mod dav;
 mod drafts;
@@ -820,6 +821,10 @@ pub fn run() {
             chat_rooms::chat_members,
             chat_rooms::chat_draft,
             chat_rooms::chat_draft_set,
+            chat_rooms::chat_room_newer,
+            chat_search::chat_search,
+            chat_search::chat_search_set,
+            chat_search::chat_search_state,
             chat_rooms::chat_report,
             chat_rooms::chat_blocked,
             chat_rooms::chat_block,

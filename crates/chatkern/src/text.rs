@@ -38,6 +38,14 @@ pub(crate) fn preview(s: &str) -> String {
     line(s, MAX_PREVIEW)
 }
 
+/// Stück eines Ausschnitts: Leerraum am Rand bleibt stehen.
+pub(crate) fn piece(s: &str) -> String {
+    clean(s)
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect()
+}
+
 pub(crate) fn body(s: &str) -> String {
     cut(clean(s), MAX_BODY)
 }

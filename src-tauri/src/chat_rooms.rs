@@ -103,6 +103,11 @@ pub(crate) async fn watch(app: &AppHandle, chat: &Chat) {
     .await;
 }
 
+/// Leere Liste: Die Oberfläche schließt den geöffneten Raum.
+pub(crate) fn gone(app: &AppHandle) {
+    let _ = app.emit(EVENT_ROOMS, Vec::<Room>::new());
+}
+
 /// Zeigt eine Systemmeldung, außer der Raum liegt gerade offen vorn. `session`:
 /// Nach einer Sperre erscheint nichts mehr aus der alten Sitzung.
 pub(crate) fn announce(app: &AppHandle, session: u64, a: Alert) {
@@ -116,7 +121,7 @@ pub(crate) fn announce(app: &AppHandle, session: u64, a: Alert) {
     crate::notify::new_chat(app, session, &a);
 }
 
-fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
+pub(crate) fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
     state
         .chat
         .open()
@@ -143,11 +148,12 @@ pub fn chat_rooms(state: State<'_, Arc<AppState>>) -> Vec<Room> {
 }
 
 /// Öffnet einen Raum statt des bisherigen. `changes` erhält erst den ganzen
-/// Verlauf, dann jede Änderung.
+/// Verlauf, dann jede Änderung. `at`: Fundstelle, bei der er beginnt.
 #[tauri::command]
 pub async fn chat_room_open(
     state: State<'_, Arc<AppState>>,
     room: String,
+    at: Option<String>,
     changes: Channel<Vec<Change>>,
 ) -> CmdResult<()> {
     let c = chat(&state)?;
@@ -160,7 +166,11 @@ pub async fn chat_room_open(
         i.opening += 1;
         i.opening
     };
-    let timeline = Arc::new(Timeline::open(&c, &room).await.map_err(msg)?);
+    let timeline = Arc::new(
+        Timeline::open(&c, &room, at.as_deref())
+            .await
+            .map_err(msg)?,
+    );
     let (t, c2) = (Arc::clone(&timeline), Arc::clone(&c));
     let task = tauri::async_runtime::spawn(async move {
         let send = |l: Vec<Change>| {
@@ -195,6 +205,10 @@ pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
         }
         i.wanted = None;
         i.opening += 1;
+        drop(i);
+        if let Ok(c) = chat(&state) {
+            c.idle();
+        }
     }
 }
 
@@ -203,6 +217,14 @@ pub fn chat_room_close(state: State<'_, Arc<AppState>>, room: String) {
 pub async fn chat_room_older(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<bool> {
     let (c, t) = opened(&state, &room)?;
     t.older(&c).await.map_err(msg)
+}
+
+/// Lädt neuere Nachrichten nach einer Fundstelle. `true`: Das Ende ist
+/// erreicht.
+#[tauri::command]
+pub async fn chat_room_newer(state: State<'_, Arc<AppState>>, room: String) -> CmdResult<bool> {
+    let (c, t) = opened(&state, &room)?;
+    t.newer(&c).await.map_err(msg)
 }
 
 #[tauri::command]

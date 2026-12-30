@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use chatkern::search::Limit;
 use chatkern::{Chat, Error};
 use testserver::TestCa;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -73,14 +74,18 @@ async fn verbindet_nur_mit_gueltigem_zertifikat() {
     let (_d, v, _) = vault();
     let ca = TestCa::new("Test-CA");
     let ok = server(&ca, &["localhost"], versions()).await;
-    let chat = Chat::open(v.clone(), &ok, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v.clone(), &ok, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     chat.probe().await.unwrap();
 
     // Fremde CA und falscher Name.
     let foreign = server(&TestCa::new("Fremd"), &["localhost"], versions()).await;
     let name = server(&ca, &["matrix.example.org"], versions()).await;
     for url in [foreign, name] {
-        let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
+        let chat = Chat::open(v.clone(), &url, tls(&ca), Limit::None)
+            .await
+            .unwrap();
         assert!(
             matches!(chat.probe().await, Err(Error::Certificate)),
             "{url}"
@@ -99,11 +104,13 @@ async fn weiterleitung_und_klartext_werden_nicht_befolgt() {
         format!("HTTP/1.1 302 Found\r\nLocation: {target}_matrix/client/versions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
     )
     .await;
-    let chat = Chat::open(v.clone(), &redirect, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v.clone(), &redirect, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     assert!(matches!(chat.probe().await, Err(Error::Connect)));
 
     let plain = Url::parse("http://localhost:1").unwrap();
-    let r = Chat::open(v, &plain, tls(&ca)).await;
+    let r = Chat::open(v, &plain, tls(&ca), Limit::None).await;
     assert!(matches!(r, Err(Error::InvalidServer)));
 }
 
@@ -112,18 +119,20 @@ async fn sperre_beendet_die_verbindung_endgueltig() {
     let (_d, v, pw) = vault();
     let ca = TestCa::new("Test-CA");
     let url = server(&ca, &["localhost"], versions()).await;
-    let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v.clone(), &url, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     v.lock();
     assert!(matches!(chat.probe().await, Err(Error::Locked)));
     assert!(chat.client().is_err());
-    let r = Chat::open(v.clone(), &url, tls(&ca)).await;
+    let r = Chat::open(v.clone(), &url, tls(&ca), Limit::None).await;
     assert!(matches!(r, Err(Error::Locked)));
 
     // Nach dem Entsperren gilt die alte Verbindung weiter als beendet.
     v.unlock(&pw).unwrap();
     assert!(matches!(chat.probe().await, Err(Error::Locked)));
     chat.close();
-    let chat = Chat::open(v, &url, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v, &url, tls(&ca), Limit::None).await.unwrap();
     chat.probe().await.unwrap();
 }
 
@@ -168,8 +177,10 @@ async fn verschluesselt_ueber_einen_homeserver() {
     let url = tls_front(&ca, std::env::var("SMC_MATRIX_TEST").unwrap()).await;
     let (_da, va, _) = vault();
     let (_db, vb, pw_b) = vault();
-    let anna = Chat::open(va, &url, tls(&ca)).await.unwrap();
-    let bernd = Chat::open(vb.clone(), &url, tls(&ca)).await.unwrap();
+    let anna = Chat::open(va, &url, tls(&ca), Limit::None).await.unwrap();
+    let bernd = Chat::open(vb.clone(), &url, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     for (chat, name) in [(&anna, "anna"), (&bernd, "bernd")] {
         let client = chat.client().unwrap();
         let mut r = Register::new();
@@ -245,7 +256,9 @@ async fn verschluesselt_ueber_einen_homeserver() {
     assert_eq!(got.lock().unwrap().len(), before);
     bernd.close();
     vb.unlock(&pw_b).unwrap();
-    let bernd = Chat::open(vb.clone(), &url, tls(&ca)).await.unwrap();
+    let bernd = Chat::open(vb.clone(), &url, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     let b = bernd.client().unwrap();
     b.matrix_auth()
         .restore_session(session, matrix_sdk::store::RoomLoadSettings::default())

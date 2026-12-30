@@ -15,7 +15,9 @@ Die Speicherlogik stammt aus [`matrix-sdk-sqlite`](https://crates.io/crates/matr
 
 Das Verschlüsselungsprotokoll selbst (Olm, Megolm) liegt unverändert in `matrix-sdk-crypto` und `vodozemac`. Dieser Crate speichert nur, was sie liefern.
 
-`src/{crypto,state,event_cache,media}_store.rs` erzeugt `uebernehmen.py`. Diese Dateien nicht von Hand ändern.
+`src/{crypto,state,event_cache,media}_store.rs` erzeugt `uebernehmen.py`. Diese Dateien nicht von Hand ändern. `src/search.rs` ist eigener Code.
+
+Suche und Speichergrenze lesen und ändern die Tabellen `chat_event_cache_*` direkt (`src/search.rs`, Trigger in `crates/tresor/src/chat_search.sql`). Ändert upstream deren Aufbau oder die Reihenfolge beim Füllen einer Lücke (`replace_gap_at`), beides anpassen; `tests/suche.rs` prüft das gegen den Verlauf des SDK.
 
 ## Neue SDK-Version
 

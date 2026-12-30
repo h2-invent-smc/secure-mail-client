@@ -847,6 +847,8 @@ export type ChatNode = string | ChatElement;
 export interface ChatMessage {
   kind: "message";
   key: string;
+  /** Kennung beim Server; `null`, solange sie noch nicht dort ist. */
+  event: string | null;
   sender: ChatPerson;
   own: boolean;
   time: number;
@@ -877,15 +879,18 @@ export type ChatChange =
 export const chatRooms = () => invoke<ChatRoom[]>("chat_rooms");
 export const onChatRooms = (cb: (l: ChatRoom[]) => void): Promise<UnlistenFn> =>
   listen<ChatRoom[]>("chat-rooms", (e) => cb(e.payload));
-/** Öffnet einen Raum statt des bisherigen; `cb` erhält Verlauf und Änderungen. */
-export function chatRoomOpen(room: string, cb: (c: ChatChange[]) => void): Promise<void> {
+/** Öffnet einen Raum statt des bisherigen; `cb` erhält Verlauf und Änderungen.
+ * `at`: Fundstelle, bei der er beginnt; sonst das Ende. */
+export function chatRoomOpen(room: string, at: string | null, cb: (c: ChatChange[]) => void): Promise<void> {
   const changes = new Channel<ChatChange[]>();
   changes.onmessage = cb;
-  return invoke<void>("chat_room_open", { room, changes });
+  return invoke<void>("chat_room_open", { room, at, changes });
 }
 export const chatRoomClose = (room: string) => invoke<void>("chat_room_close", { room });
 /** `true`: Es gibt keine älteren Nachrichten. */
 export const chatRoomOlder = (room: string) => invoke<boolean>("chat_room_older", { room });
+/** Neuere Nachrichten nach einer Fundstelle. `true`: Das Ende ist erreicht. */
+export const chatRoomNewer = (room: string) => invoke<boolean>("chat_room_newer", { room });
 export const chatRoomRead = (room: string) => invoke<void>("chat_room_read", { room });
 export const chatSend = (room: string, text: string) => invoke<void>("chat_send", { room, text });
 export const chatSendRetry = (room: string, key: string) => invoke<void>("chat_send_retry", { room, key });
@@ -904,6 +909,43 @@ export const chatReport = (room: string, key: string, reason: string) => invoke<
 /** Matrix-Adressen der blockierten Personen. */
 export const chatBlocked = () => invoke<string[]>("chat_blocked");
 export const chatBlock = (person: string, on: boolean) => invoke<void>("chat_block", { person, on });
+export type ChatSearchRange = "6" | "12" | "all";
+export type ChatStorageLimit = "1" | "2" | "5" | "10" | "all";
+export interface ChatSearchSettings {
+  /** Zeitraum in Monaten. */
+  range: ChatSearchRange;
+  /** Größter Speicherplatz in GB. */
+  limit: ChatStorageLimit;
+  paused: boolean;
+}
+export interface ChatSearchView {
+  settings: ChatSearchSettings;
+  progress: {
+    /** Alle Räume sind ab hier vollständig (Millisekunden). */
+    since: number | null;
+    complete: boolean;
+    /** Die Speichergrenze lässt nicht mehr zu. */
+    full: boolean;
+    used: number;
+    /** Nachrichten im Zeitraum ohne Schlüssel. */
+    unreadable: number;
+  };
+}
+export interface ChatHit {
+  event: string;
+  room: string;
+  sender: ChatPerson;
+  time: number;
+  /** Ausschnitt in Stücken; `true`: Fundstelle. */
+  parts: [string, boolean][];
+}
+export const chatSearchState = () => invoke<ChatSearchView>("chat_search_state");
+export const chatSearchSet = (settings: ChatSearchSettings) => invoke<ChatSearchView>("chat_search_set", { settings });
+export const onChatSearch = (cb: (v: ChatSearchView) => void): Promise<UnlistenFn> =>
+  listen<ChatSearchView>("chat-search", (e) => cb(e.payload));
+/** Sucht in den Nachrichten auf dem Gerät. */
+export const chatSearch = (text: string, room: string | null, sender: string | null) =>
+  invoke<ChatHit[]>("chat_search", { text, room, sender });
 /** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
 export const chatContacts = () => invoke<{ id: string; name: string }[]>("chat_contacts");
 /** Profilbild als Bildpunkte: 96 × 96, RGBA. */

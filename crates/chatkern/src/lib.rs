@@ -2,7 +2,8 @@
 //!
 //! Verbindung zum Homeserver und Speicher im Tresor, gebunden an eine
 //! Entsperr-Sitzung ([`Chat`]), Anmeldung ([`login`]), dauerhafte Verbindung
-//! ([`connection`]), Raumliste ([`rooms`]) und Verlauf ([`timeline`]).
+//! ([`connection`]), Raumliste ([`rooms`]), Verlauf ([`timeline`]) und Suche
+//! ([`search`]).
 //!
 //! Schutzgrenzen:
 //! - Nachrichten, Chat-Schlüssel, Zustand und Medien liegen nur im Tresor.
@@ -22,6 +23,7 @@ pub mod format;
 mod http;
 pub mod login;
 pub mod rooms;
+pub mod search;
 mod text;
 pub mod timeline;
 
@@ -89,6 +91,8 @@ pub enum Error {
     Decline,
     #[error("Ältere Nachrichten lassen sich gerade nicht laden.")]
     Older,
+    #[error("Diese Stelle lässt sich gerade nicht laden. Ältere Stellen liefert der Server.")]
+    Place,
     #[error("Die Nachricht ist zu lang.")]
     TooLong,
     #[error("Die Nachricht lässt sich nicht senden.")]
@@ -201,21 +205,30 @@ pub struct Chat {
     homeserver: Url,
     /// Geöffneter Raum: Der Abgleich holt ihn vollständig.
     focus: watch::Sender<Option<OwnedRoomId>>,
+    search: chatspeicher::Search,
 }
 
 impl Chat {
     /// Öffnet Speicher und Verbindung zu `homeserver`. `tls` enthält die
-    /// Zertifikatsprüfung der App (`mailkern::tls::client_config`).
+    /// Zertifikatsprüfung der App (`mailkern::tls::client_config`). Belegt der
+    /// Chat mehr als `limit`, räumt er vorher auf.
     pub async fn open(
         vault: Arc<Vault>,
         homeserver: &Url,
         tls: rustls::ClientConfig,
+        limit: search::Limit,
     ) -> Result<Chat> {
         check_url(homeserver)?;
         let session = vault.open_chat().map_err(|e| match e {
             tresor::Error::Locked => Error::Locked,
             _ => Error::Store,
         })?;
+        let search = chatspeicher::Search::open(vault.clone(), session);
+        if let Some(max) = limit.bytes() {
+            // Nur jetzt: Danach hält das SDK den Verlauf im Arbeitsspeicher.
+            let trim = search.trim(max, search::goal(max)).await;
+            trim.map_err(|_| Error::Store)?;
+        }
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
             .https_only(true)
@@ -257,6 +270,7 @@ impl Chat {
             session,
             homeserver: homeserver.clone(),
             focus: watch::Sender::new(None),
+            search,
         };
         chat.check()?;
         Ok(chat)
@@ -297,6 +311,11 @@ impl Chat {
     pub fn client(&self) -> Result<&Client> {
         self.check()?;
         Ok(&self.client)
+    }
+
+    /// Kein Raum ist mehr geöffnet.
+    pub fn idle(&self) {
+        self.focus.send_replace(None);
     }
 
     /// Verwirft die Verbindung samt Schlüsseln im Arbeitsspeicher.

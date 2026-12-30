@@ -82,6 +82,7 @@ pub(crate) struct ChatState {
     cancel: Notify,
     /// Raumliste, geöffneter Raum und Bilder; leer, wenn nichts verbunden ist.
     pub(crate) rooms: crate::chat_rooms::RoomState,
+    pub(crate) search: crate::chat_search::SearchState,
 }
 
 #[derive(Default)]
@@ -148,14 +149,14 @@ fn emit(app: &AppHandle) {
     let _ = app.emit(EVENT_STATE, v);
 }
 
-fn db(state: &AppState) -> CmdResult<VaultDb> {
+pub(crate) fn db(state: &AppState) -> CmdResult<VaultDb> {
     state
         .vault()
         .and_then(VaultDb::new)
         .ok_or_else(|| tresor::Error::Locked.to_string())
 }
 
-fn kern(e: mailkern::Error) -> String {
+pub(crate) fn kern(e: mailkern::Error) -> String {
     e.to_string()
 }
 
@@ -305,6 +306,15 @@ pub async fn refresh(app: &AppHandle) {
     switch(app, &state).await;
 }
 
+/// Trennt und verbindet neu, z. B. damit der Speicher aufräumt.
+pub(crate) async fn restart(app: &AppHandle) {
+    let state = Arc::clone(&app.state::<Arc<AppState>>());
+    let _one = state.chat.switching.lock().await;
+    stop(&state).await;
+    crate::chat_rooms::gone(app);
+    switch(app, &state).await;
+}
+
 /// Wie [`refresh`]; der Aufrufer hält `switching`.
 async fn switch(app: &AppHandle, state: &Arc<AppState>) {
     // Nach einer Sperre hat der Speicher keinen Zugriff mehr. Die alte
@@ -354,6 +364,7 @@ async fn stop(state: &AppState) {
         let _ = r.task.await;
     }
     state.chat.rooms.clear();
+    state.chat.search.clear();
 }
 
 /// `chat`: eben angemeldete Verbindung; sonst wird sie neu geöffnet.
@@ -427,9 +438,14 @@ fn start(
                         crate::chat_rooms::watch(&app, &chat).await;
                         std::future::pending::<()>().await
                     };
+                    let search = async {
+                        crate::chat_search::run(&app, &chat).await;
+                        std::future::pending::<()>().await
+                    };
                     let end = tokio::select! {
                         e = connection::run(&chat, &retry2, report) => e,
                         () = list => return,
+                        () = search => return,
                     };
                     if end == (End::SignedOut { keep: false }) {
                         forget_device(&st, &acc);
@@ -459,7 +475,7 @@ fn start(
 async fn open(state: &AppState, s: &Session, ring: Ring) -> chatkern::Result<Chat> {
     let vault = state.vault().ok_or(chatkern::Error::Locked)?;
     let tls = tls(state).map_err(|_| chatkern::Error::Tls)?;
-    let chat = Chat::open(vault, &s.homeserver, tls).await?;
+    let chat = Chat::open(vault, &s.homeserver, tls, crate::chat_search::limit(state)).await?;
     chat.on_new_tokens(Box::new(move |t| ring.save(t)))?;
     chat.restore(s).await?;
     Ok(chat)
@@ -729,7 +745,9 @@ async fn sign_in(
             user_id: &a.user_id,
             device_id: &a.device_id,
         });
-        let chat = Chat::open(vault, &base, tls).await.map_err(msg)?;
+        let chat = Chat::open(vault, &base, tls, crate::chat_search::limit(state))
+            .await
+            .map_err(msg)?;
         let s = match &password {
             Some(p) => {
                 let user = user.as_deref().unwrap_or_default();

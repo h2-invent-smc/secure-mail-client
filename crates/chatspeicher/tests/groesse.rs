@@ -9,7 +9,8 @@ use std::{
     time::Instant,
 };
 
-use chatspeicher::EventCacheStore;
+use chatspeicher::search::Query;
+use chatspeicher::{EventCacheStore, Search};
 use matrix_sdk_base::event_cache::store::{
     DEFAULT_CHUNK_CAPACITY, EventCacheStore as _, integration_tests::make_test_event,
 };
@@ -31,6 +32,7 @@ async fn messung_grosser_raum() {
     let v = Vault::create(&dir.path().join("t"), &pw, KdfParams::MINIMUM);
     let v = Arc::new(v.unwrap());
     let s = EventCacheStore::open(v.clone(), v.open_chat().unwrap());
+    let search = Search::open(v.clone(), v.open_chat().unwrap());
     let room = room_id!("!gross:example.org");
     let id = LinkedChunkId::Room(room);
     let chunks = NACHRICHTEN.div_ceil(DEFAULT_CHUNK_CAPACITY) as u64;
@@ -110,6 +112,36 @@ async fn messung_grosser_raum() {
         "ältere Seite: Mittel {:.1} ms, höchstens {max:.1} ms, {n} Seiten",
         sum / n as f64
     );
+
+    let (start, mut slowest) = (Instant::now(), 0.0f64);
+    loop {
+        let t = Instant::now();
+        let more = search.index(200).await.unwrap();
+        slowest = slowest.max(t.elapsed().as_secs_f64());
+        if !more {
+            break;
+        }
+    }
+    println!(
+        "Suchindex: {:.1} s, langsamster Schritt {:.1} ms",
+        start.elapsed().as_secs_f64(),
+        slowest * 1e3
+    );
+    for (text, what) in [("nachricht", "alle"), ("700-12", "wenige")] {
+        let t = Instant::now();
+        let q = Query {
+            text: text.into(),
+            rooms: vec![room.to_string()],
+            limit: 100,
+            ..Query::default()
+        };
+        let n = search.find(q).await.unwrap().len();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        println!("Suche, {what} passen: {ms:.1} ms, {n} Treffer");
+    }
+    let t = Instant::now();
+    search.coverage(room).await.unwrap();
+    println!("Abdeckung: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     stop.store(true, Ordering::Relaxed);
     let (max, n) = mail.join().unwrap();
     println!("Mail daneben: {n} Zugriffe, längster {max:.1} ms");

@@ -15,14 +15,15 @@ use matrix_sdk::ruma::events::room::message::{
     FormattedBody, MessageFormat, MessageType, RoomMessageEventContent,
 };
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
-use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk::store::QueueWedgeError;
 use matrix_sdk_base::crypto::{OlmError, SessionRecipientCollectionError};
 use matrix_sdk_ui::timeline::{
     self as ui, AnyOtherStateEventContentChange as State, EventSendState, EventTimelineItem,
     MembershipChange, MsgLikeKind, Profile, RoomExt, SendTarget, TimelineDetails,
-    TimelineEventShieldState as Shield, TimelineEventShieldStateCode as Code, TimelineItem,
-    TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
+    TimelineEventFocusThreadMode, TimelineEventShieldState as Shield,
+    TimelineEventShieldStateCode as Code, TimelineFocus, TimelineItem, TimelineItemContent,
+    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde::Serialize;
 
@@ -114,6 +115,8 @@ pub enum Item {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub key: String,
+    /// Kennung beim Server; `None`, solange sie noch nicht dort ist.
+    pub event: Option<String>,
     pub sender: Person,
     pub own: bool,
     pub time: u64,
@@ -189,16 +192,34 @@ pub struct Timeline {
 }
 
 impl Timeline {
-    pub async fn open(chat: &Chat, room: &str) -> Result<Timeline> {
+    /// Öffnet das Ende des Verlaufs oder mit `at` die Umgebung einer Nachricht.
+    /// Diese lädt der Server; Neues erscheint dort nicht von selbst.
+    pub async fn open(chat: &Chat, room: &str, at: Option<&str>) -> Result<Timeline> {
         let room = rooms::find(chat, room)?;
+        let live = at.is_none();
+        let focus = match at {
+            None => TimelineFocus::Live {
+                hide_threaded_events: false,
+            },
+            Some(id) => TimelineFocus::Event {
+                target: EventId::parse(id).map_err(|_| Error::Place)?,
+                num_context_events: PAGE,
+                thread_mode: TimelineEventFocusThreadMode::Automatic {
+                    hide_threaded_events: false,
+                },
+            },
+        };
         let build: crate::Boxed<'_, _> = Box::pin(
             RoomExt::timeline_builder(&room)
+                .with_focus(focus)
                 .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
                 .build(),
         );
-        let inner = build.await.map_err(|_| Error::Store)?;
+        let wrong = if live { Error::Store } else { Error::Place };
+        let inner = build.await.map_err(|_| wrong)?;
         chat.check()?;
-        chat.focus.send_replace(Some(room.room_id().to_owned()));
+        chat.focus
+            .send_replace(live.then(|| room.room_id().to_owned()));
         Ok(Timeline {
             inner,
             room,
@@ -231,6 +252,16 @@ impl Timeline {
     pub async fn older(&self, chat: &Chat) -> Result<bool> {
         chat.check()?;
         let load: crate::Boxed<'_, _> = Box::pin(self.inner.paginate_backwards(PAGE));
+        let end = load.await.map_err(|_| Error::Older)?;
+        chat.check()?;
+        Ok(end)
+    }
+
+    /// Lädt neuere Nachrichten, wenn der Verlauf bei einer Fundstelle geöffnet
+    /// ist. `true`: Das Ende ist erreicht.
+    pub async fn newer(&self, chat: &Chat) -> Result<bool> {
+        chat.check()?;
+        let load: crate::Boxed<'_, _> = Box::pin(self.inner.paginate_forwards(PAGE));
         let end = load.await.map_err(|_| Error::Older)?;
         chat.check()?;
         Ok(end)
@@ -510,6 +541,7 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
     let own = e.is_own();
     Item::Message(Box::new(Message {
         key,
+        event: e.event_id().map(ToString::to_string),
         own,
         time,
         text: text::body(&body),

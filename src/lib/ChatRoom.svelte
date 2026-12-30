@@ -30,11 +30,15 @@
   let field = $state<HTMLTextAreaElement | null>(null);
   // Der Raum wechselt nur mit der ganzen Komponente ({#key}).
   const id = untrack(() => room.id);
+  /** Fundstelle, bei der der Verlauf beginnt; `null`: Er zeigt das Ende. */
+  const at = untrack(() => store.at);
+  let placed = at === null;
+  let latest = $state(at === null);
   let text = $state(untrack(() => store.drafts.get(room.id) ?? ""));
   let picker = $state(false);
   let older = $state(false);
   let ended = $state(false);
-  let below = $state(true);
+  let below = $state(at === null);
   let sending = false;
   /** Angeklickter Link, bis er bestätigt ist. */
   let link = $state<{ key: string; n: number; href: string } | null>(null);
@@ -46,7 +50,7 @@
   /** Gewählter Namensvorschlag. */
   let option = $state<string | null>(null);
   /** Beim Öffnen ungelesen; 0, sobald die Stelle zu sehen war. */
-  let missed = $state(untrack(() => room.unread));
+  let missed = $state(untrack(() => (at ? 0 : room.unread)));
   let jumping = $state(false);
 
   const items = $derived(store.items);
@@ -81,7 +85,8 @@
     const top = el.scrollTop;
     const first = untrack(() => firstVisible(el));
     void tick().then(() => {
-      if (untrack(() => below)) el.scrollTop = el.scrollHeight;
+      if (!placed) place(el);
+      else if (untrack(() => below) && latest) el.scrollTop = el.scrollHeight;
       else if (first?.el.isConnected) el.scrollTop += first.el.getBoundingClientRect().top - first.y;
       else if (top < EDGE) el.scrollTop = el.scrollHeight - fromEnd;
       seen();
@@ -89,6 +94,15 @@
       fill();
     });
   });
+
+  /** Zeigt die Fundstelle in der Mitte. */
+  function place(el: HTMLElement) {
+    const hit = el.querySelector<HTMLElement>(".hit");
+    if (!hit) return;
+    placed = true;
+    const [a, b] = [hit.getBoundingClientRect(), el.getBoundingClientRect()];
+    el.scrollTop += a.top - b.top - Math.max(0, (b.height - a.height) / 2);
+  }
 
   function firstVisible(el: HTMLElement) {
     const top = el.getBoundingClientRect().top;
@@ -141,8 +155,10 @@
 
   /** Lädt Älteres, solange der Anfang sichtbar ist. */
   function fill() {
-    if (!scroller || older || ended || started || store.loading || store.error) return;
-    if (scroller.scrollTop < EDGE * 3) void more();
+    if (!scroller || older || !placed || store.loading || store.error) return;
+    const left = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (!latest && left < EDGE * 3) void newer();
+    else if (!ended && !started && scroller.scrollTop < EDGE * 3) void more();
   }
 
   async function more(again = true): Promise<boolean> {
@@ -154,10 +170,19 @@
     return ok;
   }
 
+  /** Lädt nach einer Fundstelle weiter bis zum Ende. */
+  async function newer() {
+    older = true;
+    const ok = await store.act(async (r) => (latest = await api.chatRoomNewer(r)));
+    await tick();
+    older = false;
+    if (ok) fill();
+  }
+
   // Gelesen ist nur, was wirklich zu sehen war: Fenster vorn, Verlauf unten.
   let reading = false;
   function seen() {
-    if (reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
+    if (at || reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
     reading = true;
     void api
       .chatRoomRead(id)
@@ -197,8 +222,16 @@
     if (sending || !t.trim()) return;
     sending = true;
     below = true;
-    if (await store.act((r) => api.chatSend(r, t))) if (text === t) text = "";
+    if (await store.act((r) => api.chatSend(r, t))) {
+      if (text === t) text = "";
+      if (at) toEnd();
+    }
     sending = false;
+  }
+  /** Bei einer Fundstelle kommt Neues nicht von selbst: Raum am Ende öffnen. */
+  function toEnd() {
+    if (at) void store.open(id);
+    else scroller?.scrollTo({ top: scroller.scrollHeight });
   }
   async function declineAndBlock() {
     const who = room.inviter?.id;
@@ -267,12 +300,12 @@
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="scroll" bind:this={scroller} {onscroll} tabindex="0" role="log" aria-label="Verlauf" data-testid="chat-verlauf">
-      {#if store.loading || older}<div class="older"><Loading text="Ältere Nachrichten werden geladen …" /></div>{/if}
+      {#if store.loading || older}<div class="older"><Loading text="Nachrichten werden geladen …" /></div>{/if}
       {#each items as i, n (i.key)}
         {#if i.kind === "message"}
           {@const head = !joined(items[n - 1], i)}
           {@const foot = !joined(i, items[n + 1])}
-          <div class="msg" class:own={i.own} class:mentioned={i.mentioned} class:head data-key={i.key}>
+          <div class="msg" class:own={i.own} class:mentioned={i.mentioned} class:hit={at !== null && i.event === at} class:head data-key={i.key}>
             {#if !i.own}
               <span class="who">{#if head}<button type="button" class="face" tabindex="-1" aria-hidden="true" onclick={() => (person = i.sender)}><ChatAvatar {store} id={i.sender.id} name={i.sender.name} uri={i.sender.avatar} size="s" /></button>{/if}</span>
             {/if}
@@ -328,8 +361,8 @@
         <Icon name="chevronUp" size="s" /> {jumping ? "Wird geladen …" : missed === 1 ? "1 ungelesene Nachricht" : `${missed} ungelesene Nachrichten`}
       </button>
     {/if}
-    {#if !below}
-      <button type="button" class="down" title="Zum Ende" aria-label="Zum Ende" onclick={() => scroller?.scrollTo({ top: scroller.scrollHeight })}>
+    {#if !below || at}
+      <button type="button" class="down" title="Zum Ende" aria-label="Zum Ende" onclick={toEnd} data-testid="chat-ende">
         <Icon name="chevronDown" />
       </button>
     {/if}
@@ -498,6 +531,10 @@
   }
   .mentioned .bubble {
     box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .hit .bubble {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
   }
   .own .bubble {
     background: var(--sel-bg);

@@ -7,8 +7,10 @@ use std::time::Duration;
 use chatkern::alerts::{self, Alert, What};
 use chatkern::connection::{self, Status};
 use chatkern::rooms::{self, Room};
+use chatkern::search::{self, Limit, Plan, Progress, Range};
 use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
 use chatkern::{Chat, Error};
+use matrix_sdk::ruma::EventId;
 use matrix_sdk::ruma::api::client::account::register::v3::Request as Register;
 use matrix_sdk::ruma::api::client::message::send_message_event::v3::Request as SendMessage;
 use matrix_sdk::ruma::api::client::room::create_room::v3::Request as CreateRoom;
@@ -86,7 +88,9 @@ struct User {
 impl User {
     async fn new(ca: &TestCa, url: &Url, name: &str) -> User {
         let (dir, vault) = vault();
-        let chat = Chat::open(vault.clone(), url, tls(ca)).await.unwrap();
+        let chat = Chat::open(vault.clone(), url, tls(ca), Limit::Two)
+            .await
+            .unwrap();
         let client = chat.client().unwrap();
         let mut r = Register::new();
         r.username = Some(format!("{name}{}", &random()[..8]).to_lowercase());
@@ -127,7 +131,11 @@ impl User {
     }
 
     async fn open(&self, id: &str) -> View {
-        let t = Arc::new(Timeline::open(&self.chat, id).await.unwrap());
+        self.at(id, None).await
+    }
+
+    async fn at(&self, id: &str, event: Option<&str>) -> View {
+        let t = Arc::new(Timeline::open(&self.chat, id, event).await.unwrap());
         let items: Arc<Mutex<Vec<Item>>> = Arc::default();
         let (t2, c, i) = (t.clone(), self.chat.clone(), items.clone());
         let task = tokio::spawn(async move {
@@ -218,7 +226,7 @@ async fn zwei_nutzer_schreiben_sich() {
         format!("Anna ({})", anna.id),
         "die Adresse gehört dazu"
     );
-    let err = Timeline::open(&bernd.chat, "!gibtesnicht:x").await;
+    let err = Timeline::open(&bernd.chat, "!gibtesnicht:x", None).await;
     assert!(matches!(err, Err(Error::NoRoom)));
     rooms::join(&bernd.chat, &id).await.unwrap();
     let r = bernd.room("Raum", |r| !r.invited && r.encrypted).await;
@@ -342,7 +350,7 @@ async fn zwei_nutzer_schreiben_sich() {
     // Ein unbestätigtes Gerät legt keinen Chat an und lädt niemanden ein.
     let (_dir, v) = vault();
     let url = tls_front(&ca, _up.subscribe()).await;
-    let second = Chat::open(v, &url, tls(&ca)).await.unwrap();
+    let second = Chat::open(v, &url, tls(&ca), Limit::None).await.unwrap();
     let sc = second.client().unwrap();
     let auth = sc.matrix_auth();
     auth.login_username(&carla.id, &carla.password)
@@ -504,4 +512,105 @@ async fn zwei_nutzer_schreiben_sich() {
     let r = a.t.send(&anna.chat, "x").await;
     assert!(matches!(r, Err(Error::Locked)));
     assert!(matches!(a.t.older(&anna.chat).await, Err(Error::Locked)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn suche_laedt_verlauf_nach_und_springt() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let anna = User::new(&ca, &front, "Anna").await;
+    let bernd = User::new(&ca, &front, "Bernd").await;
+
+    let mut create = CreateRoom::new();
+    create.invite = vec![bernd.id.as_str().try_into().unwrap()];
+    let room = anna.chat.client().unwrap().create_room(create).await;
+    let room = room.unwrap();
+    let id = room.room_id().to_string();
+    for n in 0..260 {
+        let c = RoomMessageEventContent::text_plain(format!("Notiz nr{n} zum Treffen"));
+        room.send(c).await.unwrap();
+    }
+    bernd.room("Einladung", |r| r.invited).await;
+    rooms::join(&bernd.chat, &id).await.unwrap();
+    bernd.room("Raum", |r| r.id == id && !r.invited).await;
+
+    let (plan, rx) = tokio::sync::watch::channel(Plan {
+        paused: true,
+        ..Plan::default()
+    });
+    let progress: Arc<Mutex<Option<Progress>>> = Arc::default();
+    let (c, p) = (bernd.chat.clone(), progress.clone());
+    let task = tokio::spawn(async move {
+        search::run(&c, rx, |x| *p.lock().unwrap() = Some(x)).await;
+    });
+    let state = |what: &'static str, f: fn(&Progress) -> bool| {
+        let (q, p) = (progress.clone(), progress.clone());
+        let get = move || (*q.lock().unwrap()).filter(f);
+        async move { wait(what, get, || format!("{:?}", p.lock().unwrap())).await }
+    };
+    // Angehalten lädt nichts nach.
+    state("Stand", |p| !p.complete).await;
+    let find = async |text: &str, sender: Option<&str>| {
+        search::find(&bernd.chat, text, Range::All, None, sender)
+            .await
+            .unwrap()
+    };
+    assert_eq!(find("nr3", None).await.len(), 0);
+
+    plan.send_modify(|p| p.paused = false);
+    let p = state("Verlauf", |p| p.complete).await;
+    assert!(!p.full && p.used > 0 && p.unreadable == 0, "{p:?}");
+    let mut hits = Vec::new();
+    for _ in 0..100 {
+        hits = find("treffen nr3", None).await;
+        if hits.len() == 11 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(hits.len(), 11);
+    let hit = hits.last().unwrap();
+    assert_eq!((hit.sender.name.as_str(), &hit.room), ("Anna", &id));
+    assert!(hit.parts.contains(&("nr3".into(), true)), "{hit:?}");
+    assert_eq!(find("nr3", Some(&bernd.id)).await.len(), 0);
+
+    // Sprung: die Umgebung der Fundstelle, danach weiter bis zum Ende.
+    let v = bernd.at(&id, Some(&hit.event)).await;
+    v.message("Fundstelle", |m| m.event.as_ref() == Some(&hit.event))
+        .await;
+    assert!(!v.messages().iter().any(|m| m.text.contains("nr259 ")));
+    let mut end = false;
+    for _ in 0..20 {
+        end = v.t.newer(&bernd.chat).await.unwrap();
+        if end {
+            break;
+        }
+    }
+    assert!(end);
+    v.message("Ende", |m| m.text.contains("nr259 ")).await;
+    let e = Timeline::open(&bernd.chat, &id, Some("$gibtesnicht")).await;
+    assert!(matches!(e, Err(Error::Place)));
+
+    // Gelöschtes verschwindet auch aus der Suche.
+    room.redact(
+        <&EventId>::try_from(hit.event.as_str()).unwrap(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    for _ in 0..100 {
+        hits = find("treffen nr3", None).await;
+        if hits.len() == 10 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(hits.len(), 10);
+    bernd.vault.lock();
+    let r = search::find(&bernd.chat, "nr3", Range::All, None, None).await;
+    assert!(matches!(r, Err(Error::Locked)));
+    task.abort();
 }

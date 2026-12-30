@@ -25,6 +25,10 @@ vi.mock("./api", async (orig) => {
     chatLogin: vi.fn(),
     chatLoginCancel: vi.fn(async () => {}),
     chatLogout: vi.fn(),
+    chatBlocked: vi.fn(async () => []),
+    chatSearchState: vi.fn(),
+    chatSearchSet: vi.fn(async (settings: api.ChatSearchSettings) => ({ settings, progress: SUCHE.progress })),
+    onChatSearch: vi.fn(async () => () => {}),
     chatRooms: vi.fn(async () => []),
     onChatRooms: vi.fn(async () => () => {}),
     phoneStatus: vi.fn(async () => ({ enabled: true, configured: false, account: false, registration: { state: "off" }, call: null })),
@@ -48,6 +52,11 @@ const SERVER = "https://matrix.example.org/";
 const KONTO = { homeserver: SERVER, userId: "@erika:example.org", deviceId: "GERAET1" };
 const EINST: api.ChatSettings = { enabled: true, enabledManaged: false, homeserver: null, account: null, locked: true, lockedAvailable: true };
 
+const SUCHE: api.ChatSearchView = {
+  settings: { range: "6", limit: "2", paused: false },
+  progress: { since: null, complete: false, full: false, used: 1_400_000_000, unreadable: 0 },
+};
+
 const typ = async (id: string, value: string) => fireEvent.input(screen.getByTestId(id), { target: { value } });
 const abgabe = async (id: string) => fireEvent.submit(screen.getByTestId(id).closest("form")!);
 
@@ -58,6 +67,7 @@ beforeEach(() => {
   chat.retryError = "";
   vi.mocked(api.chatStatus).mockResolvedValue(AN);
   vi.mocked(api.chatSettingsGet).mockResolvedValue(EINST);
+  vi.mocked(api.chatSearchState).mockResolvedValue(SUCHE);
 });
 afterEach(cleanup);
 
@@ -218,5 +228,26 @@ describe("Einstellungen", () => {
     await abgabe("chat-weiter");
     expect(api.chatFind).toHaveBeenCalledWith(SERVER);
     expect(((await screen.findByTestId("chat-benutzer")) as HTMLInputElement).value).toBe(KONTO.userId);
+  });
+
+  it("Suche und Speicher: Zeitraum, Grenze und Pause, erst mit Konto", async () => {
+    vi.mocked(api.chatSettingsGet).mockResolvedValueOnce(EINST);
+    const { unmount } = render(ChatSettings);
+    await screen.findByTestId("chat-an");
+    expect(screen.queryByTestId("chat-speicher")).toBeNull();
+    unmount();
+    vi.mocked(api.chatSettingsGet).mockResolvedValue({ ...EINST, account: KONTO });
+    render(ChatSettings);
+    const grenze = (await screen.findByTestId("chat-speicher")) as HTMLSelectElement;
+    expect([...grenze.options].map((o) => o.value)).toEqual(["1", "2", "5", "10", "all"]);
+    expect(screen.getByText(/Belegt: 1,4 GB/)).toBeTruthy();
+    await fireEvent.change(grenze, { target: { value: "1" } });
+    expect(api.chatSearchSet).toHaveBeenLastCalledWith({ range: "6", limit: "1", paused: false });
+    await fireEvent.change(screen.getByTestId("chat-zeitraum"), { target: { value: "12" } });
+    expect(api.chatSearchSet).toHaveBeenLastCalledWith({ range: "12", limit: "1", paused: false });
+    await fireEvent.click(screen.getByTestId("chat-laden-pause"));
+    expect(api.chatSearchSet).toHaveBeenLastCalledWith({ range: "12", limit: "1", paused: true });
+    expect((await screen.findByTestId("chat-suche-stand")).textContent).toBe("Noch nicht vollständig. Laden angehalten.");
+    expect(screen.getByTestId("chat-laden-pause").textContent).toBe("Laden fortsetzen");
   });
 });

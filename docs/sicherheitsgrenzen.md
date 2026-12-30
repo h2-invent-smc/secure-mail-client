@@ -147,6 +147,9 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.
 - Entsperrt zeigt das System in Mitteilungen Absender, Raum und Textanfang auch aus verschlüsselten
   Räumen. Der Text liegt dann in der Mitteilungszentrale des Systems, außerhalb des Tresors.
+- Der Suchindex enthält den Klartext aller geladenen Nachrichten. Er liegt wie sie nur in `chat.db`
+  und folgt der Sperre. Suchbegriffe verlassen das Gerät nicht; beim Sprung zu einer Fundstelle
+  erfährt der Homeserver, welche Nachricht geöffnet wird.
 - Eine Meldung schickt die Begründung und die Kennung der Nachricht an den Homeserver, nicht den
   entschlüsselten Text.
 - Einzelheiten: [chat.md](chat.md).

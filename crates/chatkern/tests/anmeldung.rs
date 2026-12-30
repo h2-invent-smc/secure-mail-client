@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use chatkern::connection::{self, End, Reason, Status, TokenStore};
 use chatkern::login::{self, Known, Method};
+use chatkern::search::Limit;
 use chatkern::{Chat, Error, Session, Tokens};
 use testserver::TestCa;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -339,7 +340,9 @@ async fn passwort_verbinden_sperren_abmelden() {
     };
     let (w, url) = start(&ca, world).await;
     let (_d, v, pw) = vault();
-    let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v.clone(), &url, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     let r = login::with_password(&chat, "erika", &random(), None).await;
     assert!(matches!(r, Err(Error::BadLogin)));
     let s = login::with_password(&chat, "erika", &password, None)
@@ -400,7 +403,9 @@ async fn passwort_verbinden_sperren_abmelden() {
 
     // Entsperrt weiter mit derselben Sitzung, dann abmelden.
     v.unlock(&pw).unwrap();
-    let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v.clone(), &url, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     chat.restore(&s).await.unwrap();
     assert_eq!(chat.session().unwrap(), s);
     chat.probe().await.unwrap();
@@ -424,7 +429,7 @@ async fn erneut_anmelden_nur_mit_demselben_konto() {
     };
     let (w, url) = start(&ca, world).await;
     let (_d, v, _) = vault();
-    let open = || Chat::open(v.clone(), &url, tls(&ca));
+    let open = || Chat::open(v.clone(), &url, tls(&ca), Limit::None);
     let chat = open().await.unwrap();
     let s = login::with_password(&chat, "erika", &password, None)
         .await
@@ -453,7 +458,9 @@ async fn browser_anmelden_und_token_erneuern() {
     };
     let (w, url) = start(&ca, world).await;
     let (_d, v, _) = vault();
-    let chat = Chat::open(v.clone(), &url, tls(&ca)).await.unwrap();
+    let chat = Chat::open(v.clone(), &url, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     let ring = Arc::new(Ring::default());
     let r = Arc::clone(&ring);
     chat.on_new_tokens(Box::new(move |t| r.save(t))).unwrap();
@@ -580,7 +587,9 @@ async fn anmeldung_an_einem_homeserver() {
     assert_eq!(found.method, Method::Password);
 
     let (_h, hv, _) = vault();
-    let helper = Chat::open(hv, &found.homeserver, tls(&ca)).await.unwrap();
+    let helper = Chat::open(hv, &found.homeserver, tls(&ca), Limit::None)
+        .await
+        .unwrap();
     let (name, password) = (format!("erika{}", &random()[..8]).to_lowercase(), random());
     let mut r = Register::new();
     r.username = Some(name.clone());
@@ -590,7 +599,7 @@ async fn anmeldung_an_einem_homeserver() {
     reg.unwrap();
 
     let (_d, v, pw) = vault();
-    let open = || Chat::open(v.clone(), &found.homeserver, tls(&ca));
+    let open = || Chat::open(v.clone(), &found.homeserver, tls(&ca), Limit::None);
     let chat = open().await.unwrap();
     let r = login::with_password(&chat, &name, &random(), None).await;
     assert!(matches!(r, Err(Error::BadLogin)));

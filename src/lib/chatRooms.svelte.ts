@@ -19,6 +19,10 @@ export class RoomStore {
   list = $state.raw<api.ChatRoom[]>([]);
   /** Geöffneter Raum. */
   id = $state<string | null>(null);
+  /** Fundstelle, bei der er geöffnet ist; `null`: am Ende. */
+  at = $state<string | null>(null);
+  /** Zählt das Öffnen: Es gilt nur der letzte Verlauf. */
+  private opening = 0;
   items = $state.raw<api.ChatItem[]>([]);
   loading = $state(false);
   error = $state("");
@@ -89,27 +93,30 @@ export class RoomStore {
 
   close() {
     const id = this.id;
-    this.id = null;
+    this.id = this.at = null;
+    this.opening++;
     this.items = [];
     if (id) void api.chatRoomClose(id).catch(() => {});
   }
 
-  async open(id: string): Promise<void> {
-    if (this.id === id) return;
+  async open(id: string, at: string | null = null): Promise<void> {
+    if (this.id === id && this.at === at) return;
+    const n = ++this.opening;
     this.id = id;
+    this.at = at;
     this.items = [];
     this.error = "";
     // Einladungen haben noch keinen Verlauf.
     if (this.list.find((r) => r.id === id)?.invited) return;
     this.loading = true;
     try {
-      await api.chatRoomOpen(id, (c) => {
-        if (this.id === id) this.items = applyChanges(this.items, c);
+      await api.chatRoomOpen(id, at, (c) => {
+        if (this.opening === n) this.items = applyChanges(this.items, c);
       });
     } catch (e) {
-      if (this.id === id) this.error = api.errorText(e);
+      if (this.opening === n) this.error = api.errorText(e);
     } finally {
-      if (this.id === id) this.loading = false;
+      if (this.opening === n) this.loading = false;
     }
   }
 
