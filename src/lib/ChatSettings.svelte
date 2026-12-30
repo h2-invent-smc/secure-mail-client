@@ -3,7 +3,7 @@
   // Verhalten im gesperrten Zustand. Vorgaben des Relays sind nicht änderbar.
   import { onDestroy, onMount } from "svelte";
   import * as api from "./api";
-  import { ChatSearchState, LIMITS, RANGES } from "./chatSearch.svelte";
+  import { ChatSearchState, LIMITS, RANGES } from "./searchStore.svelte";
   import { chat } from "./chatStore.svelte";
   import ChatStatus from "./ChatStatus.svelte";
   import ChatTrust from "./ChatTrust.svelte";

@@ -5,7 +5,7 @@
   import * as api from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
-  import { ChatSearchState, RANGES } from "./chatSearch.svelte";
+  import { ChatSearchState, RANGES } from "./searchStore.svelte";
   import { listDate } from "./format";
   import Loading from "./Loading.svelte";
 
