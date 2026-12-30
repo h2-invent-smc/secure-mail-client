@@ -57,6 +57,9 @@ struct World {
     code: Mutex<String>,
     broken: AtomicBool,
     refreshed: AtomicUsize,
+    /// Hält Antworten auf Anfragen mit diesem Anfang zurück.
+    hold: Mutex<Option<&'static str>>,
+    release: Notify,
 }
 
 impl World {
@@ -208,6 +211,10 @@ async fn start(ca: &TestCa, world: World) -> (Arc<World>, Url) {
                 let line = head.lines().next().unwrap().replace(" HTTP/1.1", "");
                 let body = String::from_utf8_lossy(&buf[..len]).into_owned();
                 let (status, out) = w.answer(&line, header(&head, "authorization"), &body);
+                let held = w.hold.lock().unwrap().is_some_and(|h| line.starts_with(h));
+                if held {
+                    w.release.notified().await;
+                }
                 let r = format!(
                     "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
                     out.len()
@@ -538,6 +545,53 @@ async fn browser_anmelden_und_token_erneuern() {
     t.until(Status::Failed(Reason::SignedOut)).await;
 }
 
+/// Nach Anmeldung und Entsperren richtet das SDK im Hintergrund die Schlüssel
+/// ein. Eine Sperre dazwischen beendet auch das.
+#[tokio::test(flavor = "multi_thread")]
+async fn sperre_beendet_das_einrichten_im_hintergrund() {
+    const FIRST: &str = "POST /_matrix/client/v3/keys/";
+    let ca = TestCa::new("Test-CA");
+    let world = World {
+        password: random(),
+        ..World::default()
+    };
+    let (w, url) = start(&ca, world).await;
+    let mut session = None;
+    // Erst die Anmeldung, dann die gespeicherte Sitzung.
+    for _ in 0..2 {
+        let (_d, v, _) = vault();
+        let chat = Chat::open(v.clone(), &url, tls(&ca), Limit::None)
+            .await
+            .unwrap();
+        w.log.lock().unwrap().clear();
+        *w.hold.lock().unwrap() = Some(FIRST);
+        session = Some(match &session {
+            None => login::with_password(&chat, USER, &w.password, None)
+                .await
+                .unwrap(),
+            Some(s) => {
+                chat.restore(s).await.unwrap();
+                Session::clone(s)
+            }
+        });
+        for _ in 0..400 {
+            if w.seen(FIRST) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(w.seen(FIRST) > 0);
+        v.lock();
+        chat.close();
+        // Die Antwort kommt erst nach der Sperre.
+        w.log.lock().unwrap().clear();
+        *w.hold.lock().unwrap() = None;
+        w.release.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(*w.log.lock().unwrap(), Vec::<String>::new());
+    }
+}
+
 /// Anmelden, verbinden, sperren, gesperrt prüfen, weiterlesen, abmelden an
 /// einem echten Homeserver mit offener Registrierung. Aufruf:
 /// `SMC_MATRIX_TEST=127.0.0.1:8008 cargo test -p chatkern -- --ignored`
@@ -621,6 +675,8 @@ async fn anmeldung_an_einem_homeserver() {
     task.abort();
     let _ = task.await;
 
+    // Was vor der Sperre schon unterwegs war, kommt noch an.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     paths.lock().unwrap().clear();
     let locked = Trace::default();
     let (stop, rx) = watch::channel(false);
