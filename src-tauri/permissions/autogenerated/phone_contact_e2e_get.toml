@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-contact-e2e-get"
+description = "Enables the phone_contact_e2e_get command without any pre-configured scope."
+commands.allow = ["phone_contact_e2e_get"]
+
+[[permission]]
+identifier = "deny-phone-contact-e2e-get"
+description = "Denies the phone_contact_e2e_get command without any pre-configured scope."
+commands.deny = ["phone_contact_e2e_get"]
