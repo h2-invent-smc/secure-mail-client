@@ -56,7 +56,8 @@
       <button type="button" class="small danger" use:focusNow onclick={() => run(ondelete)} data-testid="nachricht-loeschen-ja">Löschen</button>
       <button type="button" class="small secondary" onclick={() => (open = null)}>Abbrechen</button>
     </div>
-  {:else}
+  {/if}
+  <div class="btns" inert={open !== null}>
     {#if there}
       <button type="button" class="iconbtn" title="Reagieren" aria-label="Reagieren" onclick={() => (open = "react")} data-testid="nachricht-reagieren"><Icon name="smile" size="s" /></button>
       <button type="button" class="iconbtn" title="Antworten" aria-label="Antworten" onclick={onreply} data-testid="nachricht-antworten"><Icon name="reply" size="s" /></button>
@@ -66,11 +67,12 @@
     <button type="button" class="iconbtn" title="Weiterleiten" aria-label="Weiterleiten" onclick={onforward} data-testid="nachricht-weiter"><Icon name="forward" size="s" /></button>
     {#if message.own && there}<button type="button" class="iconbtn" title="Löschen" aria-label="Löschen" onclick={() => (open = "delete")} data-testid="nachricht-loeschen"><Icon name="trash" size="s" /></button>{/if}
     {#if !message.own}<button type="button" class="iconbtn" title="Melden" aria-label="Melden" onclick={onreport} data-testid="nachricht-melden"><Icon name="flag" size="s" /></button>{/if}
-  {/if}
+  </div>
 </div>
 
 <style>
   .acts {
+    position: relative;
     align-self: flex-start;
     display: flex;
     opacity: 0;
@@ -83,8 +85,20 @@
   .acts:focus-within {
     opacity: 1;
   }
+  .btns {
+    display: flex;
+  }
+  /* Über dem Verlauf: Öffnen und Schließen verschiebt keine Nachricht. */
+  .btns[inert] {
+    visibility: hidden;
+  }
   .quick,
   .ask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 2;
+    width: max-content;
     display: flex;
     align-items: center;
     gap: var(--sp-1);
@@ -93,6 +107,15 @@
     border-radius: var(--radius-pill);
     background: var(--bg-content);
     font-size: var(--fs-s);
+  }
+  .quick {
+    right: 0;
+    left: auto;
+  }
+  :global(.msg.own) .ask,
+  :global(.msg.own) .quick {
+    right: 0;
+    left: auto;
   }
   .emoji {
     min-width: 0;
