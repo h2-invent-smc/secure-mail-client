@@ -535,7 +535,9 @@ pub async fn requests(chat: &Chat, on: impl Fn(Compare)) {
         let Some(r) = e.get_verification_request(&sender, &flow).await else {
             continue;
         };
-        if !wanted(chat, &r).await || !matches!(r.state(), VerificationRequestState::Requested { .. }) {
+        if !wanted(chat, &r).await
+            || !matches!(r.state(), VerificationRequestState::Requested { .. })
+        {
             continue;
         }
         if let Ok(c) = Compare::new(chat, r).await {

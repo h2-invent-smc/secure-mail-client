@@ -62,7 +62,7 @@ impl TrustState {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustView {
     #[serde(flatten)]
@@ -70,7 +70,7 @@ pub struct TrustView {
     compare: Option<CompareView>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CompareView {
     person: Person,
@@ -115,11 +115,11 @@ pub(crate) async fn run(app: &AppHandle, chat: &Arc<Chat>) {
 }
 
 /// Zeigt und führt einen Vergleich. `Err`: Es läuft schon einer.
-fn show(app: &AppHandle, chat: &Arc<Chat>, c: Compare) -> Result<(), Compare> {
+fn show(app: &AppHandle, chat: &Arc<Chat>, c: Compare) -> Result<(), Box<Compare>> {
     let state = app.state::<Arc<AppState>>();
     let mut i = state.chat.trust.lock();
     if i.compare.as_ref().is_some_and(|a| !a.ended()) {
-        return Err(c);
+        return Err(Box::new(c));
     }
     let c = Arc::new(c);
     let (a, chat, c2) = (app.clone(), Arc::clone(chat), Arc::clone(&c));

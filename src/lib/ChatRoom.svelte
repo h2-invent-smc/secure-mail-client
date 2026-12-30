@@ -104,6 +104,12 @@
     el.scrollTop += a.top - b.top - Math.max(0, (b.height - a.height) / 2);
   }
 
+  // Die Warnung nimmt unten Platz weg.
+  $effect(() => {
+    void store.changed;
+    if (untrack(() => below && latest)) scroller?.scrollTo({ top: scroller.scrollHeight });
+  });
+
   function firstVisible(el: HTMLElement) {
     const top = el.getBoundingClientRect().top;
     for (const c of el.querySelectorAll<HTMLElement>("[data-key]")) {
