@@ -3,13 +3,16 @@
 use std::sync::Arc;
 
 use chatspeicher::search::{Coverage, Hit, Query};
-use chatspeicher::{EventCacheStore, Search};
+use chatspeicher::{EventCacheStore, MediaStore, Search};
 use matrix_sdk_base::deserialized_responses::TimelineEvent;
 use matrix_sdk_base::event_cache::Gap;
 use matrix_sdk_base::event_cache::store::{DEFAULT_CHUNK_CAPACITY, EventCacheStore as _};
+use matrix_sdk_base::media::store::{IgnoreMediaRetentionPolicy, MediaStore as _};
+use matrix_sdk_base::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk_common::linked_chunk::{ChunkContent, LinkedChunk, LinkedChunkId};
+use ruma::events::room::MediaSource;
 use ruma::serde::Raw;
-use ruma::{RoomId, room_id};
+use ruma::{RoomId, mxc_uri, room_id};
 use serde_json::{Value, json};
 use tresor::{KdfParams, Vault};
 
@@ -17,6 +20,8 @@ type Chunk = LinkedChunk<DEFAULT_CHUNK_CAPACITY, TimelineEvent, Gap>;
 
 struct Test {
     _dir: tempfile::TempDir,
+    vault: Arc<Vault>,
+    session: u64,
     store: EventCacheStore,
     search: Search,
 }
@@ -30,6 +35,8 @@ fn setup() -> Test {
     let s = v.open_chat().unwrap();
     Test {
         _dir: dir,
+        vault: v.clone(),
+        session: s,
         store: EventCacheStore::open(v.clone(), s),
         search: Search::open(v, s),
     }
@@ -280,4 +287,30 @@ async fn speichergrenze_entfernt_aeltestes_und_laesst_sich_nachladen() {
     t.search.trim(0, 0).await.unwrap();
     assert_eq!(t.ids(a, "Seite0").await.len(), 50);
     assert_eq!(t.ids(a, "Seite1").await, [""; 0]);
+}
+
+/// Dateien in der Warteschlange stehen nur hier; ohne sie ginge die Nachricht
+/// verloren.
+#[tokio::test(flavor = "multi_thread")]
+async fn speichergrenze_behaelt_was_noch_hinausgeht() {
+    let t = setup();
+    let media = MediaStore::open(t.vault.clone(), t.session).await.unwrap();
+    let request = |uri: &ruma::MxcUri| MediaRequestParameters {
+        source: MediaSource::Plain(uri.to_owned()),
+        format: MediaFormat::File,
+    };
+    let (seen, pending) = (
+        request(mxc_uri!("mxc://example.org/gesehen")),
+        request(mxc_uri!("mxc://example.org/offen")),
+    );
+    for (r, keep) in [
+        (&seen, IgnoreMediaRetentionPolicy::No),
+        (&pending, IgnoreMediaRetentionPolicy::Yes),
+    ] {
+        let data = vec![7; 200_000];
+        media.add_media_content(r, data, keep).await.unwrap();
+    }
+    t.search.trim(0, 0).await.unwrap();
+    assert!(media.get_media_content(&seen).await.unwrap().is_none());
+    assert!(media.get_media_content(&pending).await.unwrap().is_some());
 }

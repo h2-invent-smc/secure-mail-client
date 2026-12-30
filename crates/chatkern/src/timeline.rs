@@ -1,7 +1,7 @@
 //! Verlauf eines Raums: Nachrichten lesen, nachladen, senden.
 //!
-//! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Bilder und Dateien
-//! nennt sie bisher nur mit Namen (#215, Schritt 5).
+//! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Von Dateien
+//! erhält sie Angaben; Inhalte lädt [`crate::files`].
 
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +12,7 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::receipt::ReceiptThread;
 use matrix_sdk::ruma::events::room::message::{
-    FormattedBody, MessageFormat, MessageType, RoomMessageEventContent,
+    FormattedBody, MessageFormat, MessageType, RoomMessageEventContent, TextMessageEventContent,
 };
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
@@ -27,6 +27,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::Serialize;
 
+use crate::files::{self, File};
 use crate::format::{self, Node};
 use crate::{Chat, Error, Result, rooms, text};
 
@@ -123,6 +124,8 @@ pub struct Message {
     pub text: String,
     /// Formatierter Inhalt, wenn es mehr als einfachen Text gibt.
     pub content: Option<Vec<Node>>,
+    /// Angehängte Datei; `text` ist dann die Bildunterschrift.
+    pub file: Option<File>,
     pub style: Style,
     /// Nur bis zu drei Emojis: groß anzeigen.
     pub big: bool,
@@ -185,7 +188,7 @@ pub struct Members {
 
 /// Geöffneter Raum.
 pub struct Timeline {
-    inner: ui::Timeline,
+    pub(crate) inner: ui::Timeline,
     room: matrix_sdk::Room,
     /// Neueste gelesene Nachricht, bis [`Timeline::leave`] sie festhält.
     seen: Mutex<Option<OwnedEventId>>,
@@ -277,9 +280,24 @@ impl Timeline {
     /// Verlauf. Markdown geht formatiert hinaus.
     pub async fn send(&self, chat: &Chat, body: &str) -> Result<()> {
         chat.check()?;
+        let Some((text, mentions)) = self.compose(body).await? else {
+            return Ok(());
+        };
+        let content = RoomMessageEventContent::new(MessageType::Text(text));
+        let content = content.add_mentions(mentions);
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
+        send.await.map_err(|_| Error::Send)?;
+        chat.check()
+    }
+
+    /// Formatiert Eingegebenes und sucht Erwähnungen. `None`: nichts da.
+    pub(crate) async fn compose(
+        &self,
+        body: &str,
+    ) -> Result<Option<(TextMessageEventContent, Mentions)>> {
         let body = body.trim_matches(['\n', '\r']);
         if body.trim().is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         // Erst messen: Die Suche nach Namen kostet Zeit je Zeichen.
         if body.len() > MAX_SEND {
@@ -294,17 +312,14 @@ impl Timeline {
             return Err(Error::TooLong);
         }
         let content = match out.html {
-            Some(html) => RoomMessageEventContent::text_html(body, html),
-            None => RoomMessageEventContent::text_plain(body),
+            Some(html) => TextMessageEventContent::html(body, html),
+            None => TextMessageEventContent::plain(body),
         };
         // Immer angeben, auch leer: Sonst suchen ältere Regeln nach Namen im
         // Text.
         let mut mentions = Mentions::with_user_ids(out.users);
         mentions.room = out.room;
-        let content = content.add_mentions(mentions);
-        let send: crate::Boxed<'_, _> = Box::pin(self.inner.send(content.into()));
-        send.await.map_err(|_| Error::Send)?;
-        chat.check()
+        Ok(Some((content, mentions)))
     }
 
     /// Versucht eine nicht gesendete Nachricht erneut.
@@ -330,14 +345,25 @@ impl Timeline {
         Ok(())
     }
 
-    /// Leitet den Text einer Nachricht weiter, ohne Absender und Zitat.
+    /// Leitet Text oder Datei einer Nachricht weiter, ohne Absender und Zitat.
     pub async fn forward(&self, chat: &Chat, key: &str, to: &matrix_sdk::Room) -> Result<()> {
         chat.check()?;
-        let mut kind = match self.event(key).await?.content().as_message() {
+        let e = self.event(key).await?;
+        if e.is_local_echo() {
+            return Err(Error::Forward);
+        }
+        let mut kind = match e.content().as_message() {
             Some(m) => m.msgtype().clone(),
             None => return Err(Error::Forward),
         };
-        let (MessageType::Text(_) | MessageType::Notice(_) | MessageType::Emote(_)) = &kind else {
+        let (MessageType::Text(_)
+        | MessageType::Notice(_)
+        | MessageType::Emote(_)
+        | MessageType::Image(_)
+        | MessageType::File(_)
+        | MessageType::Video(_)
+        | MessageType::Audio(_)) = &kind
+        else {
             return Err(Error::Forward);
         };
         // Nur weitergeben, was die Spezifikation als Formatierung erlaubt. Den
@@ -365,7 +391,7 @@ impl Timeline {
         href.map(str::to_owned).ok_or(Error::NoMessage)
     }
 
-    async fn event(&self, key: &str) -> Result<EventTimelineItem> {
+    pub(crate) async fn event(&self, key: &str) -> Result<EventTimelineItem> {
         let items = self.inner.items().await;
         let found = items.iter().find(|i| i.unique_id().0 == key);
         let e = found.and_then(|i| i.as_event());
@@ -524,6 +550,11 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
     let Some((style, body)) = message(&m.kind) else {
         return Item::Hidden { key };
     };
+    let file = files::of(&m.kind).map(|f| f.file);
+    let (style, body) = match &file {
+        Some(_) => (Style::Text, caption(&m.kind).unwrap_or_default()),
+        None => (style, body),
+    };
     let reply = m.in_reply_to.as_ref().and_then(|r| match &r.event {
         TimelineDetails::Ready(e) => {
             let who = person(&e.sender, &e.sender_profile);
@@ -546,8 +577,9 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
         time,
         text: text::body(&body),
         content: formatted(&m.kind),
+        big: file.is_none() && style == Style::Text && e.contains_only_emojis(),
+        file,
         style,
-        big: style == Style::Text && e.contains_only_emojis(),
         edited: matches!(&m.kind, MsgLikeKind::Message(m) if m.is_edited()),
         reply,
         delivery,
@@ -573,9 +605,28 @@ fn formatted(k: &MsgLikeKind) -> Option<Vec<Node>> {
         MessageType::Text(t) => (&t.body, html(&t.formatted)),
         MessageType::Emote(t) => (&t.body, html(&t.formatted)),
         MessageType::Notice(t) => (&t.body, html(&t.formatted)),
+        MessageType::Image(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
+        MessageType::File(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
+        MessageType::Video(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
+        MessageType::Audio(f) if f.caption().is_some() => (&f.body, html(&f.formatted)),
         _ => return None,
     };
     format::content(body, html.as_deref())
+}
+
+/// Bildunterschrift einer Datei.
+fn caption(k: &MsgLikeKind) -> Option<String> {
+    let MsgLikeKind::Message(m) = k else {
+        return None;
+    };
+    let text = match m.msgtype() {
+        MessageType::Image(f) => f.caption(),
+        MessageType::File(f) => f.caption(),
+        MessageType::Video(f) => f.caption(),
+        MessageType::Audio(f) => f.caption(),
+        _ => None,
+    };
+    text.map(str::to_owned)
 }
 
 fn hint(s: impl Into<String>) -> (Style, String) {

@@ -128,7 +128,8 @@ impl Search {
 
     /// Verkleinert die Datenbank auf `goal`, wenn sie mehr als `limit` belegt:
     /// erst Medien, dann die ältesten Nachrichten. Schlüssel und Raumdaten
-    /// bleiben immer. Entferntes lädt beim Hochscrollen nach.
+    /// bleiben immer, ebenso Dateien, die noch hinausgehen sollen. Entferntes
+    /// lädt beim Hochscrollen nach.
     ///
     /// Nur aufrufen, solange kein [`crate::EventCacheStore`] benutzt wird: Das
     /// SDK hält einen Teil des Verlaufs im Arbeitsspeicher.
@@ -141,7 +142,8 @@ impl Search {
                 .run(|c| {
                     Ok(c.execute(
                         "DELETE FROM chat_media_media WHERE rowid IN (
-                             SELECT rowid FROM chat_media_media ORDER BY last_access LIMIT ?1)",
+                             SELECT rowid FROM chat_media_media
+                             WHERE NOT ignore_policy ORDER BY last_access LIMIT ?1)",
                         [MEDIA],
                     )?)
                 })

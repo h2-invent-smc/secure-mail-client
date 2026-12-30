@@ -19,6 +19,7 @@
 pub mod alerts;
 pub mod avatar;
 pub mod connection;
+pub mod files;
 pub mod format;
 mod http;
 pub mod login;
@@ -101,7 +102,7 @@ pub enum Error {
     Send,
     #[error("Diese Nachricht gibt es nicht mehr.")]
     NoMessage,
-    #[error("Weiterleiten lassen sich bisher nur Textnachrichten.")]
+    #[error("Weiterleiten lassen sich nur gesendete Texte und Dateien.")]
     Forward,
     #[error("Die Matrix-Adresse ist ungültig, z. B. @name:example.org.")]
     BadAddress,
@@ -121,6 +122,10 @@ pub enum Error {
     OpenDirect,
     #[error("Das Bild lässt sich nicht laden.")]
     Picture,
+    #[error("Die Datei lässt sich nicht laden.")]
+    File,
+    #[error("Die Datei ist zu groß. Der Matrix-Server nimmt höchstens {0} MB an.")]
+    TooBig(u64),
     #[error("Der Wiederherstellungsschlüssel ist falsch oder unvollständig.")]
     BadKey,
     #[error("Für dieses Konto ist kein Wiederherstellungsschlüssel eingerichtet.")]

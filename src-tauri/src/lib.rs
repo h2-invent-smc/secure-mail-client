@@ -8,6 +8,7 @@ mod attachments;
 mod autoconfig;
 mod backup;
 mod chat;
+mod chat_files;
 mod chat_rooms;
 mod chat_search;
 mod chat_trust;
@@ -682,6 +683,7 @@ pub fn run() {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let app = window.app_handle();
                 if let Some(state) = app.try_state::<Arc<AppState>>()
+                    && !chat_files::dropped(app, &state, paths)
                     && !drafts::attach_dropped(app, &state, paths)
                 {
                     keys::import_dropped(app, &state, paths);
@@ -826,6 +828,14 @@ pub fn run() {
             chat_search::chat_search,
             chat_search::chat_search_set,
             chat_search::chat_search_state,
+            chat_files::chat_file_view,
+            chat_files::chat_file_save,
+            chat_files::chat_pick,
+            chat_files::chat_paste,
+            chat_files::chat_pick_view,
+            chat_files::chat_pick_remove,
+            chat_files::chat_drop,
+            chat_files::chat_send_files,
             chat_trust::chat_trust,
             chat_trust::chat_devices,
             chat_trust::chat_compare_start,

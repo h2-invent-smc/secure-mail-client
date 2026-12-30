@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use chatkern::alerts::{self, Alert, What};
 use chatkern::connection::{self, Status};
+use chatkern::files::{Kind, Outgoing, Picture};
 use chatkern::rooms::{self, Room};
 use chatkern::search::{self, Limit, Plan, Progress, Range};
 use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
@@ -852,4 +853,98 @@ async fn personen_bestaetigen_und_neue_identitaet() {
     a.t.retry(&anna.chat, &m.key).await.unwrap();
     b.message("danach", |m| m.text == "angehalten").await;
     task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn dateien_senden_laden_und_weiterleiten() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, up) = tokio::sync::watch::channel(true);
+    let url = tls_front(&ca, up).await;
+    let anna = User::new(&ca, &url, "Anna").await;
+    let bernd = User::new(&ca, &url, "Bernd").await;
+    let mut create = CreateRoom::new();
+    create.invite = vec![bernd.id.as_str().try_into().unwrap()];
+    create.is_direct = true;
+    let client = anna.chat.client().unwrap();
+    let room = client.create_room(create).await.unwrap();
+    room.enable_encryption().await.unwrap();
+    let id = room.room_id().to_string();
+    bernd.room("Einladung", |r| r.invited).await;
+    rooms::join(&bernd.chat, &id).await.unwrap();
+    bernd.room("Raum", |r| !r.invited && r.encrypted).await;
+    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    let joined = |i: &Item| matches!(i, Item::Info { text, .. } if text.contains("beigetreten"));
+    let find = || a.items.lock().unwrap().iter().any(joined).then_some(());
+    wait("Beitritt", find, String::new).await;
+
+    let file = |name: &str, mime: &str, data: &[u8], picture| Outgoing {
+        name: name.into(),
+        mime: mime.into(),
+        data: data.to_vec().into(),
+        picture,
+    };
+    let picture = Picture {
+        width: 4000,
+        height: 3000,
+        preview: Some((b"kleines Bild".to_vec(), 800, 600)),
+    };
+    let list = vec![
+        file("Foto.png", "image/png", b"grosses Bild", Some(picture)),
+        file("Plan.pdf", "application/pdf", b"%PDF-Inhalt", None),
+        // Nicht lesbar: geht als Datei hinaus, nicht als Bild.
+        file("kaputt.png", "image/png", b"kein Bild", None),
+    ];
+    a.t.send_files(&anna.chat, list, "Vom **Ausflug**")
+        .await
+        .unwrap();
+
+    let named = |v: &View, name: &str| {
+        v.messages()
+            .into_iter()
+            .find(|m| m.event.is_some() && m.file.as_ref().is_some_and(|f| f.name == name))
+    };
+    let get = async |v: &View, name: &str| {
+        wait(name, || named(v, name), || format!("{:#?}", v.messages())).await
+    };
+    let foto = get(&b, "Foto.png").await;
+    let f = foto.file.clone().unwrap();
+    assert_eq!((f.kind, f.size), (Kind::Image, Some(12)));
+    assert_eq!((f.width, f.height), (Some(4000), Some(3000)));
+    assert_eq!(foto.text, "Vom **Ausflug**");
+    assert!(foto.content.is_some(), "Unterschrift ist formatiert");
+    assert_eq!(foto.warning, None);
+    let (_, data) = b.t.file(&bernd.chat, &foto.key).await.unwrap();
+    assert_eq!(&data[..], b"grosses Bild");
+    let small = b.t.preview(&bernd.chat, &foto.key).await.unwrap();
+    assert_eq!(&small[..], b"kleines Bild");
+    let plan = get(&b, "Plan.pdf").await;
+    assert_eq!(plan.file.unwrap().kind, Kind::Pdf);
+    assert_eq!(plan.text, "");
+    let odd = get(&b, "kaputt.png").await;
+    assert_eq!(odd.file.unwrap().kind, Kind::Other);
+
+    // Weiterleiten: dieselbe Datei in einem anderen Raum, ohne Absender.
+    let mut create = CreateRoom::new();
+    create.name = Some("Ablage".into());
+    let client = bernd.chat.client().unwrap();
+    let other = client.create_room(create).await.unwrap();
+    other.enable_encryption().await.unwrap();
+    let to = other.room_id().to_string();
+    bernd.room("Ablage", |r| r.id == to && r.encrypted).await;
+    b.t.forward(&bernd.chat, &foto.key, &other).await.unwrap();
+    let c = bernd.open(&to).await;
+    let copy = get(&c, "Foto.png").await;
+    let (_, data) = c.t.file(&bernd.chat, &copy.key).await.unwrap();
+    assert_eq!(&data[..], b"grosses Bild");
+
+    // Eine Textnachricht hat keine Datei.
+    a.t.send(&anna.chat, "nur Text").await.unwrap();
+    let m = b.message("Text", |m| m.text == "nur Text").await;
+    let r = b.t.file(&bernd.chat, &m.key).await;
+    assert!(matches!(r, Err(Error::NoMessage)));
+
+    // Nach dem Sperren kommt nichts mehr heraus.
+    bernd.vault.lock();
+    assert!(b.t.file(&bernd.chat, &foto.key).await.is_err());
 }
