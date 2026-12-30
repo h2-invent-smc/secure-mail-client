@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bild::{Job, Pixels};
-use chatkern::files::{self, Outgoing, Picture};
+use chatkern::files::{self, Kind, Outgoing, Picture};
 use mailkern::drafts::mime_for;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -93,18 +93,18 @@ impl FileState {
     }
 }
 
-/// Maße und Seitenzahl (je vier Bytes), dann die Bildpunkte.
-fn answer(p: &Pixels) -> Response {
-    let mut out = Vec::with_capacity(12 + p.data.len());
-    for n in [p.width, p.height, p.pages] {
+/// Maße, Seitenzahl und ob es ein PDF ist (je vier Bytes), dann die Bildpunkte.
+fn answer(p: &Pixels, pdf: bool) -> Response {
+    let mut out = Vec::with_capacity(16 + p.data.len());
+    for n in [p.width, p.height, p.pages, pdf.into()] {
         out.extend(n.to_le_bytes());
     }
     out.extend(&p.data);
     Response::new(out)
 }
 
-/// Bild oder PDF-Seite einer Nachricht. `small`: die kleine Fassung für den
-/// Verlauf.
+/// Bild oder PDF-Seite einer Nachricht. `auto`: für den Verlauf, ohne Klick;
+/// dafür gelten engere Grenzen.
 #[tauri::command]
 pub async fn chat_file_view(
     state: State<'_, Arc<AppState>>,
@@ -113,7 +113,7 @@ pub async fn chat_file_view(
     page: u32,
     width: u32,
     height: u32,
-    small: bool,
+    auto: bool,
 ) -> CmdResult<Response> {
     let (c, t) = opened(&state, &room)?;
     let s = &state.chat.files;
@@ -122,19 +122,26 @@ pub async fn chat_file_view(
         .acquire()
         .await
         .map_err(|_| msg(chatkern::Error::File))?;
-    let file = if small {
+    let file = if auto {
         t.preview(&c, &key).await
     } else {
-        t.file(&c, &key).await.map(|(_, d)| d)
+        t.view(&c, &key).await
     };
+    let file = file.map_err(msg)?;
     let job = Job::Fit {
         width,
         height,
         page,
     };
-    let p = s.convert(&file.map_err(msg)?, job).await;
+    // Was es ist, sagt der Inhalt. Anderes erreicht den Konverter nicht.
+    let kind = files::detect(&file).map(|(k, _)| k);
+    let p = match kind {
+        Some(_) => s.convert(&file, job).await,
+        None => None,
+    };
     c.client().map_err(msg)?;
-    Ok(answer(&p.ok_or_else(|| NO_PREVIEW.to_owned())?))
+    let p = p.ok_or_else(|| NO_PREVIEW.to_owned())?;
+    Ok(answer(&p, kind == Some(Kind::Pdf)))
 }
 
 /// Speichert die Datei einer Nachricht; der Kern öffnet den Dialog.
@@ -202,7 +209,8 @@ async fn add(
     let s = &state.chat.files;
     let mut out = Vec::new();
     for (name, data) in list {
-        let view = if mime_for(&name).starts_with("image/") {
+        let image = matches!(files::detect(&data), Some((Kind::Image, _)));
+        let view = if image {
             s.convert(&data, PREVIEW).await.map(Arc::new)
         } else {
             None
@@ -281,11 +289,9 @@ pub async fn chat_paste(
     if data.is_empty() || data.len() > bild::MAX_FILE {
         return Err(bad());
     }
-    let ext = match data.as_slice() {
-        [0x89, b'P', b'N', b'G', ..] => "png",
-        [0xff, 0xd8, ..] => "jpg",
-        [b'G', b'I', b'F', ..] => "gif",
-        [b'R', b'I', b'F', b'F', ..] => "webp",
+    let ext = match files::detect(data) {
+        Some((Kind::Image, "image/jpeg")) => "jpg",
+        Some((Kind::Image, t)) => t.trim_start_matches("image/"),
         _ => return Err(bad()),
     };
     let file = (format!("Bild.{ext}"), Zeroizing::new(data.clone()));
@@ -299,7 +305,8 @@ pub fn chat_pick_view(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<Res
     let i = state.chat.files.lock();
     let p = i.picks.iter().find(|p| p.id == id);
     let v = p.and_then(|p| p.view.as_deref());
-    v.map(answer).ok_or_else(|| NO_PREVIEW.to_owned())
+    v.map(|v| answer(v, false))
+        .ok_or_else(|| NO_PREVIEW.to_owned())
 }
 
 #[tauri::command]

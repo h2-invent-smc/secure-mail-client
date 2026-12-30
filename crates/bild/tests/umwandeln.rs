@@ -235,3 +235,90 @@ async fn eigener_prozess_liest_pdf_und_begrenzt_die_groesse() {
     }
     assert!(c.convert(&good, FIT).await.is_some());
 }
+
+/// Eine PDF-Datei von wenigen Kilobyte, deren Bild entpackt 4 GB füllt.
+fn bomb() -> Vec<u8> {
+    use std::io::Write;
+    const BLOCK: usize = 16 << 20;
+    let zeros = vec![0; BLOCK];
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&zeros).unwrap();
+    z.flush().unwrap();
+    let first = z.get_ref().len();
+    z.write_all(&zeros).unwrap();
+    z.flush().unwrap();
+    // Jeder weitere Block sieht aus wie der zweite.
+    let block = z.get_ref()[first..].to_vec();
+    let mut data = z.get_ref().clone();
+    for _ in 0..254 {
+        data.extend(&block);
+    }
+    let draw = "200 0 0 100 0 0 cm /B Do";
+    let mut out = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<</XObject<</B 5 0 R>>>>>>endobj\n".to_vec();
+    out.extend(
+        format!(
+            "4 0 obj<</Length {}>>stream\n{draw}\nendstream endobj\n",
+            draw.len()
+        )
+        .bytes(),
+    );
+    out.extend(format!("5 0 obj<</Type/XObject/Subtype/Image/Width 65536/Height 65536/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/Length {}>>stream\n", data.len()).bytes());
+    out.extend(data);
+    out.extend(b"\nendstream endobj\ntrailer<</Size 6/Root 1 0 R>>\n%%EOF");
+    out
+}
+
+/// Höchster Speicherbedarf eines laufenden Prozesses in Bytes.
+#[cfg(target_os = "linux")]
+fn peak(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let line = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gepackte_bombe_beendet_nur_den_eigenen_prozess() {
+    let c = real();
+    let bomb = bomb();
+    assert!(bomb.len() < bild::MAX_FILE, "{}", bomb.len());
+    assert_eq!(c.convert(&bomb, FIT).await, None);
+    let good = file(20, 20, ImageFormat::Png);
+    assert!(c.convert(&good, FIT).await.is_some());
+}
+
+/// Gemessen: Der Prozess endet an der Grenze, statt weiter zu wachsen.
+#[cfg(target_os = "linux")]
+#[test]
+fn speicher_bleibt_unter_der_grenze() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let bomb = bomb();
+    let mut p = Command::new(env!("CARGO_BIN_EXE_bild-lesen"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut i = p.stdin.take().unwrap();
+    for n in [100u32, 100, 0, bomb.len() as u32] {
+        i.write_all(&n.to_le_bytes()).unwrap();
+    }
+    i.write_all(&bomb).unwrap();
+    i.flush().unwrap();
+    let (mut most, start) = (0, std::time::Instant::now());
+    let end = loop {
+        most = most.max(peak(p.id()).unwrap_or(0));
+        if let Some(e) = p.try_wait().unwrap() {
+            break e;
+        }
+        assert!(start.elapsed().as_secs() < 60, "{most}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    println!("höchstens {} MB, {end}", most / 1_000_000);
+    assert!(!end.success());
+    let mut out = Vec::new();
+    p.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    assert!(out.is_empty());
+    assert!(most < bild::MAX_MEMORY as u64 + 100_000_000, "{most}");
+}

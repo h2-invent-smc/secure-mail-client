@@ -3,19 +3,21 @@ import type * as api from "./api";
 
 /** Größte Kante, die der Kern liefert. */
 export const MAX_EDGE = 2400;
-/** Größere Dateien lädt der Verlauf erst auf Klick. */
-export const AUTO = 20_000_000;
+/** Größere Dateien lädt der Verlauf erst auf Klick; der Kern erzwingt es. */
+const AUTO = 20_000_000;
 
 export interface Picture {
   image: ImageData;
   pages: number;
+  /** Nach dem Inhalt, nicht nach dem Namen. */
+  pdf: boolean;
 }
 
-/** Maße und Seitenzahl (je vier Bytes), dann RGBA. */
+/** Maße, Seitenzahl und PDF ja oder nein (je vier Bytes), dann RGBA. */
 export function picture(b: ArrayBuffer): Picture {
-  const head = new DataView(b, 0, 12);
+  const head = new DataView(b, 0, 16);
   const [w, h, pages] = [head.getUint32(0, true), head.getUint32(4, true), head.getUint32(8, true)];
-  return { image: new ImageData(new Uint8ClampedArray(b, 12), w, h), pages };
+  return { image: new ImageData(new Uint8ClampedArray(b, 16), w, h), pages, pdf: head.getUint32(12, true) === 1 };
 }
 
 export function draw(canvas: HTMLCanvasElement, p: Picture) {
@@ -25,6 +27,9 @@ export function draw(canvas: HTMLCanvasElement, p: Picture) {
 }
 
 export const viewable = (f: api.ChatFile) => f.kind === "image" || f.kind === "pdf";
+
+/** Lädt ohne Klick. Ohne Angabe der Größe nie. */
+export const automatic = (f: api.ChatFile) => viewable(f) && f.size !== null && f.size <= AUTO;
 
 /** Platz im Verlauf, bevor das Bild da ist; danach springt nichts. */
 export function box(f: api.ChatFile, maxW = 320, maxH = 240): { width: number; height: number } {

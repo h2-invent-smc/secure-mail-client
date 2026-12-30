@@ -24,6 +24,7 @@ pub mod format;
 mod http;
 pub mod login;
 pub mod manage;
+mod media;
 pub mod rooms;
 pub mod search;
 pub mod spaces;
@@ -158,6 +159,10 @@ pub enum Error {
     File,
     #[error("Die Datei ist zu groß. Der Matrix-Server nimmt höchstens {0} MB an.")]
     TooBig(u64),
+    #[error("Die Datei ist zu groß, um sie so zu laden (höchstens {0} MB).")]
+    TooLarge(u64),
+    #[error("Der Absender nennt keine Größe. Die Datei lädt erst auf Klick.")]
+    NoSize,
     #[error("Der Wiederherstellungsschlüssel ist falsch oder unvollständig.")]
     BadKey,
     #[error("Für dieses Konto ist kein Wiederherstellungsschlüssel eingerichtet.")]
@@ -253,6 +258,8 @@ pub type SaveTokens = Box<dyn Fn(&Tokens) -> bool + Send + Sync>;
 /// eine neue.
 pub struct Chat {
     client: Client,
+    /// Für Medien; dieselben Regeln wie für das SDK.
+    http: reqwest::Client,
     vault: Arc<Vault>,
     session: u64,
     homeserver: Url,
@@ -304,7 +311,7 @@ impl Chat {
         let client = Client::builder()
             .homeserver_url(homeserver)
             .disable_well_known_lookup(true)
-            .http_client(http)
+            .http_client(http.clone())
             .store_config(stores)
             // Störungen zeigt der Status; erneut versucht es `connection`.
             .request_config(RequestConfig::new().disable_retry())
@@ -322,6 +329,7 @@ impl Chat {
             .map_err(|_| Error::Connect)?;
         let chat = Chat {
             client,
+            http,
             vault,
             session,
             homeserver: homeserver.clone(),

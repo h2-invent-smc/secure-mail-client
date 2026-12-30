@@ -24,9 +24,15 @@ const MAX_REACTIONS: usize = 20;
 const MAX_PEOPLE: usize = 20;
 /// Zeichen einer Reaktion. Emojis können aus mehreren bestehen.
 const MAX_KEY: usize = 24;
+/// Bytes einer Reaktion; längere sind keine und erscheinen nicht.
+const MAX_RAW: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reaction {
+    /// Wie der Absender sie schrieb, nur zum Unterscheiden und für
+    /// [`Timeline::react`]. Verschiedene können gleich aussehen.
+    pub id: String,
+    /// Für die Anzeige.
     pub key: String,
     pub count: usize,
     /// Ich habe so reagiert.
@@ -53,15 +59,33 @@ fn shown(key: &str) -> String {
 }
 
 pub(crate) fn reactions(e: &EventTimelineItem, me: &str) -> Vec<Reaction> {
-    let all = e.reactions().iter().map(|(key, by)| Reaction {
-        key: shown(key),
-        count: by.len(),
-        own: by.keys().any(|u| u == me),
-        people: by.keys().take(MAX_PEOPLE).map(|u| u.to_string()).collect(),
+    let all = e.reactions().iter().map(|(key, by)| {
+        let people = by.keys().take(MAX_PEOPLE).map(|u| u.to_string());
+        let own = by.keys().any(|u| u == me);
+        (key.as_str(), by.len(), own, people.collect())
     });
-    all.filter(|r| !r.key.is_empty())
+    listed(all)
+}
+
+fn listed<'a>(all: impl Iterator<Item = (&'a str, usize, bool, Vec<String>)>) -> Vec<Reaction> {
+    all.filter(|(id, ..)| id.len() <= MAX_RAW)
+        .map(|(id, count, own, people)| Reaction {
+            id: id.to_owned(),
+            key: shown(id),
+            count,
+            own,
+            people,
+        })
+        .filter(|r| !r.key.is_empty())
         .take(MAX_REACTIONS)
         .collect()
+}
+
+/// Welche Reaktion gesetzt oder zurückgenommen wird: eine vorhandene genau so,
+/// wie sie dasteht, sonst eine neue ohne versteckte Zeichen.
+fn wanted<'a>(mut known: impl Iterator<Item = &'a String>, id: &str) -> Option<String> {
+    let new = || !id.is_empty() && shown(id) == id;
+    (known.any(|k| k == id) || new()).then(|| id.to_owned())
 }
 
 /// In einem Thread nennt jede Nachricht die vorige als beantwortet, für Apps
@@ -208,18 +232,11 @@ impl Timeline {
         send.await.map_err(|_| Error::Change)
     }
 
-    /// Setzt die eigene Reaktion oder nimmt sie zurück.
+    /// Setzt die eigene Reaktion ([`Reaction::id`]) oder nimmt sie zurück.
     pub async fn react(&self, chat: &Chat, key: &str, reaction: &str) -> Result<()> {
         chat.check()?;
         let e = self.event(key).await?;
-        // Die Oberfläche kennt nur die gekürzte Fassung. Eine vorhandene
-        // Reaktion gilt so, wie der Absender sie schrieb.
-        let known = e.reactions().keys().find(|k| shown(k) == reaction);
-        let k = match known {
-            Some(k) => k.clone(),
-            None if !reaction.is_empty() && shown(reaction) == reaction => reaction.to_owned(),
-            None => return Err(Error::Change),
-        };
+        let k = wanted(e.reactions().keys(), reaction).ok_or(Error::Change)?;
         let id = e.identifier();
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.toggle_reaction(&id, &k));
         send.await.map(|_| ()).map_err(|_| Error::Change)
@@ -278,5 +295,35 @@ mod tests {
         assert_eq!(shown("👩‍👩‍👧‍👦"), "👩‍👩‍👧‍👦");
         assert_eq!(shown("\u{202e}ok"), "ok");
         assert_eq!(shown(&"x".repeat(90)).chars().count(), MAX_KEY + 1);
+    }
+
+    /// Verschiedene Reaktionen, die gleich aussehen, bleiben zwei, und ein
+    /// Klick trifft die gemeinte.
+    #[test]
+    fn gleich_aussehende_reaktionen_bleiben_getrennt() {
+        let long = |end: &str| format!("{}{end}", "x".repeat(MAX_KEY + 5));
+        let keys = [
+            "ok".to_owned(),
+            "\u{202e}ok".to_owned(),
+            long("a"),
+            long("b"),
+            "\u{202e}".to_owned(),
+            "y".repeat(MAX_RAW + 1),
+        ];
+        let all = keys.iter().map(|k| (k.as_str(), 1, false, Vec::new()));
+        let l = listed(all);
+        assert_eq!(l.len(), 4);
+        assert_eq!((l[0].key.as_str(), l[1].key.as_str()), ("ok", "ok"));
+        assert_eq!(l[2].key, l[3].key);
+        let ids: HashSet<&str> = l.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids.len(), 4);
+        for r in &l {
+            assert_eq!(wanted(keys.iter(), &r.id).as_deref(), Some(r.id.as_str()));
+        }
+        // Neu setzen lässt sich nur, was so auch zu sehen ist.
+        assert_eq!(wanted([].iter(), "👍").as_deref(), Some("👍"));
+        assert_eq!(wanted([].iter(), "\u{202e}ok"), None);
+        assert_eq!(wanted([].iter(), &long("a")), None);
+        assert_eq!(wanted([].iter(), ""), None);
     }
 }

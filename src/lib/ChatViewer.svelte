@@ -40,7 +40,7 @@
       pages = got.pages;
       const [iw, ih] = [got.image.width, got.image.height];
       // Bilder ohne Vergrößerung nie über ihre eigene Größe hinaus.
-      const fit = Math.min(w / iw, h / ih, z > 1 || file.kind === "pdf" ? Infinity : 1);
+      const fit = Math.min(w / iw, h / ih, z > 1 || got.pdf ? Infinity : 1);
       shown = { width: iw * fit, height: ih * fit };
     } catch (e) {
       if (n === asked) error = api.errorText(e);

@@ -78,7 +78,7 @@ Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; 
 Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder sie den Fokus hat.
 
 - **Antworten** zitiert die Nachricht und erwähnt ihren Absender. Ein Klick auf ein Zitat springt zur Nachricht; ist sie nicht geladen, holt die App die Stelle vom Server. Esc verwirft den Bezug.
-- **Reagieren:** sechs Emojis direkt, alle anderen über „+“. Der Hinweis an einer Reaktion nennt die Personen, ein Klick setzt oder nimmt die eigene.
+- **Reagieren:** sechs Emojis direkt, alle anderen über „+“. Der Hinweis an einer Reaktion nennt die Personen, ein Klick setzt oder nimmt die eigene. Reaktionen, die gleich aussehen, aber verschieden geschrieben sind, stehen getrennt.
 - **Bearbeiten:** eigene Texte und Bildunterschriften, auch mit Pfeil nach oben im leeren Eingabefeld. Andere sehen „bearbeitet“.
 - **Löschen:** eigene Nachrichten nach Rückfrage, für alle. In der Moderation auch fremde.
 - **Tippanzeige:** Die App zeigt, wer gerade schreibt, und meldet das eigene Schreiben dem Raum, bis nach fünf Sekunden Pause, dem Senden oder Verlassen.
@@ -89,13 +89,13 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 ![Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern](bilder/chat-pdf.png)
 
 - **Bilder** (PNG, JPEG, GIF, WebP) und die erste Seite eines **PDF** stehen direkt im Verlauf. Ein Klick öffnet die große Ansicht: Seiten mit Pfeiltasten oder Bild auf/ab, Größe mit `+` und `-`, schließen mit Esc.
-- Geladen wird, was in die Nähe des Fensters kommt. Dateien über 20 MB lädt erst ein Klick. Von animierten GIF erscheint nur das erste Bild.
+- Geladen wird, was in die Nähe des Fensters kommt. Dateien über 20 MB und solche ohne Angabe der Größe lädt erst ein Klick. Die große Ansicht nimmt höchstens 52 MB an, das Speichern 200 MB. Liefert der Server mehr als erlaubt, bricht das Laden an der Grenze ab. Von animierten GIF erscheint nur das erste Bild.
 - **Alles andere**, auch Video und Ton, erscheint mit Name und Größe zum Speichern.
 - **Speichern** erst nach dem Hinweis, dass die Datei ungeprüft ist und die Kopie unverschlüsselt außerhalb des Tresors liegt. Ort wählt der Systemdialog.
 - **Senden** über „+“, durch Ziehen in den Raum oder Einfügen eines Bilds. Bis zu zehn Dateien auf einmal, je höchstens 100 MB oder die Grenze des Homeservers. Der Text gehört zur ersten Datei.
 - Bis zum Senden liegt die Auswahl nur im Arbeitsspeicher; beim Wechsel des Raums und beim Sperren verfällt sie.
 - **Fotos gehen unverändert hinaus**, auch mit Aufnahmeort und Kameradaten, falls die Datei sie enthält.
-- Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
+- Ob eine Datei Bild oder PDF ist, entscheidet ihr Inhalt, nie Name oder Endung, beim Anzeigen wie beim Senden. Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
 
 ## Meetling, Termine und Kontakte
 ![Dialog „Meetling-Konferenz starten“ über dem Raum „Team Matrix“ mit der Auswahl „Meetling-Server“ und den Knöpfen „Abbrechen“ und „Anlegen und einladen“](bilder/chat-konferenz.png)
@@ -199,7 +199,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Links:** nur `https` und `http` ohne Zugangsdaten, fremde Schriften im Servernamen als `xn--`. Die App zeigt die vollständige Adresse und öffnet sie erst nach Bestätigung im Browser.
 - **Absturzschutz:** Das Matrix-SDK liest HTML rekursiv; eine einzige Nachricht könnte die App mit üblichem Stapel beenden. Die App gibt ihren Hintergrund-Threads deshalb 32 MiB.
 - **Profilbilder:** Die App lädt sie nur vom eigenen Homeserver, höchstens 5 MB. Ein eigener Prozess ohne Schlüssel wandelt PNG, JPEG, GIF und WebP in 96 × 96 Bildpunkte um; die Oberfläche erhält nie die Datei. Bei Absturz, falscher Antwort oder nach fünf Sekunden stehen Initialen da. Der Prozess läuft mit den Rechten des Nutzers, nicht in einer Sandbox.
-- **Bilder und PDF aus Nachrichten:** Ein zweiter Prozess gleicher Art wandelt sie in höchstens 2400 Bildpunkte je Seite um. PDF liest `hayro`, in Rust geschrieben; Skripte, Formulare, Links und eingebettete Dateien führt es nicht aus. Die Oberfläche erhält Bildpunkte, Namen und Größen, nie die Datei oder einen Pfad.
+- **Bilder und PDF aus Nachrichten:** Ein zweiter Prozess gleicher Art wandelt sie in höchstens 2400 Bildpunkte je Seite um. PDF liest `hayro`, in Rust geschrieben; Skripte, Formulare, Links und eingebettete Dateien führt es nicht aus. Jeder dieser Prozesse darf höchstens 1 GB Arbeitsspeicher belegen und 20 Sekunden brauchen; sonst endet er, und es gibt kein Bild. Die Oberfläche erhält Bildpunkte, Namen und Größen, nie die Datei oder einen Pfad.
 - **Warnungen:** Unverschlüsselte Nachrichten in verschlüsselten Räumen und nicht prüfbare Absender sind gekennzeichnet.
 
 ## Aufbau
@@ -209,6 +209,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - `crates/chatkern/src/manage.rs`, `src-tauri/src/chat_manage.rs`: Räume anlegen, finden und verwalten, Mitteilungen je Raum
 - `crates/chatkern/src/spaces.rs`: Spaces und ihre Räume
 - `crates/chatkern/src/files.rs`, `src-tauri/src/chat_files.rs`: Dateien laden, speichern, senden
+- `crates/chatkern/src/media.rs`: Laden vom Homeserver mit harter Grenze
 - `crates/bild`: Bilder und PDF in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
 - `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche

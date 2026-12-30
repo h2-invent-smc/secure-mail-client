@@ -2,6 +2,8 @@
 //! speichern, senden. Inhalte sind fremde Dateien; anzeigen darf sie nur der
 //! eigene Prozess aus `crates/bild`.
 
+use std::time::Duration;
+
 use matrix_sdk::attachment::{AttachmentInfo, BaseFileInfo, BaseImageInfo, Thumbnail};
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::ruma::events::room::MediaSource;
@@ -14,12 +16,32 @@ use mime::Mime;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
+use crate::media::{self, Bounds};
 use crate::timeline::Timeline;
 use crate::{Chat, Error, Result, text};
 
 /// Größte Datei, die sich senden lässt, wenn der Server nichts Kleineres
 /// verlangt.
 pub const MAX_SEND: u64 = 100 * 1024 * 1024;
+
+/// Bis hierhin lädt der Verlauf Dateien von selbst.
+pub const MAX_AUTO: u64 = 20_000_000;
+/// Größte Datei, die sich speichern lässt. Sie liegt dabei im Arbeitsspeicher.
+pub const MAX_SAVE: u64 = 200_000_000;
+
+const fn bounds(bytes: u64, seconds: u64) -> Bounds {
+    Bounds {
+        bytes,
+        time: Duration::from_secs(seconds),
+    }
+}
+
+/// Verkleinertes Bild.
+const SMALL: Bounds = bounds(5_000_000, 60);
+const AUTO: Bounds = bounds(MAX_AUTO, 60);
+/// Große Ansicht auf Klick; mehr nimmt auch `crates/bild` nicht an.
+const VIEW: Bounds = bounds(50 * 1024 * 1024, 5 * 60);
+const SAVE: Bounds = bounds(MAX_SAVE, 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +70,33 @@ pub(crate) struct Found {
     source: MediaSource,
     /// Verkleinertes Bild des Absenders.
     preview: Option<MediaSource>,
+}
+
+impl Found {
+    async fn whole(&self, chat: &Chat, max: Bounds) -> Result<Zeroizing<Vec<u8>>> {
+        load(chat, self.source.clone(), MediaFormat::File, max).await
+    }
+
+    async fn auto(&self, chat: &Chat) -> Result<Zeroizing<Vec<u8>>> {
+        let size = self.file.size.ok_or(Error::NoSize)?;
+        if size > MAX_AUTO {
+            return Err(Error::TooLarge(MAX_AUTO / 1_000_000));
+        }
+        let small = match (&self.preview, &self.source) {
+            _ if self.file.kind != Kind::Image => Err(Error::File),
+            (Some(p), _) => load(chat, p.clone(), MediaFormat::File, SMALL).await,
+            (None, MediaSource::Plain(_)) => {
+                let size = MediaThumbnailSettings::new(uint!(800), uint!(600));
+                let format = MediaFormat::Thumbnail(size);
+                load(chat, self.source.clone(), format, SMALL).await
+            }
+            _ => Err(Error::File),
+        };
+        match small {
+            Err(Error::File | Error::TooLarge(_)) => self.whole(chat, AUTO).await,
+            r => r,
+        }
+    }
 }
 
 /// Datei einer Nachricht.
@@ -105,9 +154,51 @@ pub(crate) fn of(k: &MsgLikeKind) -> Option<Found> {
     })
 }
 
+/// Bild oder PDF nach dem Inhalt, nie nach Namen oder Angaben des Absenders:
+/// Art und Dateityp.
+pub fn detect(data: &[u8]) -> Option<(Kind, &'static str)> {
+    let image = |t| Some((Kind::Image, t));
+    match data {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => image("image/png"),
+        [0xff, 0xd8, 0xff, ..] => image("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => image("image/gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => image("image/webp"),
+        [b'%', b'P', b'D', b'F', b'-', ..] => Some((Kind::Pdf, "application/pdf")),
+        _ => None,
+    }
+}
+
+/// Dateityp beim Senden. `claimed` folgt dem Namen und gilt nur, solange er
+/// nichts verspricht, das Empfänger von selbst anzeigen oder abspielen.
+fn sent_as(claimed: &str, data: &[u8]) -> Mime {
+    if let Some((_, t)) = detect(data) {
+        return t.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+    }
+    let shown = |m: &Mime| {
+        [mime::IMAGE, mime::AUDIO, mime::VIDEO].contains(&m.type_()) || *m == mime::APPLICATION_PDF
+    };
+    let m = claimed.parse::<Mime>().ok().filter(|m| !shown(m));
+    m.unwrap_or(mime::APPLICATION_OCTET_STREAM)
+}
+
 /// Eine Datei, die hinausgehen soll.
 pub struct Outgoing {
     pub name: String,
+    /// Dateityp nach dem Namen; [`detect`] geht vor.
     pub mime: String,
     pub data: Zeroizing<Vec<u8>>,
     /// Nur bei Bildern, die sich lesen ließen.
@@ -129,28 +220,22 @@ impl Timeline {
         }
     }
 
-    /// Lädt die ganze Datei oder nimmt sie aus dem Speicher im Tresor.
+    /// Lädt die ganze Datei zum Speichern.
     pub async fn file(&self, chat: &Chat, key: &str) -> Result<(File, Zeroizing<Vec<u8>>)> {
         let f = self.found(key).await?;
-        let data = load(chat, f.source, MediaFormat::File).await?;
+        let data = f.whole(chat, SAVE).await?;
         Ok((f.file, data))
     }
 
-    /// Kleine Fassung eines Bilds für den Verlauf; ohne sie das ganze Bild.
+    /// Lädt die Datei für die große Ansicht, auf Wunsch des Nutzers.
+    pub async fn view(&self, chat: &Chat, key: &str) -> Result<Zeroizing<Vec<u8>>> {
+        self.found(key).await?.whole(chat, VIEW).await
+    }
+
+    /// Lädt für den Verlauf, ohne dass jemand klickt: bei Bildern möglichst
+    /// die kleine Fassung, sonst die Datei. Ohne Angabe der Größe lädt nichts.
     pub async fn preview(&self, chat: &Chat, key: &str) -> Result<Zeroizing<Vec<u8>>> {
-        let f = self.found(key).await?;
-        let small = match (f.preview, &f.source) {
-            (Some(p), _) => load(chat, p, MediaFormat::File).await,
-            (None, MediaSource::Plain(_)) if f.file.kind == Kind::Image => {
-                let size = MediaThumbnailSettings::new(uint!(800), uint!(600));
-                load(chat, f.source.clone(), MediaFormat::Thumbnail(size)).await
-            }
-            _ => Err(Error::File),
-        };
-        match small {
-            Err(Error::File) => load(chat, f.source, MediaFormat::File).await,
-            r => r,
-        }
+        self.found(key).await?.auto(chat).await
     }
 
     /// Stellt Dateien in die Warteschlange. Die Bildunterschrift gehört zur
@@ -180,7 +265,11 @@ impl Timeline {
                 config.mentions = Some(mentions);
             }
             let size = UInt::try_from(f.data.len() as u64).ok();
-            config.info = Some(match f.picture {
+            // Nur was sich als Bild lesen ließ, geht als Bild hinaus: Andere
+            // zeigen es sonst als kaputtes Bild an.
+            let mut mime = sent_as(&f.mime, &f.data);
+            let image = mime.type_() == mime::IMAGE;
+            config.info = Some(match f.picture.filter(|_| image) {
                 Some(p) => {
                     let i = BaseImageInfo {
                         width: Some(p.width.into()),
@@ -199,15 +288,9 @@ impl Timeline {
                 }
                 None => AttachmentInfo::File(BaseFileInfo { size }),
             });
-            // Ohne lesbares Bild als Datei senden: Andere zeigen es sonst als
-            // kaputtes Bild an.
-            let mime: Mime = match (&config.info, f.mime.parse::<Mime>()) {
-                (Some(AttachmentInfo::File(_)), Ok(m)) if m.type_() == mime::IMAGE => {
-                    mime::APPLICATION_OCTET_STREAM
-                }
-                (_, Ok(m)) => m,
-                _ => mime::APPLICATION_OCTET_STREAM,
-            };
+            if image && matches!(config.info, Some(AttachmentInfo::File(_))) {
+                mime = mime::APPLICATION_OCTET_STREAM;
+            }
             let source = AttachmentSource::Data {
                 bytes: f.data.to_vec(),
                 filename: text::name(&f.name),
@@ -228,11 +311,47 @@ async fn max_send(chat: &Chat) -> u64 {
         .map_or(MAX_SEND, |m| u64::from(m).clamp(1, MAX_SEND))
 }
 
-async fn load(chat: &Chat, source: MediaSource, format: MediaFormat) -> Result<Zeroizing<Vec<u8>>> {
-    let request = MediaRequestParameters { source, format };
-    let media = chat.client()?.media();
-    let load: crate::Boxed<'_, _> = Box::pin(media.get_media_content(&request, true).into_future());
-    let file = Zeroizing::new(load.await.map_err(|_| Error::File)?);
-    chat.check()?;
-    Ok(file)
+async fn load(
+    chat: &Chat,
+    source: MediaSource,
+    format: MediaFormat,
+    max: Bounds,
+) -> Result<Zeroizing<Vec<u8>>> {
+    media::load(chat, &MediaRequestParameters { source, format }, max).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n....";
+    const JPEG: &[u8] = b"\xff\xd8\xff\xe0....";
+
+    #[test]
+    fn inhalt_schlaegt_namen_und_angaben() {
+        let sent = |claimed, data| sent_as(claimed, data).to_string();
+        // PDF als `.png`, JPEG als `.pdf`.
+        assert_eq!(sent("image/png", b"%PDF-1.7"), "application/pdf");
+        assert_eq!(sent("application/pdf", JPEG), "image/jpeg");
+        assert_eq!(detect(b"%PDF-1.7").unwrap().0, Kind::Pdf);
+        assert_eq!(detect(JPEG).unwrap().0, Kind::Image);
+        assert_eq!(sent("unsinn", PNG), "image/png");
+        assert_eq!(detect(b"GIF89a").unwrap().1, "image/gif");
+        assert_eq!(detect(b"RIFF\x10\0\0\0WEBPVP8 ").unwrap().1, "image/webp");
+        assert_eq!(detect(b"RIFF\x10\0\0\0WAVEfmt "), None);
+        // Behauptetes, das der Inhalt nicht hergibt.
+        let none = "application/octet-stream";
+        for c in [
+            "image/svg+xml",
+            "image/png",
+            "application/pdf",
+            "video/mp4",
+            "audio/ogg",
+            "",
+        ] {
+            assert_eq!(sent(c, b"<html>"), none, "{c}");
+        }
+        assert_eq!(sent("text/plain", b"Hallo"), "text/plain");
+        assert_eq!(detect(b""), None);
+    }
 }

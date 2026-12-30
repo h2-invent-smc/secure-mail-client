@@ -3,7 +3,7 @@
   // Karte. Die Oberfläche erhält nur Bildpunkte aus dem Kern.
   import { untrack } from "svelte";
   import * as api from "./api";
-  import { AUTO, box, draw, picture, viewable } from "./chatFiles";
+  import { automatic, box, draw, picture, viewable } from "./chatFiles";
   import ChatSave from "./ChatSave.svelte";
   import { size } from "./format";
   import Icon from "./Icon.svelte";
@@ -14,7 +14,7 @@
   // Neue Angaben, z. B. nach dem Senden, laden das Bild nicht neu.
   const first = untrack(() => message.file!);
   const place = box(first);
-  const auto = viewable(first) && (first.size ?? 0) <= AUTO;
+  const auto = automatic(first);
   let holder = $state<HTMLElement | null>(null);
   let canvas = $state<HTMLCanvasElement | null>(null);
   let wanted = $state(false);
@@ -47,7 +47,7 @@
     phase = "wait";
     try {
       const scale = Math.min(2, window.devicePixelRatio || 1);
-      const b = await api.chatFileView(room, message.key, 0, Math.round(place.width * scale), Math.round(place.height * scale), first.kind === "image");
+      const b = await api.chatFileView(room, message.key, 0, Math.round(place.width * scale), Math.round(place.height * scale), true);
       if (!canvas) return;
       draw(canvas, picture(b));
       phase = "ready";
