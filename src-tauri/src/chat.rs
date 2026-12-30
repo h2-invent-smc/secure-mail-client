@@ -84,6 +84,7 @@ pub(crate) struct ChatState {
     pub(crate) rooms: crate::chat_rooms::RoomState,
     pub(crate) search: crate::chat_search::SearchState,
     pub(crate) trust: crate::chat_trust::TrustState,
+    pub(crate) files: crate::chat_files::FileState,
 }
 
 #[derive(Default)]
@@ -368,6 +369,7 @@ async fn stop(state: &AppState) {
     state.chat.rooms.clear();
     state.chat.search.clear();
     state.chat.trust.clear();
+    state.chat.files.clear();
 }
 
 /// `chat`: eben angemeldete Verbindung; sonst wird sie neu geöffnet.

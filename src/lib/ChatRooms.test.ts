@@ -89,6 +89,7 @@ const msg = (key: string, text: string, more: Partial<api.ChatMessage> = {}): ap
   time: 1_700_000_000_000,
   text,
   content: null,
+  file: null,
   style: "text",
   big: false,
   edited: false,

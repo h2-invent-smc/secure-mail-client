@@ -5,12 +5,15 @@
   import * as api from "./api";
   import ChatAvatar from "./ChatAvatar.svelte";
   import ChatContent from "./ChatContent.svelte";
+  import ChatFile from "./ChatFile.svelte";
   import ChatForward from "./ChatForward.svelte";
   import ChatMentions from "./ChatMentions.svelte";
   import { messageMarkdown } from "./chatMarkdown";
   import ChatPerson from "./ChatPerson.svelte";
+  import ChatPicks from "./ChatPicks.svelte";
   import ChatReport from "./ChatReport.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
+  import ChatViewer from "./ChatViewer.svelte";
   import { copyText } from "./clipboard";
   import EmojiPicker from "./EmojiPicker.svelte";
   import Icon from "./Icon.svelte";
@@ -45,6 +48,8 @@
   let forward = $state<api.ChatMessage | null>(null);
   let person = $state<api.ChatPerson | null>(null);
   let report = $state<api.ChatMessage | null>(null);
+  /** Groß angezeigte Datei. */
+  let viewed = $state<api.ChatMessage | null>(null);
   let caret = $state(0);
   let mentions = $state<ReturnType<typeof ChatMentions> | null>(null);
   /** Gewählter Namensvorschlag. */
@@ -225,14 +230,29 @@
 
   async function send() {
     const t = text;
-    if (sending || !t.trim()) return;
+    const files = store.picks.map((p) => p.id);
+    if (sending || !(t.trim() || files.length)) return;
     sending = true;
     below = true;
-    if (await store.act((r) => api.chatSend(r, t))) {
+    if (await store.act((r) => (files.length ? api.chatSendFiles(r, files, t) : api.chatSend(r, t)))) {
+      store.picks = store.picks.filter((p) => !files.includes(p.id));
       if (text === t) text = "";
       if (at) toEnd();
     }
     sending = false;
+  }
+  // Der Kern nimmt abgelegte Dateien für diesen Raum an.
+  $effect(() => {
+    if (room.invited) return;
+    void api.chatDrop(id).catch(() => {});
+    return () => void api.chatDrop(null).catch(() => {});
+  });
+  function onpaste(e: ClipboardEvent) {
+    const f = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    // Mit Text dabei, z. B. aus einer Tabelle, gilt der Text.
+    if (!f || e.clipboardData?.getData("text/plain")) return;
+    e.preventDefault();
+    void store.pick(async (r) => api.chatPaste(r, new Uint8Array(await f.arrayBuffer())));
   }
   /** Bei einer Fundstelle kommt Neues nicht von selbst: Raum am Ende öffnen. */
   function toEnd() {
@@ -317,7 +337,8 @@
             {/if}
             <div class="body">
               {#if head && !i.own}<button type="button" class="name" title={i.sender.id} onclick={() => (person = i.sender)} data-testid="chat-absender">{i.sender.name}</button>{/if}
-              <div class="bubble {i.style}" class:big={i.big} class:failed={i.delivery === "failed"}>
+              {#if i.file}<ChatFile room={id} message={i} onopen={() => (viewed = i)} />{/if}
+              {#if !i.file || i.text || i.reply}<div class="bubble {i.style}" class:big={i.big} class:failed={i.delivery === "failed"}>
                 {#if i.reply}<span class="reply"><b>{i.reply[0]}</b><span>{i.reply[1]}</span></span>{/if}
                 {#if i.content && !i.big}
                   {#if i.style === "emote"}<span class="text">{i.own ? "Du" : i.sender.name}</span>{/if}
@@ -325,7 +346,7 @@
                 {:else}
                   <span class="text">{#if i.style === "emote"}{i.own ? "Du" : i.sender.name}&nbsp;{/if}{i.text}</span>
                 {/if}
-              </div>
+              </div>{/if}
               {#if link?.key === i.key}
                 <div class="open">
                   <LinkConfirm href={link.href} pending onask={() => {}} onconfirm={openLink} oncancel={() => (link = null)} askTestid="chat-link-oeffnen" confirmTestid="chat-link-ja" />
@@ -345,7 +366,7 @@
             </div>
             {#if i.style !== "placeholder"}
               <div class="acts">
-                <button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(i), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>
+                {#if !i.file || i.text}<button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(i), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>{/if}
                 <button type="button" class="iconbtn" title="Weiterleiten" aria-label="Weiterleiten" onclick={() => (forward = i)} data-testid="nachricht-weiter"><Icon name="forward" size="s" /></button>
                 {#if !i.own}<button type="button" class="iconbtn" title="Melden" aria-label="Melden" onclick={() => (report = i)} data-testid="nachricht-melden"><Icon name="flag" size="s" /></button>{/if}
               </div>
@@ -397,13 +418,15 @@
     <div class="compose">
       {#if picker}<div class="pop"><EmojiPicker onpick={insert} onclose={() => ((picker = false), field?.focus())} /></div>{/if}
       <ChatMentions bind:this={mentions} bind:active={option} {store} room={room.id} {text} {caret} onpick={mention} />
+      <ChatPicks picks={store.picks} onremove={(n) => store.unpick(n)} />
       <div class="field">
-        <button type="button" class="iconbtn" aria-disabled="true" title="Datei anhängen (folgt)" aria-label="Datei anhängen (folgt)"><Icon name="plus" /></button>
+        <button type="button" class="iconbtn" title="Dateien senden" aria-label="Dateien senden" onclick={() => store.pick(api.chatPick)} data-testid="chat-anhang"><Icon name="plus" /></button>
         <textarea
           rows="1"
           bind:this={field}
           bind:value={text}
           {onkeydown}
+          {onpaste}
           oninput={moved}
           onkeyup={moved}
           onclick={moved}
@@ -416,13 +439,14 @@
         <button type="button" class="iconbtn" title="Emoji einfügen" aria-label="Emoji einfügen" aria-expanded={picker} onclick={() => (picker = !picker)} data-testid="emoji">
           <Icon name="smile" />
         </button>
-        <button type="button" class="send" title="Senden (Enter)" aria-label="Senden" disabled={!text.trim()} onclick={send}><Icon name="sent" /></button>
+        <button type="button" class="send" title="Senden (Enter)" aria-label="Senden" disabled={!text.trim() && !store.picks.length} onclick={send}><Icon name="sent" /></button>
       </div>
       <span class="hint">Enter sendet, Umschalt + Enter beginnt eine neue Zeile, Markdown wird formatiert</span>
     </div>
   {/if}
 </section>
 
+{#if viewed}<ChatViewer room={id} message={viewed} onclose={() => (viewed = null)} />{/if}
 {#if forward}<ChatForward {store} {room} message={forward} onclose={() => (forward = null)} />{/if}
 {#if report}<ChatReport {room} message={report} onclose={() => (report = null)} />{/if}
 {#if person}<ChatPerson {store} {person} onclose={() => (person = null)} />{/if}

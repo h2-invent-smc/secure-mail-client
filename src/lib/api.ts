@@ -835,6 +835,14 @@ export interface ChatElement {
   start?: number;
 }
 export type ChatNode = string | ChatElement;
+/** Angaben des Absenders zu einer Datei; ungeprüft. */
+export interface ChatFile {
+  kind: "image" | "pdf" | "video" | "audio" | "other";
+  name: string;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+}
 export interface ChatMessage {
   kind: "message";
   key: string;
@@ -846,6 +854,8 @@ export interface ChatMessage {
   text: string;
   /** Formatierter Inhalt; `null`: einfacher Text. */
   content: ChatNode[] | null;
+  /** Datei; `text` ist dann die Bildunterschrift. */
+  file: ChatFile | null;
   style: "text" | "emote" | "notice" | "placeholder";
   /** Nur bis zu drei Emojis. */
   big: boolean;
@@ -938,6 +948,31 @@ export const onChatSearch = (cb: (v: ChatSearchView) => void): Promise<UnlistenF
 export const chatSearch = (text: string, room: string | null, sender: string | null) =>
   invoke<ChatHit[]>("chat_search", { text, room, sender });
 /** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
+/** Bild oder PDF-Seite: Breite, Höhe, Seiten (je vier Bytes), dann RGBA. */
+export const chatFileView = (room: string, key: string, page: number, width: number, height: number, small: boolean) =>
+  invoke<ArrayBuffer>("chat_file_view", { room, key, page, width, height, small });
+export const chatFileSave = (room: string, key: string) => invoke<{ saved: boolean; path: string | null }>("chat_file_save", { room, key });
+/** Zum Senden ausgewählte Datei; der Inhalt bleibt im Kern. */
+export interface ChatPick {
+  id: number;
+  name: string;
+  size: number;
+  picture: boolean;
+}
+export const chatPick = (room: string) => invoke<ChatPick[]>("chat_pick", { room });
+export const chatPaste = (room: string, data: Uint8Array) => invoke<ChatPick[]>("chat_paste", data, { headers: { room } });
+export const chatPickView = (id: number) => invoke<ArrayBuffer>("chat_pick_view", { id });
+export const chatPickRemove = (id: number) => invoke<void>("chat_pick_remove", { id });
+/** Raum, der abgelegte Dateien annimmt; `null` verwirft die Auswahl. */
+export const chatDrop = (room: string | null) => invoke<void>("chat_drop", { room });
+export const chatSendFiles = (room: string, ids: number[], text: string) => invoke<void>("chat_send_files", { room, ids, text });
+export interface ChatDropped {
+  room: string;
+  picks: ChatPick[];
+  error: string | null;
+}
+export const onChatFiles = (cb: (v: ChatDropped) => void): Promise<UnlistenFn> => listen<ChatDropped>("chat-files", (e) => cb(e.payload));
+
 /** Stand der Geräte und Schlüssel des eigenen Kontos. */
 export interface ChatTrust {
   device: "unknown" | "confirmed" | "unconfirmed";

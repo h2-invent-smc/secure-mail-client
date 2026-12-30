@@ -61,8 +61,19 @@ pub async fn export_attachment(
         .map_err(|_| "Interner Fehler.".to_owned())?
         .map_err(kern)?;
 
+    save(&app, &vault, session, att.name, Zeroizing::new(att.data)).await
+}
+
+/// Fragt im Systemdialog nach dem Ort und schreibt die Datei. Wird dabei
+/// gesperrt, bleibt nichts zurück. `session`: Stand beim Lesen der Daten.
+pub(crate) async fn save(
+    app: &AppHandle,
+    vault: &Arc<Vault>,
+    session: Option<u64>,
+    name: String,
+    data: Zeroizing<Vec<u8>>,
+) -> CmdResult<ExportResult> {
     // Systemdialog im Kern; Name nur als bereinigter Vorschlag.
-    let name = att.name.clone();
     let app2 = app.clone();
     let chosen = tauri::async_runtime::spawn_blocking(move || {
         let mut d = app2
@@ -96,7 +107,7 @@ pub async fn export_attachment(
     // #179: Nach einer Sperre während des Schreibens bleibt keine Datei.
     let v = vault.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        export::write_checked(&path, &att.data, || v.current_session() == session)
+        export::write_checked(&path, &data, || v.current_session() == session)
     })
     .await
     .map_err(|_| "Interner Fehler.".to_owned())?

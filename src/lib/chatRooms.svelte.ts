@@ -31,6 +31,8 @@ export class RoomStore {
   private readonly unsaved = new Map<string, ReturnType<typeof setTimeout>>();
   /** Personen im geöffneten Raum mit neuer Identität. */
   changed = $state.raw<api.ChatChanged["people"]>([]);
+  /** Dateien, die mit der nächsten Nachricht hinausgehen. */
+  picks = $state.raw<api.ChatPick[]>([]);
   readonly room = $derived(this.list.find((r) => r.id === this.id) ?? null);
 
   follow(): () => void {
@@ -41,6 +43,13 @@ export class RoomStore {
         this.show(l);
       })
       .catch(() => null);
+    const files = api
+      .onChatFiles((d) => {
+        if (d.room !== this.id) return;
+        this.picks = [...this.picks, ...d.picks];
+        if (d.error) this.error = d.error;
+      })
+      .catch(() => null);
     const people = api.onChatChanged((c) => c.room === this.id && (this.changed = c.people)).catch(() => null);
     void api
       .chatRooms()
@@ -49,6 +58,7 @@ export class RoomStore {
     return () => {
       void off.then((f) => f?.());
       void people.then((f) => f?.());
+      void files.then((f) => f?.());
       this.close();
     };
   }
@@ -101,6 +111,7 @@ export class RoomStore {
     this.opening++;
     this.items = [];
     this.changed = [];
+    this.picks = [];
     if (id) void api.chatRoomClose(id).catch(() => {});
   }
 
@@ -111,6 +122,7 @@ export class RoomStore {
     this.at = at;
     this.items = [];
     this.changed = [];
+    this.picks = [];
     this.error = "";
     // Einladungen haben noch keinen Verlauf.
     if (this.list.find((r) => r.id === id)?.invited) return;
@@ -138,6 +150,18 @@ export class RoomStore {
       if (this.id === id) this.error = api.errorText(e);
       return false;
     }
+  }
+
+  /** Auswahl per Dialog oder aus der Zwischenablage. */
+  pick(f: (room: string) => Promise<api.ChatPick[]>): Promise<boolean> {
+    return this.act(async (r) => {
+      const l = await f(r);
+      if (this.id === r) this.picks = [...this.picks, ...l];
+    });
+  }
+  unpick(id: number) {
+    this.picks = this.picks.filter((p) => p.id !== id);
+    void api.chatPickRemove(id).catch(() => {});
   }
 
   async accept(): Promise<void> {

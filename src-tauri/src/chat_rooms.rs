@@ -139,7 +139,7 @@ pub(crate) fn chat(state: &AppState) -> CmdResult<Arc<Chat>> {
 }
 
 /// Verbindung und Verlauf, wenn `room` noch geöffnet ist.
-fn opened(state: &AppState, room: &str) -> CmdResult<(Arc<Chat>, Arc<Timeline>)> {
+pub(crate) fn opened(state: &AppState, room: &str) -> CmdResult<(Arc<Chat>, Arc<Timeline>)> {
     let c = chat(state)?;
     let i = state.chat.rooms.lock();
     match &i.open {
@@ -403,7 +403,11 @@ pub async fn chat_avatar(state: State<'_, Arc<AppState>>, uri: String) -> CmdRes
     let _one = state.chat.rooms.loads.acquire().await.map_err(|_| none())?;
     let file = avatar::load(&c, &uri).await.map_err(msg)?;
     let images = state.chat.rooms.images().ok_or_else(none)?;
-    let px = images.convert(&file).await.ok_or_else(none)?;
+    let px = images
+        .convert(&file, bild::Job::Avatar)
+        .await
+        .ok_or_else(none)?
+        .data;
     c.client().map_err(msg)?;
     Ok(Response::new(px))
 }
