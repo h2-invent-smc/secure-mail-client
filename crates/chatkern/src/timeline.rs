@@ -133,6 +133,10 @@ pub struct Message {
     pub edited: bool,
     /// Beantwortete Nachricht.
     pub reply: Option<Quote>,
+    /// Erste Nachricht des Threads, zu dem sie gehört.
+    pub thread: Option<String>,
+    /// Antworten im Thread, der mit ihr beginnt.
+    pub replies: Option<u32>,
     pub reactions: Vec<Reaction>,
     /// Ich kann sie bearbeiten.
     pub editable: bool,
@@ -209,8 +213,6 @@ impl Timeline {
     /// Öffnet das Ende des Verlaufs oder mit `at` die Umgebung einer Nachricht.
     /// Diese lädt der Server; Neues erscheint dort nicht von selbst.
     pub async fn open(chat: &Chat, room: &str, at: Option<&str>) -> Result<Timeline> {
-        let room = rooms::find(chat, room)?;
-        let live = at.is_none();
         let focus = match at {
             None => TimelineFocus::Live {
                 hide_threaded_events: false,
@@ -223,6 +225,20 @@ impl Timeline {
                 },
             },
         };
+        Timeline::start(chat, room, focus).await
+    }
+
+    /// Öffnet nur den Thread, der mit der Nachricht `root` beginnt. Was hier
+    /// hinausgeht, gehört dazu. Seine Nachrichten stehen auch im Raum, und nur
+    /// dort gelten sie als gelesen.
+    pub async fn thread(chat: &Chat, room: &str, root: &str) -> Result<Timeline> {
+        let thread_id = EventId::parse(root).map_err(|_| Error::Place)?;
+        Timeline::start(chat, room, TimelineFocus::Thread { thread_id }).await
+    }
+
+    async fn start(chat: &Chat, room: &str, focus: TimelineFocus) -> Result<Timeline> {
+        let room = rooms::find(chat, room)?;
+        let live = matches!(focus, TimelineFocus::Live { .. });
         let build: crate::Boxed<'_, _> = Box::pin(
             RoomExt::timeline_builder(&room)
                 .with_focus(focus)
@@ -611,6 +627,8 @@ fn event(key: String, e: &EventTimelineItem, me: &UserId) -> Item {
         style,
         edited: matches!(&m.kind, MsgLikeKind::Message(m) if m.is_edited()),
         reply: talk::quote(e),
+        thread: m.thread_root.as_ref().map(ToString::to_string),
+        replies: m.thread_summary.as_ref().map(|t| t.num_replies),
         reactions: talk::reactions(e, me.as_str()),
         editable: talk::editable(e),
         delivery,

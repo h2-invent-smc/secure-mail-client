@@ -16,7 +16,7 @@ use crate::timeline::{Person, person, summary};
 use crate::{Chat, Error, Result, text};
 
 /// So lange sammelt die Liste Änderungen, bevor sie sich meldet.
-const GATHER: Duration = Duration::from_millis(150);
+pub(crate) const GATHER: Duration = Duration::from_millis(150);
 /// Längster Entwurf. Er darf länger sein als eine Nachricht, damit beim Kürzen
 /// nichts verloren geht.
 const MAX_DRAFT: usize = 200_000;
@@ -33,6 +33,8 @@ pub struct Room {
     pub avatar: Option<String>,
     /// Einladung: Wer hat eingeladen?
     pub invited: bool,
+    /// Einladung in einen Space statt in einen Raum.
+    pub space: bool,
     pub inviter: Option<Person>,
     pub unread: u64,
     pub mentioned: bool,
@@ -133,8 +135,8 @@ async fn view(chat: &Chat, id: &RoomId) -> Option<Room> {
         RoomState::Invited => true,
         _ => return None,
     };
-    // Spaces folgen mit #215, Schritt 7.
-    if room.is_space() {
+    // Eigene Spaces zeigt `spaces::watch`.
+    if room.is_space() && !invited {
         return None;
     }
     let name = match room.display_name().await {
@@ -167,6 +169,7 @@ async fn view(chat: &Chat, id: &RoomId) -> Option<Room> {
         encrypted: room.encryption_state().is_encrypted(),
         avatar: avatar(&room, invited),
         invited,
+        space: room.is_space(),
         inviter,
         unread: match invited {
             true => 0,

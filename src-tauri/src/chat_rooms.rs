@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use chatkern::alerts::Alert;
 use chatkern::rooms::{self, Room};
+use chatkern::spaces::{self, Space};
 use chatkern::timeline::{Change, Members, Person, Timeline};
 use chatkern::trust::{self, Known};
 use chatkern::{Chat, avatar};
@@ -21,6 +22,8 @@ use crate::{AppState, CmdResult};
 
 /// Neue Raumliste (`Vec<Room>`).
 const EVENT_ROOMS: &str = "chat-rooms";
+/// Spaces, in denen ich Mitglied bin (`Vec<Space>`).
+const EVENT_SPACES: &str = "chat-spaces";
 /// Personen mit neuer Identität im geöffneten Raum ([`Changed`]).
 const EVENT_CHANGED: &str = "chat-changed";
 /// Wer im geöffneten Raum gerade schreibt ([`Writers`]).
@@ -36,6 +39,7 @@ pub(crate) struct RoomState {
 #[derive(Default)]
 struct Inner {
     list: Vec<Room>,
+    spaces: Vec<Space>,
     open: Option<Open>,
     /// Zählt das Öffnen: Bei schnellem Wechsel gilt nur der letzte Raum.
     opening: u64,
@@ -111,19 +115,25 @@ impl RoomState {
     }
 }
 
-/// Hält die Raumliste aktuell, bis der Tresor sperrt.
+/// Hält Räume und Spaces aktuell, bis der Tresor sperrt.
 pub(crate) async fn watch(app: &AppHandle, chat: &Chat) {
-    rooms::watch(chat, |list| {
-        let state = app.state::<Arc<AppState>>();
-        state.chat.rooms.lock().list = list.to_vec();
-        let _ = app.emit(EVENT_ROOMS, list);
-    })
-    .await;
+    let state = app.state::<Arc<AppState>>();
+    tokio::join!(
+        rooms::watch(chat, |list| {
+            state.chat.rooms.lock().list = list.to_vec();
+            let _ = app.emit(EVENT_ROOMS, list);
+        }),
+        spaces::watch(chat, |list| {
+            state.chat.rooms.lock().spaces = list.to_vec();
+            let _ = app.emit(EVENT_SPACES, list);
+        })
+    );
 }
 
 /// Leere Liste: Die Oberfläche schließt den geöffneten Raum.
 pub(crate) fn gone(app: &AppHandle) {
     let _ = app.emit(EVENT_ROOMS, Vec::<Room>::new());
+    let _ = app.emit(EVENT_SPACES, Vec::<Space>::new());
 }
 
 /// Zeigt eine Systemmeldung, außer der Raum liegt gerade offen vorn. `session`:
@@ -165,14 +175,24 @@ pub fn chat_rooms(state: State<'_, Arc<AppState>>) -> Vec<Room> {
     }
 }
 
+#[tauri::command]
+pub fn chat_spaces(state: State<'_, Arc<AppState>>) -> Vec<Space> {
+    match state.chat.open() {
+        Some(c) if c.client().is_ok() => state.chat.rooms.lock().spaces.clone(),
+        _ => Vec::new(),
+    }
+}
+
 /// Öffnet einen Raum statt des bisherigen. `changes` erhält erst den ganzen
 /// Verlauf, dann jede Änderung. `at`: Fundstelle, bei der er beginnt.
+/// `thread`: nur der Thread, der mit dieser Nachricht beginnt.
 #[tauri::command]
 pub async fn chat_room_open(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     room: String,
     at: Option<String>,
+    thread: Option<String>,
     changes: Channel<Vec<Change>>,
 ) -> CmdResult<()> {
     let c = chat(&state)?;
@@ -186,9 +206,11 @@ pub async fn chat_room_open(
         i.opening
     };
     let timeline = Arc::new(
-        Timeline::open(&c, &room, at.as_deref())
-            .await
-            .map_err(msg)?,
+        match thread {
+            Some(root) => Timeline::thread(&c, &room, &root).await,
+            None => Timeline::open(&c, &room, at.as_deref()).await,
+        }
+        .map_err(msg)?,
     );
     let (t, c2, r) = (Arc::clone(&timeline), Arc::clone(&c), room.clone());
     let task = tauri::async_runtime::spawn(async move {

@@ -23,6 +23,8 @@
   let topic = $state("");
   let open = $state(false);
   let encrypted = $state(true);
+  /** Ein Space statt eines Raums. */
+  let space = $state(false);
   let invite = $state("");
   let query = $state("");
   let server = $state("");
@@ -61,7 +63,7 @@
     });
   const direct = (id: string) => go(() => api.chatDirect(id));
   const create = () =>
-    go(() => api.chatCreate({ name, topic, public: open, encrypted, invite: invite.split(/[\s,;]+/).filter(Boolean) }));
+    go(() => api.chatCreate({ name, topic, public: open, encrypted: encrypted && !space, space, invite: invite.split(/[\s,;]+/).filter(Boolean) }));
   const search = () =>
     address ? go(() => api.chatJoin(query)) : run(async () => void (found = await api.chatPublic(query, server)));
   function key(e: KeyboardEvent) {
@@ -98,12 +100,13 @@
         <label>Thema (freiwillig) <input bind:value={topic} maxlength="500" /></label>
         <label>Einladen (freiwillig) <input bind:value={invite} placeholder="@name:example.org, @name2:example.org" data-testid="neu-einladen" /></label>
         <label class="check"><input type="checkbox" bind:checked={open} onchange={() => (encrypted = !open)} data-testid="neu-oeffentlich" /> Öffentlich: Jeder kann den Raum finden und beitreten</label>
-        <label class="check"><input type="checkbox" bind:checked={encrypted} /> Ende-zu-Ende verschlüsselt</label>
+        <label class="check"><input type="checkbox" bind:checked={space} data-testid="neu-space" /> Space: fasst Räume zusammen, ohne eigene Nachrichten</label>
+        {#if !space}<label class="check"><input type="checkbox" bind:checked={encrypted} /> Ende-zu-Ende verschlüsselt</label>{/if}
         <p class="hint">
-          {encrypted ? "Verschlüsselung lässt sich später nicht mehr abschalten." : "Der Homeserver kann alle Nachrichten in diesem Raum lesen."}
-          {open ? "Ob der Raum im Verzeichnis erscheint, entscheidet der Server." : ""}
+          {space ? "Räume nimmst du danach in ihren Details in den Space auf." : encrypted ? "Verschlüsselung lässt sich später nicht mehr abschalten." : "Der Homeserver kann alle Nachrichten in diesem Raum lesen."}
+          {open ? "Ob er im Verzeichnis erscheint, entscheidet der Server." : ""}
         </p>
-        {@render foot("Raum anlegen", !name.trim())}
+        {@render foot(space ? "Space anlegen" : "Raum anlegen", !name.trim())}
       </form>
     {:else}
       <form onsubmit={(e) => (e.preventDefault(), void search())}>

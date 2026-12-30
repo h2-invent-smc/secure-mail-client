@@ -819,6 +819,8 @@ export interface ChatRoom {
   encrypted: boolean;
   avatar: string | null;
   invited: boolean;
+  /** Einladung in einen Space statt in einen Raum. */
+  space: boolean;
   inviter: ChatPerson | null;
   unread: number;
   mentioned: boolean;
@@ -879,6 +881,10 @@ export interface ChatMessage {
   edited: boolean;
   /** Beantwortete Nachricht; Name und Text fehlen, solange sie nicht geladen ist. */
   reply: { event: string; name: string | null; text: string | null } | null;
+  /** Erste Nachricht des Threads, zu dem sie gehört. */
+  thread: string | null;
+  /** Antworten im Thread, der mit ihr beginnt. */
+  replies: number | null;
   reactions: ChatReaction[];
   /** Ich kann sie bearbeiten. */
   editable: boolean;
@@ -908,6 +914,40 @@ export function chatRoomOpen(room: string, at: string | null, cb: (c: ChatChange
   changes.onmessage = cb;
   return invoke<void>("chat_room_open", { room, at, changes });
 }
+/** Öffnet nur den Thread, der mit der Nachricht `root` beginnt. */
+export function chatThreadOpen(room: string, root: string, cb: (c: ChatChange[]) => void): Promise<void> {
+  const changes = new Channel<ChatChange[]>();
+  changes.onmessage = cb;
+  return invoke<void>("chat_room_open", { room, at: null, thread: root, changes });
+}
+/** Ein Space, in dem ich Mitglied bin. */
+export interface ChatSpace {
+  id: string;
+  name: string;
+  avatar: string | null;
+  /** 0: ganz oben, 1: in einem anderen Space, … */
+  depth: number;
+  /** Direkt enthaltene Räume und Spaces. */
+  children: string[];
+  /** Alles darin, auch über enthaltene Spaces. */
+  rooms: string[];
+  /** Ich darf Räume aufnehmen und entfernen. */
+  edit: boolean;
+}
+/** Raum oder Space in einem Space; alle Angaben sind fremd. */
+export interface ChatSpaceRoom {
+  id: string;
+  address: string;
+  name: string;
+  topic: string;
+  members: number;
+  joined: boolean;
+  space: boolean;
+}
+export const chatSpaces = () => invoke<ChatSpace[]>("chat_spaces");
+export const onChatSpaces = (cb: (l: ChatSpace[]) => void): Promise<UnlistenFn> => listen<ChatSpace[]>("chat-spaces", (e) => cb(e.payload));
+export const chatSpaceRooms = (space: string) => invoke<ChatSpaceRoom[]>("chat_space_rooms", { space });
+export const chatSpacePut = (space: string, room: string, on: boolean) => invoke<void>("chat_space_put", { space, room, on });
 export const chatRoomClose = (room: string) => invoke<void>("chat_room_close", { room });
 /** `true`: Es gibt keine älteren Nachrichten. */
 export const chatRoomOlder = (room: string) => invoke<boolean>("chat_room_older", { room });
@@ -1021,6 +1061,8 @@ export interface ChatNew {
   name: string;
   topic: string;
   encrypted: boolean;
+  /** Fasst Räume zusammen und hat selbst keine Nachrichten. */
+  space: boolean;
   /** Steht im Verzeichnis des Servers, jeder kann beitreten. */
   public: boolean;
   invite: string[];

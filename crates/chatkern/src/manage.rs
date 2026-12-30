@@ -9,13 +9,17 @@ use matrix_sdk::room::RoomMemberRole;
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered::v3::Request as Find;
 use matrix_sdk::ruma::api::client::room::Visibility;
-use matrix_sdk::ruma::api::client::room::create_room::v3::{Request as Create, RoomPreset};
+use matrix_sdk::ruma::api::client::room::create_room::v3::{
+    CreationContent, Request as Create, RoomPreset,
+};
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp::v1::Request as At;
 use matrix_sdk::ruma::directory::Filter;
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, InitialStateEvent, StateEventType};
 use matrix_sdk::ruma::matrix_uri::MatrixId;
+use matrix_sdk::ruma::room::RoomType;
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{
     EventId, MatrixToUri, MatrixUri, MilliSecondsSinceUnixEpoch, OwnedRoomOrAliasId,
     OwnedServerName, OwnedUserId, RoomOrAliasId, ServerName, UInt, UserId,
@@ -44,6 +48,8 @@ pub struct New {
     pub name: String,
     pub topic: String,
     pub encrypted: bool,
+    /// Fasst Räume zusammen und hat selbst keine Nachrichten.
+    pub space: bool,
     /// Steht im Verzeichnis des Servers, jeder kann beitreten.
     pub public: bool,
     /// Matrix-Adressen.
@@ -130,7 +136,7 @@ pub struct Found {
     pub joined: Option<String>,
 }
 
-fn topic(s: &str) -> String {
+pub(crate) fn topic(s: &str) -> String {
     text::clean(s).trim().chars().take(MAX_TOPIC).collect()
 }
 
@@ -154,7 +160,12 @@ pub async fn create(chat: &Chat, new: &New) -> Result<String> {
         true => (Some(RoomPreset::PublicChat), Visibility::Public),
         false => (Some(RoomPreset::PrivateChat), Visibility::Private),
     };
-    if new.encrypted {
+    if new.space {
+        let mut c = CreationContent::new();
+        c.room_type = Some(RoomType::Space);
+        r.creation_content = Some(Raw::new(&c).map_err(|_| Error::Create)?);
+    }
+    if new.encrypted && !new.space {
         rooms::confirmed(client).await?;
         let content = RoomEncryptionEventContent::with_recommended_defaults();
         let state = InitialStateEvent::with_empty_state_key(content);

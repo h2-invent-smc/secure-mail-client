@@ -8,6 +8,8 @@ let onFiles: ((v: api.ChatDropped) => void) | undefined;
 vi.mock("./api", async (orig) => ({
   ...(await orig<typeof import("./api")>()),
   chatRooms: vi.fn(async () => [RAUM, ANDERER]),
+  chatSpaces: vi.fn(async () => []),
+  onChatSpaces: vi.fn(async () => () => {}),
   onChatRooms: vi.fn(async () => () => {}),
   onChatChanged: vi.fn(async () => () => {}),
   onChatSearch: vi.fn(async () => () => {}),
@@ -52,6 +54,7 @@ const RAUM: api.ChatRoom = {
   unread: 0,
   mentioned: false,
   muted: false,
+  space: false,
   last: null,
   time: 1_700_000_000_000,
 };
@@ -73,6 +76,8 @@ const msg = (key: string, file: api.ChatFile | null, text = ""): api.ChatMessage
   big: false,
   edited: false,
   reply: null,
+  thread: null,
+  replies: null,
   reactions: [],
   editable: false,
   delivery: "sent",

@@ -111,7 +111,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 </tr>
 <tr>
 <td width="50%"><img src="docs/bilder/chat-neu.png" alt="Dialog „Neuer Chat“, Reiter „Neuer Raum“: Name, Thema, Einladungen und Schalter für „Öffentlich“ und „Ende-zu-Ende verschlüsselt“"></td>
-<td width="50%"></td>
+<td width="50%"><img src="docs/bilder/chat-spaces.png" alt="Space „Mailclient“ mit seinen Räumen und zwei weiteren zum Beitreten, rechts der Verlauf mit „2 Antworten“ unter der ersten Nachricht eines Threads"></td>
 </tr>
 </table>
 
@@ -129,7 +129,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Bilder, PDF und Dateien:** Bilder und PDF erscheinen direkt im Verlauf und groß auf Klick, andere Dateien lassen sich speichern. Senden per Knopf, Ziehen oder Einfügen, bis zu zehn auf einmal.
 - **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Die App zeigt, wer gerade schreibt.
 - **Räume verwalten:** Räume anlegen, öffentliche finden, Mitglieder einladen und Rollen vergeben, Nachrichten anheften, zu einem Datum springen. Mitteilungen lassen sich je Raum einstellen, Strg/⌘ + K wechselt den Raum.
-- **Noch nicht enthalten:** Spaces und Threads.
+- **Spaces und Threads:** Spaces fassen Räume zusammen und filtern die Liste. Antworten lassen sich in einem Thread bündeln und stehen trotzdem im Raum.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
 - **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 

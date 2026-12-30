@@ -33,6 +33,21 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 - **Mitteilungen je Raum:** wie im Konto, alle, Erwähnungen und Stichwörter oder stumm. Stichwörter stehen unter Einstellungen → Chat. Beides liegt im Matrix-Konto und gilt auf allen Geräten.
 - **Anheften** und fremde Nachrichten **löschen** kann, wem der Raum es erlaubt. Die Knöpfe stehen dann neben der Nachricht.
 
+## Spaces
+
+![Space „Mailclient“ mit seinen Räumen und zwei weiteren zum Beitreten, rechts der Verlauf mit „2 Antworten“ unter der ersten Nachricht eines Threads](bilder/chat-spaces.png)
+
+- Ein Space fasst Räume zusammen. Er steht links unter „Spaces“; ein Klick zeigt nur seine Räume, auch die aus enthaltenen Spaces.
+- „Weitere Räume im Space“ nennt Räume, in denen man noch nicht ist. Man tritt jedem einzeln bei.
+- Anlegen: „Neuer Chat“ → „Neuer Raum“ → „Space“. Räume aufnehmen: Details des Raums → „Gehört zu“. Wer Mitglied des Raums ist, ändert sich dadurch nicht.
+
+## Threads
+
+![Geöffneter Thread: erste Nachricht, zwei Antworten und das Eingabefeld „Im Thread antworten“](bilder/chat-thread.png)
+
+- „Im Thread antworten“ beginnt oder öffnet einen Thread. Seine Nachrichten stehen auch im Raum, gekennzeichnet mit „Aus einem Thread“. So übersieht man nichts.
+- Als gelesen gelten sie erst im Raum. Angefangene Texte speichert die App nur für den Raum, nicht für Threads.
+
 ## Nachrichten
 
 - Beim Öffnen lädt die App das Ende des Verlaufs, weiter oben jeweils 40 ältere Nachrichten.
@@ -178,6 +193,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Suche (`search.rs`), Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
 - `crates/chatkern/src/talk.rs`: Antworten, Reaktionen, Bearbeiten, Löschen, Tippanzeige
 - `crates/chatkern/src/manage.rs`, `src-tauri/src/chat_manage.rs`: Räume anlegen, finden und verwalten, Mitteilungen je Raum
+- `crates/chatkern/src/spaces.rs`: Spaces und ihre Räume
 - `crates/chatkern/src/files.rs`, `src-tauri/src/chat_files.rs`: Dateien laden, speichern, senden
 - `crates/bild`: Bilder und PDF in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status

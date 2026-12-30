@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use chatkern::manage::{self, Details, Found, Mode, New, Role};
 use chatkern::rooms;
+use chatkern::spaces::{self, Child};
 use tauri::State;
 
 use crate::chat::msg;
@@ -163,4 +164,26 @@ pub async fn chat_direct(state: State<'_, Arc<AppState>>, person: String) -> Cmd
     let c = chat(&state)?;
     let room = rooms::direct(&c, &person).await.map_err(msg)?;
     Ok(room.room_id().to_string())
+}
+
+/// Räume eines Space, auch solche, in denen ich nicht bin.
+#[tauri::command]
+pub async fn chat_space_rooms(
+    state: State<'_, Arc<AppState>>,
+    space: String,
+) -> CmdResult<Vec<Child>> {
+    let c = chat(&state)?;
+    spaces::children(&c, &space).await.map_err(msg)
+}
+
+/// Nimmt einen Raum in einen Space auf oder heraus.
+#[tauri::command]
+pub async fn chat_space_put(
+    state: State<'_, Arc<AppState>>,
+    space: String,
+    room: String,
+    on: bool,
+) -> CmdResult<()> {
+    let c = chat(&state)?;
+    spaces::put(&c, &space, &room, on).await.map_err(msg)
 }

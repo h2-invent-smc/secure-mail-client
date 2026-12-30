@@ -10,7 +10,7 @@ use matrix_sdk::ruma::events::room::message::{
     EmoteMessageEventContent, MessageType, RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId};
-use matrix_sdk_ui::timeline::{EventTimelineItem, TimelineDetails, TimelineItem};
+use matrix_sdk_ui::timeline::{EventTimelineItem, InReplyToDetails, TimelineDetails, TimelineItem};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 
@@ -64,8 +64,32 @@ pub(crate) fn reactions(e: &EventTimelineItem, me: &str) -> Vec<Reaction> {
         .collect()
 }
 
-pub(crate) fn quote(e: &EventTimelineItem) -> Option<Quote> {
+/// In einem Thread nennt jede Nachricht die vorige als beantwortet, für Apps
+/// ohne Threads. Eine echte Antwort ist das nur ohne `is_falling_back`.
+fn replied(e: &EventTimelineItem) -> Option<InReplyToDetails> {
+    #[derive(serde::Deserialize)]
+    struct Relation {
+        #[serde(default)]
+        is_falling_back: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Content {
+        #[serde(rename = "m.relates_to")]
+        relation: Relation,
+    }
     let r = e.content().in_reply_to()?;
+    if e.content().thread_root().is_some() {
+        // Noch nicht beim Server: Das Zitat erscheint mit der Bestätigung.
+        let c = e.original_json()?.get_field::<Content>("content");
+        if c.ok()??.relation.is_falling_back {
+            return None;
+        }
+    }
+    Some(r)
+}
+
+pub(crate) fn quote(e: &EventTimelineItem) -> Option<Quote> {
+    let r = replied(e)?;
     let (name, body) = match &r.event {
         TimelineDetails::Ready(e) => {
             let who = person(&e.sender, &e.sender_profile);
@@ -95,9 +119,7 @@ impl Quotes {
 
     pub(crate) fn note(&self, i: &TimelineItem) {
         let Some(e) = i.as_event() else { return };
-        let Some(r) = e.content().in_reply_to() else {
-            return;
-        };
+        let Some(r) = replied(e) else { return };
         // Angestoßen wird das Laden bei der Antwort, nicht beim Zitat.
         let (TimelineDetails::Unavailable, Some(id)) = (&r.event, e.event_id()) else {
             return;
