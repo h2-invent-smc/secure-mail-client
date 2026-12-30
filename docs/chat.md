@@ -1,6 +1,6 @@
 # Matrix-Chat
 
-Stand: Räume und Nachrichten (Schritt 3 von #215, ohne Suche und Speichergrenze). Dateien und die Bestätigung von Geräten folgen.
+Stand: Räume und Nachrichten (Schritt 3 von #215). Dateien und die Bestätigung von Geräten folgen.
 
 ![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
 
@@ -16,7 +16,7 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 
 ## Räume
 
-- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen, Erwähnungen und Name.
+- Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen, Erwähnungen und Name. Das Suchfeld durchsucht auch die Nachrichten.
 - Kann der Server Sliding Sync, kommen die neuesten Räume zuerst, sonst gleicht die App klassisch ab.
 - Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen. „Ablehnen und blockieren“ blendet die Person zugleich aus.
 
@@ -46,6 +46,28 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 ![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
 
 Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
+
+## Suche
+
+![Suche nach „mailclient“: Treffer mit Absender, Raum und markierter Fundstelle, darüber Zeitraum, Räume und Personen, rechts der Verlauf an der gefundenen Stelle](bilder/chat-suche.png)
+
+- Ab zwei Zeichen zeigt die Raumliste darunter passende Nachrichten, neueste zuerst, höchstens 100. Alle Wörter müssen vorkommen, das letzte auch als Wortanfang. Groß- und Kleinschreibung und Akzente zählen nicht.
+- **Zeitraum:** 6 Monate (Standard), 12 Monate oder alle Nachrichten, einstellbar in der Suche und unter Einstellungen → Chat. Weitere Filter: Raum und Absender.
+- Gesucht wird nur auf dem Gerät. Der Homeserver erfährt den Suchbegriff nicht.
+- Dafür lädt die App den Verlauf aller Räume für den Zeitraum im Hintergrund, Neueres zuerst; das lässt sich anhalten. Die Suche nennt immer, ab wann sie vollständig ist. Der gerade geöffnete Raum ist erst an der Reihe, wenn man ihn verlässt.
+- Ein Klick öffnet den Raum an der Fundstelle. Diese Stelle liefert der Homeserver, dafür braucht es eine Verbindung.
+- Bearbeitete Nachrichten erscheinen mit dem neuen Text, gelöschte und die blockierter Personen nicht. Dateinamen sind durchsuchbar, Inhalte von Dateien nicht.
+- Fehlt der Schlüssel zu Nachrichten, nennt die Suche ihre Zahl.
+
+## Speichergrenze
+
+![Einstellungen, Reiter Chat: Zeitraum der Suche, Stand des Ladens und größter Speicherplatz](bilder/chat-speicher.png)
+
+- 1, 2 (Standard), 5, 10 GB oder alle Nachrichten. Die Grenze gilt für die ganze Datei `chat.db`: Nachrichten, Suchindex, Bilder und Verwaltungsdaten.
+- Ist sie überschritten, räumt die App beim Entsperren und beim Ändern der Einstellung auf, bis 90 % erreicht sind: zuerst Bilder, dann die ältesten Nachrichten aller Räume. Dazwischen kann der Chat durch neue Nachrichten etwas darüber liegen.
+- Schlüssel, Raumdaten und die neuesten Nachrichten je Raum bleiben immer. Auch damit kann die Grenze überschritten sein.
+- Entferntes lädt beim Hochscrollen vom Homeserver nach. Dafür merkt sich die App dessen Marken im Verlauf. Nimmt er eine alte Marke nicht mehr an, lädt der Raum an dieser Stelle nicht weiter.
+- Das Laden für die Suche hält bei 90 % der Grenze an.
 
 ## Mitteilungen
 
@@ -97,11 +119,12 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 
 ## Aufbau
 
-- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
+- `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Suche (`search.rs`), Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
 - `crates/bild`: Bilder in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
 - `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche
-- `crates/chatspeicher`: Speicher des SDK im Tresor; Herkunft und Pflege in `UPSTREAM.md`
+- `src-tauri/src/chat_search.rs`: Einstellungen und Stand der Suche
+- `crates/chatspeicher`: Speicher des SDK im Tresor, Suchindex (FTS5) und Speichergrenze (`search.rs`); Herkunft und Pflege in `UPSTREAM.md`
 
 ## Test mit Homeserver
 

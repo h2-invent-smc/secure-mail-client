@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-room-newer"
+description = "Enables the chat_room_newer command without any pre-configured scope."
+commands.allow = ["chat_room_newer"]
+
+[[permission]]
+identifier = "deny-chat-room-newer"
+description = "Denies the chat_room_newer command without any pre-configured scope."
+commands.deny = ["chat_room_newer"]

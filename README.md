@@ -92,7 +92,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 </tr>
 <tr>
 <td width="50%"><img src="docs/bilder/chat-erwaehnung.png" alt="Liste der Mitglieder nach dem Tippen von „@“ im Eingabefeld, oben der Knopf „5 ungelesene Nachrichten“"></td>
-<td width="50%"></td>
+<td width="50%"><img src="docs/bilder/chat-suche.png" alt="Suche nach „mailclient“: Treffer mit Absender, Raum und markierter Fundstelle, rechts der Verlauf an der gefundenen Stelle"></td>
 </tr>
 </table>
 
@@ -102,9 +102,11 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Weiterleiten und Kontakte:** Nachrichten gehen an andere Chats oder an Kontakte mit Matrix-Adresse. Personen aus dem Chat lassen sich im Adressbuch speichern.
 - **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.
 - **Ungelesen und Entwürfe:** Ein Knopf springt zur ersten ungelesenen Nachricht. Angefangene Texte bleiben je Raum verschlüsselt gespeichert.
+- **Alle Nachrichten durchsuchen:** auch verschlüsselte, nur auf dem Gerät, für 6 Monate, 12 Monate oder alles. Ein Klick springt zur Fundstelle.
+- **Speichergrenze:** 1, 2, 5, 10 GB oder unbegrenzt. Älteres lädt beim Hochscrollen vom Server nach.
 - **Melden und blockieren:** Nachrichten lassen sich an den Homeserver melden, Personen blockieren.
 - **Links wie bei E-Mails:** Der Browser öffnet sich erst, nachdem die vollständige Adresse bestätigt ist.
-- **Noch nicht enthalten:** Suche, Dateien, Reaktionen und die Bestätigung von Geräten. In verschlüsselten Räumen kann die App deshalb noch nicht senden, und manche Nachrichten bleiben unlesbar.
+- **Noch nicht enthalten:** Dateien, Reaktionen und die Bestätigung von Geräten. In verschlüsselten Räumen kann die App deshalb noch nicht senden, und manche Nachrichten bleiben unlesbar.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
 - **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 

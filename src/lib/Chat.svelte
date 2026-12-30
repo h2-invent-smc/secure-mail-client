@@ -2,6 +2,7 @@
   // Bereich Chat (Matrix): Räume, Einladungen und der geöffnete Raum (#215).
   import { onMount, untrack } from "svelte";
   import ChatAvatar from "./ChatAvatar.svelte";
+  import ChatSearch from "./ChatSearch.svelte";
   import ChatRoom from "./ChatRoom.svelte";
   import { RoomStore } from "./chatRooms.svelte";
   import { chat } from "./chatStore.svelte";
@@ -59,6 +60,8 @@
   });
   const invites = $derived(matching.filter((r) => r.invited));
   const rooms = $derived(matching.filter((r) => !r.invited));
+  /** Ab zwei Zeichen auch in den Nachrichten. */
+  const searching = $derived(filter.trim().length > 1);
   const badge = (n: number) => (n > 99 ? "99+" : String(n));
 
   function choose(k: Kind) {
@@ -148,8 +151,8 @@
         </div>
         <label class="search">
           <Icon name="search" size="s" />
-          <span class="sr-only">Räume nach Namen filtern</span>
-          <input type="search" placeholder="Raum" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} />
+          <span class="sr-only">Räume und Nachrichten durchsuchen</span>
+          <input type="search" placeholder="Suchen" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} data-testid="chat-suchfeld" />
         </label>
       </div>
       <div class="chips" role="group" aria-label="Filter">
@@ -166,9 +169,10 @@
         <ul aria-label="Räume">{#each rooms.slice(0, limit) as r (r.id)}{@render row(r)}{/each}</ul>
         {#if rooms.length > limit}
           <button type="button" class="more" onclick={() => (limit += PAGE)}>Weitere anzeigen</button>
-        {:else if !rooms.length && !invites.length}
+        {:else if !rooms.length && !invites.length && !searching}
           <p class="hint">{kind === "mention" && !filter ? "Keine ungelesenen Erwähnungen." : filter || kind !== "all" ? "Keine Treffer." : "Noch keine Räume."}</p>
         {/if}
+        {#if searching}<ChatSearch {store} text={filter} />{/if}
       </div>
     </section>
     <Splitter value={prefs.listWidth} min={LIST_MIN} max={LIST_MAX} defaultValue={LIST_DEFAULT} label="Breite der Raumliste" onchange={(w, commit) => prefs.setListWidth(w, commit)} />
@@ -176,7 +180,7 @@
 
   <div class="main">
     {#if chat.view.account && store.room}
-      {#key store.room.id}<ChatRoom {store} room={store.room} />{/key}
+      {#key `${store.room.id} ${store.at ?? ""}`}<ChatRoom {store} room={store.room} />{/key}
     {:else}
       <div class="mhead" data-tauri-drag-region></div>
       <div class="empty">

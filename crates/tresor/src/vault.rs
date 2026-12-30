@@ -730,6 +730,17 @@ pub(crate) fn open_db(
     create: bool,
     migrations: &[&str],
 ) -> Result<Connection> {
+    open_db_with(path, dek, create, "", migrations)
+}
+
+/// Wie [`open_db`]; `first` läuft bei einer neuen Datei vor allem anderen.
+pub(crate) fn open_db_with(
+    path: &Path,
+    dek: &[u8; KEY_LEN],
+    create: bool,
+    first: &str,
+    migrations: &[&str],
+) -> Result<Connection> {
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if create {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
@@ -780,6 +791,9 @@ pub(crate) fn open_db(
         other => Error::Database(other),
     })?;
 
+    if create {
+        conn.execute_batch(first)?;
+    }
     conn.execute_batch(
         "PRAGMA secure_delete = ON;
          PRAGMA temp_store = MEMORY;
