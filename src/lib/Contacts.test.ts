@@ -25,6 +25,8 @@ vi.mock("./api", async (orig) => {
         ? { kind: "contact", id, collectionId: 2, server: v("Carol Muster"), mine: v("Carol Neu") }
         : { kind: "contact", id, collectionId: 2, server: v("Bob Beispiel"), mine: null };
     }),
+    phoneContactE2eGet: vi.fn(async () => false),
+    phoneContactE2eSet: vi.fn(async () => {}),
     davSaveContact: vi.fn(async () => ({ id: 7, outcome: "queued" })),
     davResolveConflict: vi.fn(async () => "sent"),
     davAddAccount: vi.fn(async () => {
@@ -37,6 +39,7 @@ vi.mock("./api", async (orig) => {
 
 import * as api from "./api";
 import Contacts from "./Contacts.svelte";
+import { phone } from "./telephony.svelte";
 import DavAccounts from "./DavAccounts.svelte";
 
 beforeEach(() => {
@@ -71,6 +74,26 @@ describe("Kontakte", () => {
     await fireEvent.click(await screen.findByText("Bob Beispiel"));
     await fireEvent.click(await screen.findByTestId("kontakt-chat"));
     expect(onchat).toHaveBeenCalledWith("@bob:example.org");
+  });
+
+  it("Ende-zu-Ende je Kontakt: nur mit Telefon; ein Fehler lässt den alten Stand stehen", async () => {
+    const before = phone.view;
+    render(Contacts, { onmode: () => {} });
+    await fireEvent.click(await screen.findByText("Bob Beispiel"));
+    await screen.findByText("+49 170 0000000");
+    expect(screen.queryByTestId("kontakt-e2e")).toBeNull();
+    phone.view = { ...before, configured: true };
+    const box = (await screen.findByTestId("kontakt-e2e")) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    vi.mocked(api.phoneContactE2eSet).mockRejectedValueOnce("Der Kontakt hat keine Kennung");
+    await fireEvent.click(box);
+    expect(await screen.findByText("Der Kontakt hat keine Kennung")).toBeTruthy();
+    await waitFor(() => expect(box.checked).toBe(false));
+    vi.mocked(api.phoneContactE2eGet).mockResolvedValueOnce(true);
+    await fireEvent.click(box);
+    await waitFor(() => expect(api.phoneContactE2eSet).toHaveBeenLastCalledWith(5, true));
+    await waitFor(() => expect(box.checked).toBe(true));
+    phone.view = before;
   });
 
   it("Konflikt zeigt beide Fassungen; Bearbeiten gesperrt", async () => {

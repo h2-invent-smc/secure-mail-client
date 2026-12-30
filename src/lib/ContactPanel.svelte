@@ -139,12 +139,31 @@
     void loadRing();
   }
 
+  /** Mit dem Kontakt nur Ende-zu-Ende verschlüsselt telefonieren; null: unbekannt. */
+  let e2e = $state<boolean | null>(null);
+  async function setE2e(box: HTMLInputElement) {
+    if (itemId === null) return;
+    const id = itemId;
+    error = "";
+    try {
+      await api.phoneContactE2eSet(id, box.checked);
+    } catch (e) {
+      error = api.errorText(e);
+    }
+    const now = await api.phoneContactE2eGet(id).catch(() => null);
+    if (itemId !== id) return;
+    e2e = now;
+    // Schlug es fehl, zeigt das Kästchen wieder den gespeicherten Stand.
+    box.checked = now === true;
+  }
+
   async function load(id: number) {
     error = "";
     try {
       const v = await api.davItem(id);
       if (v.kind === "contact") {
         item = v;
+        e2e = await api.phoneContactE2eGet(id).catch(() => null);
         if (v.server?.keys?.length) void loadRing();
       }
     } catch (e) {
@@ -457,6 +476,15 @@
               </dd>
             {/each}
           </dl>
+          {#if phone.view.configured && e2e !== null}
+            <label class="e2e">
+              <input type="checkbox" checked={e2e} onchange={(ev) => void setE2e(ev.currentTarget)} data-testid="kontakt-e2e" />
+              <span>
+                Anrufe nur Ende-zu-Ende verschlüsselt
+                <span class="hint">Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Der Kontakt braucht ebenfalls den Secure Mail Client.</span>
+              </span>
+            </label>
+          {/if}
         {/if}
         {#if v.chats?.length}
           <dl>
@@ -502,6 +530,14 @@
 </section>
 
 <style>
+  .e2e {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+  }
+  .e2e .hint {
+    display: block;
+  }
   .keyhead {
     font-size: var(--fs-s);
     font-weight: 600;

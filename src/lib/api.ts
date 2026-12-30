@@ -699,7 +699,16 @@ export interface PhoneCall {
   muted: boolean;
   /** Ton bis zum Anbieter verschlüsselt (SRTP). */
   encrypted: boolean;
+  /** Ton bis zur Gegenstelle verschlüsselt. */
+  e2e: CallE2e;
 }
+/** `code`: Vergleichscode, den sich beide vorlesen. `waiting`: Das Mikrofon bleibt aus, bis der Nutzer entscheidet. */
+export type CallE2e =
+  | { state: "off" }
+  | { state: "pending" }
+  | { state: "active"; code: string }
+  | { state: "failed"; waiting: boolean }
+  | { state: "broken"; code: string };
 export interface PhoneView {
   /** Eingeschaltet; sonst fehlt das Telefon überall. */
   enabled: boolean;
@@ -1179,6 +1188,11 @@ export const phoneAnswer = (id: number) => invoke<void>("phone_answer", { id });
 export const phoneHangup = (id: number) => invoke<void>("phone_hangup", { id });
 export const phoneMute = (id: number, on: boolean) => invoke<void>("phone_mute", { id, on });
 export const phoneKey = (id: number, key: string) => invoke<void>("phone_key", { id, key });
+export const phoneSecure = (id: number) => invoke<void>("phone_secure", { id });
+export const phoneUnsecured = (id: number) => invoke<void>("phone_unsecured", { id });
+/** Mit diesem Kontakt nur Ende-zu-Ende verschlüsselt sprechen. */
+export const phoneContactE2eGet = (id: number) => invoke<boolean>("phone_contact_e2e_get", { id });
+export const phoneContactE2eSet = (id: number, on: boolean) => invoke<void>("phone_contact_e2e_set", { id, on });
 export const phoneDial = (number: string) => invoke<void>("phone_dial", { number });
 export const phoneRetry = () => invoke<void>("phone_retry");
 export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get");
