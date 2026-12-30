@@ -57,6 +57,8 @@ pub enum Reason {
     SignedOut,
     /// Der Chat soll über den Relay laufen, und der ist nicht nutzbar.
     Relay,
+    /// Speicher oder Verbindung ließen sich nicht einrichten.
+    Start,
 }
 
 /// Warum die Verbindung endete.
@@ -67,6 +69,25 @@ pub enum End {
     /// Der Server kennt die Sitzung nicht mehr. `keep`: Das Gerät bleibt ihm
     /// bekannt; eine neue Anmeldung führt es fort.
     SignedOut { keep: bool },
+}
+
+/// Richtet etwas ein, das nur örtlich scheitern kann, z. B. den Speicher bei
+/// voller Platte. Nach einem Fehler steht der Grund im Status, bis `retry` es
+/// erneut versucht. `None`: Der Tresor ist gesperrt.
+pub async fn prepare<T, F: Future<Output = Result<T>>>(
+    retry: &Notify,
+    on: impl Fn(Status),
+    mut f: impl FnMut() -> F,
+) -> Option<T> {
+    loop {
+        match f().await {
+            Ok(t) => return Some(t),
+            Err(Error::Locked) => return None,
+            Err(_) => on(Status::Failed(Reason::Start)),
+        }
+        retry.notified().await;
+        on(Status::Connecting);
+    }
 }
 
 fn pause(failures: usize) -> Duration {
@@ -472,6 +493,35 @@ mod tests {
         assert_eq!(pause(1).as_secs(), 2);
         assert_eq!(pause(3).as_secs(), 10);
         assert_eq!(pause(500).as_secs(), 60);
+    }
+
+    #[tokio::test]
+    async fn gescheiterter_start_ist_sichtbar_und_wiederholbar() {
+        let (retry, seen) = (Notify::new(), std::sync::Mutex::new(Vec::new()));
+        let left = std::cell::Cell::new(2);
+        let on = |s| {
+            seen.lock().unwrap().push(s);
+            if s != Status::Connecting {
+                retry.notify_one();
+            }
+        };
+        let r = prepare(&retry, on, || async {
+            left.set(left.get() - 1);
+            if left.get() > 0 {
+                Err(Error::Store)
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!(r.await, Some(7));
+        let want = [Status::Failed(Reason::Start), Status::Connecting];
+        assert_eq!(*seen.lock().unwrap(), want);
+        let locked = prepare(
+            &retry,
+            |_| panic!(),
+            || async { Err::<(), _>(Error::Locked) },
+        );
+        assert_eq!(locked.await, None);
     }
 
     #[test]

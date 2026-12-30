@@ -174,7 +174,7 @@ impl Timeline {
         let content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(text));
         let content = content.add_mentions(mentions);
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.send_reply(content, to));
-        send.await.map_err(|_| Error::Send)?;
+        chat.bound(send).await?.map_err(|_| Error::Send)?;
         chat.check()
     }
 
@@ -213,7 +213,7 @@ impl Timeline {
         };
         let id = e.identifier();
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.edit(&id, new));
-        send.await.map_err(|_| Error::Change)?;
+        chat.bound(send).await?.map_err(|_| Error::Change)?;
         chat.check()
     }
 
@@ -229,7 +229,7 @@ impl Timeline {
         }
         let id = e.identifier();
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.redact(&id, None));
-        send.await.map_err(|_| Error::Change)
+        chat.bound(send).await?.map_err(|_| Error::Change)
     }
 
     /// Setzt die eigene Reaktion ([`Reaction::id`]) oder nimmt sie zurück.
@@ -239,13 +239,14 @@ impl Timeline {
         let k = wanted(e.reactions().keys(), reaction).ok_or(Error::Change)?;
         let id = e.identifier();
         let send: crate::Boxed<'_, _> = Box::pin(self.inner.toggle_reaction(&id, &k));
-        send.await.map(|_| ()).map_err(|_| Error::Change)
+        let r = chat.bound(send).await?;
+        r.map(|_| ()).map_err(|_| Error::Change)
     }
 
     /// Sagt den anderen, dass ich schreibe, oder nicht mehr.
     pub async fn typing(&self, chat: &Chat, on: bool) -> Result<()> {
         chat.check()?;
-        let r = self.room.typing_notice(on).await;
+        let r = chat.bound(self.room.typing_notice(on)).await?;
         r.map_err(|_| Error::Connect)
     }
 

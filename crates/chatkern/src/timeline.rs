@@ -216,6 +216,8 @@ pub struct Timeline {
     credit: watch::Sender<usize>,
     /// Sind ältere geladen, aber nicht zu sehen?
     hidden: watch::Sender<bool>,
+    /// Der ganze Raum an seinem Ende.
+    live: bool,
 }
 
 impl Timeline {
@@ -257,8 +259,6 @@ impl Timeline {
         let wrong = if live { Error::Store } else { Error::Place };
         let inner = build.await.map_err(|_| wrong)?;
         chat.check()?;
-        chat.focus
-            .send_replace(live.then(|| room.room_id().to_owned()));
         Ok(Timeline {
             inner,
             room,
@@ -266,7 +266,15 @@ impl Timeline {
             // Nur einen ganzen Raum lädt auch die Suche.
             credit: watch::Sender::new(if live { 0 } else { usize::MAX }),
             hidden: watch::Sender::new(false),
+            live,
         })
+    }
+
+    /// Dieser Verlauf ist jetzt der angezeigte: Sein Raum lädt vorrangig. Erst
+    /// der Aufrufer weiß, ob inzwischen ein anderer geöffnet wurde.
+    pub fn shown(&self, chat: &Chat) {
+        let room = self.live.then(|| self.room.room_id().to_owned());
+        chat.focus.send_replace(room);
     }
 
     /// Meldet den geladenen Verlauf und danach jede Änderung, bis der Tresor

@@ -231,7 +231,9 @@ impl User {
     }
 
     async fn at(&self, id: &str, event: Option<&str>) -> View {
-        view(self, Timeline::open(&self.chat, id, event).await.unwrap())
+        let t = Timeline::open(&self.chat, id, event).await.unwrap();
+        t.shown(&self.chat);
+        view(self, t)
     }
 }
 
@@ -1044,6 +1046,51 @@ async fn sperre_beendet_einen_laufenden_vergleich() {
     assert!(matches!(r, Err(Error::Locked)));
     let l = trust::devices(&one.chat).await.unwrap();
     assert!(l.iter().any(|d| d.this && d.confirmed), "{l:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn sperre_beendet_laufende_aenderungen() {
+    let ca = TestCa::new("Test-CA");
+    let (hold, held) = tokio::sync::watch::channel(false);
+    let slow = slow_front(&ca, held).await;
+    let u = User::new(&ca, &slow, "Anna").await;
+    u.device_is(Device::Confirmed).await;
+    let new = |name: &str| manage::New {
+        name: name.into(),
+        topic: String::new(),
+        invite: Vec::new(),
+        public: false,
+        encrypted: true,
+        space: false,
+    };
+    let id = manage::create(&u.chat, &new("Eins")).await.unwrap();
+    u.room("Raum", |r| r.id == id).await;
+
+    // Auf dem eigenen Server: Der Test fragt keinen fremden.
+    let person = u.id.replacen('@', "@niemand-", 1);
+    hold.send(true).unwrap();
+    let (c, id2, other) = (u.chat.clone(), id.clone(), new("Zwei"));
+    let steps = tokio::spawn(async move {
+        tokio::join!(
+            manage::create(&c, &other),
+            manage::set_name(&c, &id2, "Neu"),
+            manage::invite(&c, &id2, &person),
+            manage::set_mode(&c, &id2, manage::Mode::Mute),
+            rooms::block(&c, &person, true),
+            manage::leave(&c, &id2),
+        )
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!steps.is_finished());
+    u.vault.lock();
+    // Auch ohne Antwort des Servers endet alles sofort.
+    let r = tokio::time::timeout(Duration::from_secs(1), steps).await;
+    let (create, name, invite, mode, block, leave) = r.unwrap().unwrap();
+    assert!(matches!(create, Err(Error::Locked)), "{create:?}");
+    for r in [name, invite, mode, block, leave] {
+        assert!(matches!(r, Err(Error::Locked)), "{r:?}");
+    }
 }
 
 /// Anna und Bernd in einem verschlüsselten Direktchat.

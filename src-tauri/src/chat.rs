@@ -2,8 +2,8 @@
 //! `crates/chatkern`. Räume und Nachrichten stehen in `chat_rooms`.
 //!
 //! - Ausgeschaltet (Standard) gibt es keinen Reiter und keine Verbindung.
-//! - Der Chat verbindet sich direkt mit dem Homeserver, auch bei
-//!   eingeschaltetem Relay (Entscheidung des Inhabers).
+//! - Der Chat verbindet sich direkt mit dem Homeserver, auf Wunsch nur über
+//!   den Relay (Entscheidung des Inhabers).
 //! - Konto und Nachrichten liegen im Tresor, die Token der Sitzung im
 //!   Schlüsselbund, das Passwort nirgends.
 //! - Gesperrt (Entscheidung des Inhabers): Die Verbindung besteht weiter,
@@ -246,6 +246,7 @@ fn account_of(s: &Session) -> ChatAccount {
 }
 
 /// Token einer Sitzung im Schlüsselbund.
+#[derive(Clone)]
 struct Ring {
     creds: Arc<dyn CredentialStore>,
     cache: Arc<CachedStore>,
@@ -485,21 +486,30 @@ fn start(
                         ask.then_some(&news as &(dyn Fn() + Sync)),
                     )
                     .await;
+                } else {
+                    report(Status::Failed(Reason::Start));
                 }
             }
             Mode::Open(session_id) => {
                 let run = async {
                     let chat = match chat {
                         Some(c) => c,
-                        None => match open(&st, &session, way, ring).await {
-                            Ok(c) => Arc::new(c),
-                            Err(_) => return,
-                        },
+                        None => {
+                            let open = || open(&st, &session, way.clone(), ring.clone());
+                            match connection::prepare(&retry2, &report, open).await {
+                                Some(c) => Arc::new(c),
+                                None => return,
+                            }
+                        }
                     };
                     *slot2.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&chat));
                     let a = app.clone();
                     let on = move |x| crate::chat_rooms::announce(&a, session_id, x);
-                    if chatkern::alerts::watch(&chat, on).await.is_err() {
+                    let alerts = || chatkern::alerts::watch(&chat, on.clone());
+                    if connection::prepare(&retry2, &report, alerts)
+                        .await
+                        .is_none()
+                    {
                         return;
                     }
                     // Läuft, solange die Verbindung besteht.

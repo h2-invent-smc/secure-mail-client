@@ -205,13 +205,19 @@ pub async fn chat_room_open(
         i.opening += 1;
         i.opening
     };
-    let timeline = Arc::new(
-        match thread {
-            Some(root) => Timeline::thread(&c, &room, &root).await,
-            None => Timeline::open(&c, &room, at.as_deref()).await,
+    let timeline = match thread {
+        Some(root) => Timeline::thread(&c, &room, &root).await,
+        None => Timeline::open(&c, &room, at.as_deref()).await,
+    };
+    let timeline = Arc::new(timeline.map_err(|e| {
+        // Nichts ist offen: Mitteilungen aus diesem Raum erscheinen weiter.
+        let mut i = state.chat.rooms.lock();
+        if i.opening == opening {
+            i.wanted = None;
+            c.idle();
         }
-        .map_err(msg)?,
-    );
+        msg(e)
+    })?);
     let (t, c2, r) = (Arc::clone(&timeline), Arc::clone(&c), room.clone());
     let task = tauri::async_runtime::spawn(async move {
         let send = |l: Vec<Change>| {
@@ -241,6 +247,7 @@ pub async fn chat_room_open(
     }
     // Inzwischen gesperrt oder neu verbunden: `open` endet hier.
     if state.chat.open().is_some_and(|now| Arc::ptr_eq(&now, &c)) {
+        open.timeline.shown(&c);
         i.open = Some(open);
         Ok(())
     } else {
