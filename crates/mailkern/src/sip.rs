@@ -227,19 +227,31 @@ pub struct PhoneContact {
     uid: String,
 }
 
-fn load(conn: &Connection, enabled_only: bool) -> Result<Vec<PhoneContact>> {
+/// Welche Adressbücher zählen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Books {
+    /// Eingeblendete.
+    Shown,
+    /// Auch ausgeblendete, aber nicht die abgeschalteter Konten.
+    Active,
+    All,
+}
+
+fn load(conn: &Connection, books: Books) -> Result<Vec<PhoneContact>> {
     // Wie die Kontaktliste; vorgemerkt gelöschte zählen nicht.
     let mut st = conn.prepare(
         "SELECT i.id, i.raw
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
               JOIN dav_accounts a ON a.id = c.account_id
-         WHERE c.kind = 'addressbook' AND a.active = 1 AND (c.enabled = 1 OR ?1 = 0)
+         WHERE c.kind = 'addressbook' AND (a.active = 1 OR ?2) AND (c.enabled = 1 OR ?1)
            AND (i.pending IS NULL OR i.pending <> 'delete')
            AND instr(upper(i.raw), 'TEL') > 0
          ORDER BY i.title COLLATE NOCASE, i.id",
     )?;
     let rows: Vec<(i64, String)> = st
-        .query_map([enabled_only], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([books != Books::Shown, books == Books::All], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows
         .into_iter()
@@ -262,7 +274,7 @@ fn load(conn: &Connection, enabled_only: bool) -> Result<Vec<PhoneContact>> {
 
 /// Kontakte mit Telefonnummer aus den eingeblendeten Adressbüchern.
 pub fn contacts(conn: &Connection) -> Result<Vec<PhoneContact>> {
-    load(conn, true)
+    load(conn, Books::Shown)
 }
 
 /// Namen zu Rufnummern (alle Adressbücher), in der Reihenfolge der Anfrage.
@@ -270,7 +282,7 @@ pub fn names(conn: &Connection, numbers: &[String]) -> Result<Vec<Option<String>
     if numbers.iter().all(String::is_empty) {
         return Ok(vec![None; numbers.len()]);
     }
-    let all = load(conn, false)?;
+    let all = load(conn, Books::Active)?;
     Ok(numbers
         .iter()
         .map(|n| {
@@ -337,7 +349,8 @@ pub fn wants_e2e(conn: &Connection, number: &str) -> Result<bool> {
     if all.is_empty() || number.is_empty() {
         return Ok(false);
     }
-    Ok(load(conn, false)?
+    // Ein abgeschaltetes Adressbuch hebt den Schutz nicht auf.
+    Ok(load(conn, Books::All)?
         .iter()
         .any(|c| all.contains(&c.uid) && c.phones.iter().any(|p| same_number(&p.value, number))))
 }
@@ -539,6 +552,21 @@ mod tests {
         assert!(contact_e2e(&c, 1).unwrap() && !contact_e2e(&c, 2).unwrap());
         assert!(any_e2e(&c).unwrap());
         assert!(wants_e2e(&c, "+4930123456").unwrap());
+        // Adressbuch ausgeblendet oder abgeschaltet: Der Schalter gilt weiter.
+        for (off, on) in [
+            (
+                "UPDATE dav_collections SET enabled = 0",
+                "UPDATE dav_collections SET enabled = 1",
+            ),
+            (
+                "UPDATE dav_accounts SET active = 0",
+                "UPDATE dav_accounts SET active = 1",
+            ),
+        ] {
+            c.execute(off, []).unwrap();
+            assert!(wants_e2e(&c, "+4930123456").unwrap(), "{off}");
+            c.execute(on, []).unwrap();
+        }
         for n in ["030777", "", "123456"] {
             assert!(!wants_e2e(&c, n).unwrap(), "{n:?}");
         }

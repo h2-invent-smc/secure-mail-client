@@ -154,9 +154,15 @@ async fn run(
     let mut tone: Option<Tone> = None;
     let mut tick = tokio::time::interval(TICK);
     let mut state = E2e::Off;
+    let mut sealed = false;
     loop {
         let now = e2e.state();
         if now != state {
+            // Abgebrochen: auch Gepuffertes nicht mehr abspielen.
+            if now == E2e::Mismatch {
+                jitter = rtp::Jitter::default();
+                audio.speaker.clear();
+            }
             changed(now.clone());
             state = now;
         }
@@ -177,6 +183,11 @@ async fn run(
                             true
                         }
                         Received::Sealed(n, load) => {
+                            // Lesbar Gepuffertes darf sich nicht unter den
+                            // geschützten Ton mischen.
+                            if !std::mem::replace(&mut sealed, true) {
+                                jitter = rtp::Jitter::default();
+                            }
                             jitter.push(n as u16, SEALED, codec.decode(&load));
                             true
                         }
@@ -349,6 +360,10 @@ impl Queue {
 
     pub fn pop(&self) -> i16 {
         self.lock().pop_front().unwrap_or(0)
+    }
+
+    pub fn clear(&self) {
+        self.lock().clear();
     }
 
     pub fn len(&self) -> usize {

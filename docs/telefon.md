@@ -42,7 +42,7 @@ Einstellungen → Telefon → „Telefon anzeigen“. Standard ist an. Ausgescha
 Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, dass weder Anbieter noch Anlage mithören. Server und Einstellungen müssen dafür nichts können.
 
 - **Im Gespräch:** „Ende-zu-Ende verschlüsseln“ drücken. Die Gegenseite sieht die Anfrage und stimmt zu; bis dahin ändert sich für beide nichts. Lehnt sie ab, fragt die App sie in diesem Gespräch nicht noch einmal.
-- **Bei einem Kontakt:** in der Kontaktansicht „Anrufe nur Ende-zu-Ende verschlüsselt“ einschalten. Das gilt für alle Nummern des Kontakts, ein- und ausgehend, ab dem nächsten Anruf. Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Haben beide den Schalter gesetzt, geht es ohne Rückfrage. Die Wahl liegt nur auf diesem Gerät im Tresor.
+- **Bei einem Kontakt:** in der Kontaktansicht „Anrufe nur Ende-zu-Ende verschlüsselt“ einschalten. Das gilt für alle Nummern des Kontakts, ein- und ausgehend, ab dem nächsten Anruf. Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Haben beide den Schalter gesetzt, geht es ohne Rückfrage. Die Wahl liegt nur auf diesem Gerät im Tresor und gilt weiter, wenn das Adressbuch ausgeblendet oder abgeschaltet ist.
 - **Code vergleichen:** Steht die Verschlüsselung, zeigen beide Apps denselben Code aus drei Zahlen und den Hinweis „Code noch nicht verglichen“. Lest ihn euch vor.
   - „Code ist gleich“: Erst jetzt steht „Code bestätigt“ da. Das gilt für dieses Gespräch.
   - „Code weicht ab“: Jemand hat sich dazwischengeschaltet. Dein Mikrofon geht aus und bleibt es, von der Gegenseite ist nichts mehr zu hören. Auflegen.
@@ -53,7 +53,7 @@ Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, d
 
 Grenzen:
 
-- Beide Seiten brauchen eine Version mit dieser Funktion. Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
+- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren (`SMC-E2E2`). Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
 - Der Server darf den Ton nicht umwandeln. Beide Seiten müssen denselben Codec bekommen (G.711 A-law oder µ-law). Konferenzen, Ansagen und Haltemusik der Anlage sind nicht zu hören. Ob ein Anbieter den Ton unverändert weiterreicht, zeigt nur ein Versuch.
 - Wandelt der Server um, kommt die Anfrage bei der Gegenseite gar nicht erst an.
 - Wer wann mit wem wie lange telefoniert, sieht der Anbieter weiterhin.
@@ -72,7 +72,7 @@ Geprüft über Asterisk 20.6 mit zwei Telefonen (`cargo test -p telefon --test a
 
 Halten und Fortsetzen (re-INVITE) ist mit nachgebildeter Gegenstelle geprüft, weil die App selbst nicht halten kann. Offen: echte Geräte, easybell und eine unabhängige Prüfung des Schlüsselaustauschs.
 
-Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über den ganzen Austausch, mit vorheriger Festlegung auf den Schlüssel, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über alle Schlüssel des Austauschs. Vorher legt sich eine Seite auf ihren Schlüssel fest, und danach fließt nichts mehr ein, was sie noch wählen könnte, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
 
 ## Nummern aus E-Mails und anderen Programmen
 
