@@ -10,6 +10,7 @@ mod backup;
 mod chat;
 mod chat_rooms;
 mod chat_search;
+mod chat_trust;
 mod crypto;
 mod dav;
 mod drafts;
@@ -825,6 +826,19 @@ pub fn run() {
             chat_search::chat_search,
             chat_search::chat_search_set,
             chat_search::chat_search_state,
+            chat_trust::chat_trust,
+            chat_trust::chat_devices,
+            chat_trust::chat_compare_start,
+            chat_trust::chat_compare_accept,
+            chat_trust::chat_compare_answer,
+            chat_trust::chat_compare_close,
+            chat_trust::chat_recovery_create,
+            chat_trust::chat_recover,
+            chat_trust::chat_reset,
+            chat_trust::chat_reset_finish,
+            chat_trust::chat_reset_cancel,
+            chat_trust::chat_known,
+            chat_trust::chat_known_accept,
             chat_rooms::chat_report,
             chat_rooms::chat_blocked,
             chat_rooms::chat_block,

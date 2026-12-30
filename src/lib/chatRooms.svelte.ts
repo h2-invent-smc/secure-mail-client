@@ -29,6 +29,8 @@ export class RoomStore {
   /** Angefangene Nachrichten je Raum; der Kern legt sie in den Tresor. */
   readonly drafts = new Map<string, string>();
   private readonly unsaved = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Personen im geöffneten Raum mit neuer Identität. */
+  changed = $state.raw<api.ChatChanged["people"]>([]);
   readonly room = $derived(this.list.find((r) => r.id === this.id) ?? null);
 
   follow(): () => void {
@@ -39,12 +41,14 @@ export class RoomStore {
         this.show(l);
       })
       .catch(() => null);
+    const people = api.onChatChanged((c) => c.room === this.id && (this.changed = c.people)).catch(() => null);
     void api
       .chatRooms()
       .then((l) => newer || this.show(l))
       .catch(() => {});
     return () => {
       void off.then((f) => f?.());
+      void people.then((f) => f?.());
       this.close();
     };
   }
@@ -96,6 +100,7 @@ export class RoomStore {
     this.id = this.at = null;
     this.opening++;
     this.items = [];
+    this.changed = [];
     if (id) void api.chatRoomClose(id).catch(() => {});
   }
 
@@ -105,6 +110,7 @@ export class RoomStore {
     this.id = id;
     this.at = at;
     this.items = [];
+    this.changed = [];
     this.error = "";
     // Einladungen haben noch keinen Verlauf.
     if (this.list.find((r) => r.id === id)?.invited) return;

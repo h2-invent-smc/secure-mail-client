@@ -1,6 +1,6 @@
 # Matrix-Chat
 
-Stand: Räume und Nachrichten (Schritt 3 von #215). Dateien und die Bestätigung von Geräten folgen.
+Stand: Räume, Nachrichten und bestätigte Geräte (Schritte 3 und 4 von #215). Dateien folgen.
 
 ![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
 
@@ -34,7 +34,7 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 - **Kopieren:** Eine Nachricht kommt als Markdown in die Zwischenablage, ein Codeblock unverändert. Kopiert wird, was zu sehen ist, nicht der mitgesendete Rohtext.
 - **Weiterleiten:** an andere Räume, Direktchats und Kontakte mit Matrix-Adresse. Weitergegeben wird der Text ohne Absender und Zitat. Gibt es mit einem Kontakt noch keinen Direktchat, legt die App einen verschlüsselten an und lädt die Person ein. Vor einem unverschlüsselten Ziel warnt sie. Einen unverschlüsselten Direktchat nimmt sie für einen Kontakt nie von selbst. Solange das Gerät nicht bestätigt ist, lehnt sie das Weiterleiten in verschlüsselte Räume ab und lädt niemanden ein.
 - **Kontakte:** Ein Klick auf Name oder Bild zeigt die Matrix-Adresse und speichert die Person im Adressbuch, neu oder bei einem vorhandenen Kontakt (vCard `IMPP:matrix:u/name:server`).
-- In verschlüsselten Räumen braucht das Senden ein bestätigtes Gerät. Das Bestätigen folgt mit Schritt 4; bis dahin nennt die App diesen Grund.
+- In verschlüsselten Räumen braucht das Senden ein bestätigtes Gerät. Fehlt es, nennt die App diesen Grund ([Geräte bestätigen](#geräte-bestätigen-und-wiederherstellen)).
 - Bilder und Dateien erscheinen bisher nur mit ihrem Namen.
 
 ![Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird](bilder/chat-markdown.png)
@@ -46,6 +46,23 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 ![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
 
 Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
+
+## Geräte bestätigen und wiederherstellen
+
+![Dialog „Gerät bestätigen“ mit sieben Symbolen und den Antworten „Ja, sie sind gleich“ und „Nein, sie sind anders“](bilder/chat-vergleich.png)
+
+![Einstellungen, Reiter Chat, Karte „Sicherheit“: Gerät noch nicht bestätigt, Vergleich, Schlüssel eingeben und Liste der Geräte](bilder/chat-sicherheit.png)
+
+Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Gerät ist erst bestätigt nach einem dieser Wege:
+
+1. **Mit anderem Gerät vergleichen:** Beide Geräte zeigen sieben Symbole. Sind sie gleich, auf beiden bestätigen.
+2. **Schlüssel eingeben:** der Wiederherstellungsschlüssel aus dieser oder einer anderen Matrix-App.
+3. **Beides fehlt:** Identität zurücksetzen, je nach Server mit Passwort oder Zustimmung im Browser. Nachrichten, deren Schlüssel nur in der Sicherung lagen, bleiben unlesbar, und Kontakte sehen einen Hinweis.
+
+- **Wiederherstellung einrichten:** Die App legt eine verschlüsselte Sicherung der Nachrichtenschlüssel auf dem Homeserver an und zeigt den Schlüssel dazu einmal. Sie speichert ihn nicht. „Neuer Schlüssel“ macht den alten ungültig.
+- Gibt es schon eine Sicherung, die dieses Gerät nicht kennt, überschreibt die App sie nicht, sondern verlangt deren Schlüssel.
+- **Personen bestätigen:** Klick auf Name oder Bild, dann „Symbole vergleichen“. Der Vergleich gehört in ein Gespräch oder Telefonat, nicht in denselben Chat. Anfragen anderer nimmt die App nur aus Direktchats an.
+- **Neue Identität:** Der Raum zeigt eine Warnung. War die Person bestätigt, gehen verschlüsselte Nachrichten erst wieder raus, wenn neu verglichen oder ausdrücklich ohne Vergleich fortgefahren wird.
 
 ## Suche
 
@@ -110,7 +127,8 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Löschen:** Abmelden und Remote-Wipe löschen zuerst den Schlüssel, dann die Dateien. „Master-Passwort vergessen“ entfernt beide Datenbanken.
 - **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen, direkt zum Homeserver und nicht über den Relay. Der Homeserver sieht die IP-Adresse des Geräts.
 - **Verschlüsselung:** `matrix-sdk-crypto`. Nur Geräte, die ihr Besitzer bestätigt hat, erhalten Nachrichtenschlüssel.
-
+- **Wiederherstellungsschlüssel:** Er öffnet die Sicherung und die Identität. Die App hält ihn nur bis zum Bestätigen in der Anzeige und schreibt ihn weder in den Tresor noch in Protokolle. Kopiert liegt er in der Zwischenablage des Systems.
+- **Vergleich:** Die Symbole entstehen aus einem Schlüsselaustausch beider Geräte (SAS). Der Homeserver kann sich nicht unbemerkt dazwischensetzen, wenn beide Seiten wirklich vergleichen.
 - **Fremder Text:** Der Kern übersetzt formatierte Nachrichten in eine feste Auswahl von Elementen. Die Oberfläche erhält nie HTML, keine Bilder aus Nachrichten und keine Steuerzeichen oder Zeichen, die die Schreibrichtung umkehren. Zu tief oder zu umfangreich geschachtelte Nachrichten erscheinen als einfacher Text.
 - **Links:** nur `https` und `http` ohne Zugangsdaten, fremde Schriften im Servernamen als `xn--`. Die App zeigt die vollständige Adresse und öffnet sie erst nach Bestätigung im Browser.
 - **Absturzschutz:** Das Matrix-SDK liest HTML rekursiv; eine einzige Nachricht könnte die App mit üblichem Stapel beenden. Die App gibt ihren Hintergrund-Threads deshalb 32 MiB.
@@ -124,11 +142,12 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
 - `src-tauri/src/chat_rooms.rs`: Räume, Verlauf und Profilbilder für die Oberfläche
 - `src-tauri/src/chat_search.rs`: Einstellungen und Stand der Suche
+- `src-tauri/src/chat_trust.rs`: Vergleich, Wiederherstellung und Geräteliste; der Kern steht in `crates/chatkern/src/trust.rs`
 - `crates/chatspeicher`: Speicher des SDK im Tresor, Suchindex (FTS5) und Speichergrenze (`search.rs`); Herkunft und Pflege in `UPSTREAM.md`
 
 ## Test mit Homeserver
 
-`cargo test` prüft Speicher, Sperre und TLS ohne fremden Server. Der Test mit zwei Nutzern und verschlüsselten Nachrichten braucht einen lokalen Homeserver mit offener Registrierung, z. B. Synapse:
+`cargo test` prüft Speicher, Sperre und TLS ohne fremden Server. Die Tests mit mehreren Nutzern und Geräten brauchen einen lokalen Homeserver mit offener Registrierung, z. B. Synapse:
 
 ```
 SMC_MATRIX_TEST=127.0.0.1:8008 cargo test -p chatkern -- --ignored

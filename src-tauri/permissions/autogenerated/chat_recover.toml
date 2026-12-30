@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-recover"
+description = "Enables the chat_recover command without any pre-configured scope."
+commands.allow = ["chat_recover"]
+
+[[permission]]
+identifier = "deny-chat-recover"
+description = "Denies the chat_recover command without any pre-configured scope."
+commands.deny = ["chat_recover"]

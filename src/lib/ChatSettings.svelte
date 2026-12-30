@@ -6,6 +6,7 @@
   import { ChatSearchState, LIMITS, RANGES } from "./searchStore.svelte";
   import { chat } from "./chatStore.svelte";
   import ChatStatus from "./ChatStatus.svelte";
+  import ChatTrust from "./ChatTrust.svelte";
 
   let settings = $state<api.ChatSettings | null>(null);
   let input = $state("");
@@ -193,6 +194,8 @@
       {/if}
       <p class="hint">Der Chat verbindet sich direkt mit dem Matrix-Server, nie durch den Relay. Je nach Server geschieht die Anmeldung im Browser oder mit Passwort; das Passwort wird nicht gespeichert.</p>
     </section>
+
+    {#if account && !expired}<ChatTrust />{/if}
 
     <section class="card" aria-labelledby="chat-sperre-titel">
       <h2 id="chat-sperre-titel">Im gesperrten Zustand</h2>

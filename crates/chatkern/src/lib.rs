@@ -26,14 +26,16 @@ pub mod rooms;
 pub mod search;
 mod text;
 pub mod timeline;
+pub mod trust;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use matrix_sdk::Client;
 use matrix_sdk::config::{RequestConfig, StoreConfig};
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
-use matrix_sdk::encryption::EncryptionSettings;
+use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId};
 use matrix_sdk::{AuthSession, SessionMeta, SessionTokens};
 use matrix_sdk_base::crypto::CollectStrategy;
@@ -119,6 +121,20 @@ pub enum Error {
     OpenDirect,
     #[error("Das Bild lässt sich nicht laden.")]
     Picture,
+    #[error("Der Wiederherstellungsschlüssel ist falsch oder unvollständig.")]
+    BadKey,
+    #[error("Für dieses Konto ist kein Wiederherstellungsschlüssel eingerichtet.")]
+    NoKey,
+    #[error(
+        "Auf dem Server liegt schon eine Sicherung aus einer anderen App. Bitte dieses Gerät mit deren Wiederherstellungsschlüssel verbinden."
+    )]
+    OtherBackup,
+    #[error("Diese Person hat noch kein Gerät mit Verschlüsselung angemeldet.")]
+    NoIdentity,
+    #[error("Der Matrix-Server lässt das Zurücksetzen nur in einer anderen App zu.")]
+    NoReset,
+    #[error("Dieser Vergleich läuft nicht mehr.")]
+    NoCompare,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -206,6 +222,8 @@ pub struct Chat {
     /// Geöffneter Raum: Der Abgleich holt ihn vollständig.
     focus: watch::Sender<Option<OwnedRoomId>>,
     search: chatspeicher::Search,
+    /// So viele Vergleiche laufen gerade über einen Raum.
+    comparing: AtomicUsize,
 }
 
 impl Chat {
@@ -259,6 +277,8 @@ impl Chat {
             .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
             .with_encryption_settings(EncryptionSettings {
                 auto_enable_cross_signing: true,
+                // Fehlt ein Schlüssel, holt das SDK ihn aus der Sicherung.
+                backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
                 ..Default::default()
             })
             .build()
@@ -271,6 +291,7 @@ impl Chat {
             homeserver: homeserver.clone(),
             focus: watch::Sender::new(None),
             search,
+            comparing: AtomicUsize::new(0),
         };
         chat.check()?;
         Ok(chat)

@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use matrix_sdk::config::SyncSettings;
-use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::ruma::api::client::filter::FilterDefinition;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::send_queue::SendQueueRoomError;
@@ -129,7 +128,7 @@ pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status) + Sync) -> End
     };
     on(Status::Connecting);
     loop {
-        let sync: crate::Boxed<'_, _> = Box::pin(sync(client, &chat.focus, &online));
+        let sync: crate::Boxed<'_, _> = Box::pin(sync(chat, client, &online));
         let e = sync.await;
         if chat.check().is_err() {
             return End::Stopped;
@@ -160,11 +159,7 @@ pub async fn run(chat: &Chat, retry: &Notify, on: impl Fn(Status) + Sync) -> End
 
 /// Gleicht ab, bis ein Fehler auftritt. Mit Sliding Sync kommen zuerst die
 /// neuesten Räume; ältere Server bekommen den klassischen Abgleich.
-async fn sync(
-    client: &Client,
-    focus: &watch::Sender<Option<OwnedRoomId>>,
-    online: &Online<'_>,
-) -> matrix_sdk::Error {
+async fn sync(chat: &Chat, client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
     // Fragt den Server nur, wenn nichts gespeichert ist.
     let known = match client.supported_versions().await {
         Ok(v) => v,
@@ -173,7 +168,7 @@ async fn sync(
     match VersionBuilder::Discover.build(Some(&known)) {
         Ok(v) => {
             client.set_sliding_sync_version(v);
-            sliding(client, focus.subscribe(), online).await
+            sliding(chat, client, online).await
         }
         Err(_) => classic(client, online).await,
     }
@@ -181,11 +176,7 @@ async fn sync(
 
 /// Raumliste und Schlüssel laufen getrennt, damit neue Nachrichten nicht auf
 /// Schlüssel warten und umgekehrt. Beide enden mit diesem Future.
-async fn sliding(
-    client: &Client,
-    mut focus: watch::Receiver<Option<OwnedRoomId>>,
-    online: &Online<'_>,
-) -> matrix_sdk::Error {
+async fn sliding(chat: &Chat, client: &Client, online: &Online<'_>) -> matrix_sdk::Error {
     use matrix_sdk_ui::{encryption_sync_service as keys, room_list_service as rooms};
     let permit = Arc::new(tokio::sync::Mutex::new(
         keys::EncryptionSyncPermit::new_for_testing(),
@@ -203,9 +194,10 @@ async fn sliding(
             return e;
         }
     };
+    let mut focus = chat.focus.subscribe();
     focus.mark_changed();
     let mut list = std::pin::pin!(rooms.sync());
-    let mut keys = std::pin::pin!(keys.sync(permit.lock_owned().await));
+    let mut key_sync = Box::pin(keys.sync(permit.clone().lock_owned().await));
     loop {
         tokio::select! {
             Ok(()) = focus.changed() => {
@@ -219,11 +211,18 @@ async fn sliding(
                     if let Err(e) = online.reached().await {
                         return e;
                     }
+                    if chat.comparing.load(Ordering::Relaxed) > 0 {
+                        // Antworten auf Schritte im Raum schickt das SDK nur zu
+                        // Beginn einer Schlüsselanfrage; die läuft sonst noch
+                        // bis zu 30 Sekunden.
+                        drop(key_sync);
+                        key_sync = Box::pin(keys.sync(permit.clone().lock_owned().await));
+                    }
                 }
                 Some(Err(rooms::Error::SlidingSync(e))) => return e,
                 _ => return ended(),
             },
-            r = keys.next() => match r {
+            r = key_sync.next() => match r {
                 Some(Ok(())) => {}
                 Some(Err(
                     keys::Error::SlidingSync(e)

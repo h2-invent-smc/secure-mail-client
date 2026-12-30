@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let onRooms: ((l: api.ChatRoom[]) => void) | undefined;
 let onItems: ((c: api.ChatChange[]) => void) | undefined;
 
+let onChanged: ((v: api.ChatChanged) => void) | undefined;
 let onSearch: ((v: api.ChatSearchView) => void) | undefined;
 const view = (more: Partial<api.ChatSearchView["progress"]> = {}): api.ChatSearchView => ({
   settings: { range: "6", limit: "2", paused: false },
@@ -19,6 +20,13 @@ vi.mock("./api", async (orig) => ({
     onRooms = cb;
     return () => {};
   }),
+  onChatChanged: vi.fn(async (cb: (v: api.ChatChanged) => void) => {
+    onChanged = cb;
+    return () => {};
+  }),
+  chatKnown: vi.fn(async () => "seen"),
+  chatKnownAccept: vi.fn(async () => {}),
+  chatCompareStart: vi.fn(async () => {}),
   chatRoomOpen: vi.fn(),
   chatRoomClose: vi.fn(async () => {}),
   chatRoomOlder: vi.fn(async () => true),
@@ -488,6 +496,30 @@ describe("Ungelesen, melden, blockieren", () => {
     await fireEvent.click(screen.getByTestId("person-blockieren-ja"));
     await fireEvent.click(await screen.findByTestId("person-freigeben"));
     expect(vi.mocked(api.chatBlock).mock.calls).toEqual([[erika.id, true], [erika.id, false]]);
+  });
+
+  it("nennt, ob die Person bestätigt ist, und startet den Vergleich", async () => {
+    await openTeam();
+    await fireEvent.click(screen.getByTestId("chat-absender"));
+    await waitFor(() => expect(screen.getByTestId("person-vertrauen").textContent).toContain("Nicht bestätigt"));
+    await fireEvent.click(screen.getByTestId("person-vergleichen"));
+    await waitFor(() => expect(screen.queryByTestId("chat-person")).toBeNull());
+    expect(api.chatCompareStart).toHaveBeenCalledWith(erika.id);
+  });
+
+  it("warnt im Raum vor einer neuen Identität, bis sie geklärt ist", async () => {
+    await openTeam();
+    onChanged!({ room: "!anderer:example.org", people: [[erika, "broken"]] });
+    expect(screen.queryByTestId("chat-identitaet")).toBeNull();
+    onChanged!({ room: TEAM.id, people: [[erika, "broken"]] });
+    const w = await screen.findByTestId("chat-identitaet");
+    expect(w.textContent).toContain("Erika Muster");
+    await fireEvent.click(screen.getByTestId("identitaet-vergleichen"));
+    expect(api.chatCompareStart).toHaveBeenCalledWith(erika.id);
+    await fireEvent.click(screen.getByTestId("identitaet-annehmen"));
+    expect(api.chatKnownAccept).toHaveBeenCalledWith(erika.id);
+    onChanged!({ room: TEAM.id, people: [] });
+    await waitFor(() => expect(screen.queryByTestId("chat-identitaet")).toBeNull());
   });
 
   it("Einladung ablehnen und blockieren", async () => {

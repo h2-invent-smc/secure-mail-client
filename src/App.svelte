@@ -8,6 +8,8 @@
   import Chat from "./lib/Chat.svelte";
   import ChatStatus from "./lib/ChatStatus.svelte";
   import { chat } from "./lib/chatStore.svelte";
+  import ChatCompare from "./lib/ChatCompare.svelte";
+  import { trust } from "./lib/trustStore.svelte";
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
   import PhoneStatus from "./lib/PhoneStatus.svelte";
@@ -40,6 +42,10 @@
     mode = shown(m) ? m : "mail";
   }
   // Telefon und Chat lassen sich in den Einstellungen und vom Relay abschalten.
+  // Der Stand gilt nur entsperrt und mit Konto.
+  $effect(() => {
+    return view === "unlocked" && chat.view.account ? trust.follow() : undefined;
+  });
   const shown = (m: Mode) => (m === "phone" ? phone.view.enabled : m === "chat" ? chat.view.enabled : true);
   $effect(() => {
     if (!shown(mode)) mode = "mail";
@@ -268,6 +274,7 @@
 
 <svelte:window onkeydown={(e) => { activity(); modeKey(e); }} onpointerdown={activity} onpointermove={activity} onwheel={activity} />
 
+{#if view === "unlocked" && trust.view.compare}<ChatCompare compare={trust.view.compare} />{/if}
 {#if view === "unlocked"}
   <div class="app">
     {#key viewGen}

@@ -9,7 +9,8 @@ use chatkern::connection::{self, Status};
 use chatkern::rooms::{self, Room};
 use chatkern::search::{self, Limit, Plan, Progress, Range};
 use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
-use chatkern::{Chat, Error};
+use chatkern::trust::{self, Cancelled, Compare, Device, Known, Recovery, Reset, Stage, With};
+use chatkern::{Chat, Error, login};
 use matrix_sdk::ruma::EventId;
 use matrix_sdk::ruma::api::client::account::register::v3::Request as Register;
 use matrix_sdk::ruma::api::client::message::send_message_event::v3::Request as SendMessage;
@@ -82,6 +83,7 @@ struct User {
     password: String,
     status: Arc<Mutex<Vec<Status>>>,
     rooms: Arc<Mutex<Vec<Room>>>,
+    asked: Arc<Mutex<Vec<Compare>>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -102,16 +104,31 @@ impl User {
         let e = client.encryption();
         e.wait_for_e2ee_initialization_tasks().await;
         client.account().set_display_name(Some(name)).await.unwrap();
-        let id = client.user_id().unwrap().to_string();
-        let chat = Arc::new(chat);
+        User::run(dir, vault, chat, password)
+    }
+
+    /// Ein weiteres Gerät desselben Kontos.
+    async fn device(&self, ca: &TestCa, url: &Url) -> User {
+        let (dir, vault) = vault();
+        let chat = Chat::open(vault.clone(), url, tls(ca), Limit::Two)
+            .await
+            .unwrap();
+        login::with_password(&chat, &self.id, &self.password, None)
+            .await
+            .unwrap();
+        User::run(dir, vault, chat, self.password.clone())
+    }
+
+    fn run(dir: tempfile::TempDir, vault: Arc<Vault>, chat: Chat, password: String) -> User {
         let mut u = User {
             _dir: dir,
             vault,
-            chat,
-            id,
+            id: chat.client().unwrap().user_id().unwrap().to_string(),
+            chat: Arc::new(chat),
             password,
             status: Arc::default(),
             rooms: Arc::default(),
+            asked: Arc::default(),
             tasks: Vec::new(),
         };
         let (c, s) = (u.chat.clone(), u.status.clone());
@@ -122,7 +139,31 @@ impl User {
         u.tasks.push(tokio::spawn(async move {
             rooms::watch(&c, |r| *l.lock().unwrap() = r.to_vec()).await;
         }));
+        let (c, l) = (u.chat.clone(), u.asked.clone());
+        u.tasks.push(tokio::spawn(async move {
+            trust::requests(&c, |r| l.lock().unwrap().push(r)).await;
+        }));
         u
+    }
+
+    /// Die nächste Anfrage zum Vergleichen, von außen gestellt.
+    async fn asked(&self) -> Running {
+        let find = || self.asked.lock().unwrap().pop();
+        Running::new(self, wait("Anfrage", find, String::new).await)
+    }
+
+    async fn ask(&self, with: With<'_>) -> Running {
+        Running::new(self, Compare::ask(&self.chat, with).await.unwrap())
+    }
+
+    async fn device_is(&self, d: Device) {
+        for _ in 0..200 {
+            if trust::trust(&self.chat).await.unwrap().device == d {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{d:?}: {:?}", trust::trust(&self.chat).await);
     }
 
     async fn room(&self, what: &str, f: impl Fn(&Room) -> bool) -> Room {
@@ -149,6 +190,42 @@ impl User {
 impl Drop for User {
     fn drop(&mut self) {
         self.tasks.iter().for_each(JoinHandle::abort);
+    }
+}
+
+/// Ein laufender Vergleich mit seinen Schritten.
+struct Running {
+    c: Arc<Compare>,
+    stages: Arc<Mutex<Vec<Stage>>>,
+}
+
+impl Running {
+    fn new(u: &User, c: Compare) -> Running {
+        let (c, stages) = (Arc::new(c), Arc::<Mutex<Vec<Stage>>>::default());
+        let (c2, chat, s) = (c.clone(), u.chat.clone(), stages.clone());
+        tokio::spawn(async move { c2.follow(&chat, |x| s.lock().unwrap().push(x)).await });
+        Running { c, stages }
+    }
+
+    async fn emojis(&self) -> Vec<(String, String)> {
+        let find = || {
+            self.stages.lock().unwrap().iter().find_map(|s| match s {
+                Stage::Compare(e) => Some(e.clone()),
+                _ => None,
+            })
+        };
+        wait("Symbole", find, || {
+            format!("{:?}", self.stages.lock().unwrap())
+        })
+        .await
+    }
+
+    async fn end(&self, stage: Stage) {
+        let find = || (self.stages.lock().unwrap().last() == Some(&stage)).then_some(());
+        wait("Ende", find, || {
+            format!("{:?}", self.stages.lock().unwrap())
+        })
+        .await;
     }
 }
 
@@ -612,5 +689,167 @@ async fn suche_laedt_verlauf_nach_und_springt() {
     bernd.vault.lock();
     let r = search::find(&bernd.chat, "nr3", Range::All, None, None).await;
     assert!(matches!(r, Err(Error::Locked)));
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn geraete_bestaetigen_und_wiederherstellen() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let one = User::new(&ca, &front, "Anna").await;
+    one.device_is(Device::Confirmed).await;
+
+    let room = one.chat.client().unwrap().create_room(CreateRoom::new());
+    let room = room.await.unwrap();
+    room.enable_encryption().await.unwrap();
+    let id = room.room_id().to_string();
+    one.room("Raum", |r| r.id == id && r.encrypted).await;
+    let v = one.open(&id).await;
+    v.t.send(&one.chat, "vor dem zweiten Gerät").await.unwrap();
+    v.message("gesendet", |m| m.delivery == Delivery::Sent)
+        .await;
+    let key = trust::set_up_recovery(&one.chat).await.unwrap();
+    let t = trust::trust(&one.chat).await.unwrap();
+    assert_eq!(
+        (t.recovery, t.backup, t.others),
+        (Recovery::On, true, false)
+    );
+
+    // Zweites Gerät: unbestätigt, dann über den Vergleich mit dem ersten.
+    let two = one.device(&ca, &front).await;
+    two.device_is(Device::Unconfirmed).await;
+    assert!(trust::trust(&two.chat).await.unwrap().others);
+    let r = trust::new_recovery_key(&two.chat).await;
+    assert!(matches!(r, Err(Error::Unconfirmed)));
+    let b = two.ask(With::Own).await;
+    let a = one.asked().await;
+    assert!(a.c.own && a.c.incoming && !b.c.incoming);
+    a.end(Stage::Asked).await;
+    a.c.accept().await.unwrap();
+    let emojis = b.emojis().await;
+    assert_eq!((emojis.len(), &emojis), (7, &a.emojis().await));
+    b.c.answer(true).await.unwrap();
+    b.end(Stage::Matched).await;
+    a.c.answer(true).await.unwrap();
+    a.end(Stage::Done).await;
+    b.end(Stage::Done).await;
+    two.device_is(Device::Confirmed).await;
+    let l = trust::devices(&one.chat).await.unwrap();
+    assert_eq!(l.iter().filter(|d| d.confirmed).count(), 2, "{l:?}");
+    assert!(l[0].this && !l[1].this);
+    // Die Schlüssel der Sicherung kommen vom ersten Gerät.
+    let v = two.open(&id).await;
+    v.message("alte Nachricht", |m| m.text == "vor dem zweiten Gerät")
+        .await;
+
+    // Drittes Gerät: mit dem Wiederherstellungsschlüssel.
+    let three = one.device(&ca, &front).await;
+    three.device_is(Device::Unconfirmed).await;
+    for bad in ["", "falsch", &key[..key.len() - 5]] {
+        let r = trust::recover(&three.chat, bad).await;
+        assert!(matches!(r, Err(Error::BadKey)), "{r:?}");
+    }
+    trust::recover(&three.chat, &key).await.unwrap();
+    three.device_is(Device::Confirmed).await;
+    three.room("Raum", |r| r.id == id).await;
+    let v = three.open(&id).await;
+    v.message("alte Nachricht", |m| m.text == "vor dem zweiten Gerät")
+        .await;
+
+    // Ein neuer Schlüssel ersetzt den alten.
+    let new = trust::new_recovery_key(&three.chat).await.unwrap();
+    assert!(*new != *key);
+    let four = one.device(&ca, &front).await;
+    let r = trust::recover(&four.chat, &key).await;
+    assert!(matches!(r, Err(Error::BadKey)), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn personen_bestaetigen_und_neue_identitaet() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let anna = User::new(&ca, &front, "Anna").await;
+    let bernd = User::new(&ca, &front, "Bernd").await;
+    let room = rooms::direct(&anna.chat, &bernd.id).await.unwrap();
+    let id = room.room_id().to_string();
+    bernd.room("Einladung", |r| r.invited).await;
+    rooms::join(&bernd.chat, &id).await.unwrap();
+    bernd.room("Raum", |r| !r.invited && r.encrypted).await;
+    let a = anna.open(&id).await;
+    let b = bernd.open(&id).await;
+    a.t.send(&anna.chat, "Hallo").await.unwrap();
+    b.message("Nachricht", |m| m.text == "Hallo").await;
+    let known = async || trust::known(&anna.chat, &bernd.id).await.unwrap();
+    assert_eq!(known().await, Known::Seen);
+
+    // Andere Symbole: beide Seiten brechen ab, niemand ist bestätigt.
+    let x = anna.ask(With::Person(&bernd.id)).await;
+    let y = bernd.asked().await;
+    assert!(!y.c.own);
+    assert_eq!(y.c.who.name, "Anna");
+    y.c.accept().await.unwrap();
+    x.emojis().await;
+    y.emojis().await;
+    y.c.answer(false).await.unwrap();
+    x.end(Stage::Cancelled(Cancelled::Mismatch)).await;
+    y.end(Stage::Cancelled(Cancelled::Mismatch)).await;
+    assert_eq!(known().await, Known::Seen);
+
+    // Abbruch durch die andere Seite.
+    let x = anna.ask(With::Person(&bernd.id)).await;
+    bernd.asked().await.c.cancel().await;
+    x.end(Stage::Cancelled(Cancelled::There)).await;
+
+    let x = anna.ask(With::Person(&bernd.id)).await;
+    let y = bernd.asked().await;
+    y.c.accept().await.unwrap();
+    assert_eq!(x.emojis().await, y.emojis().await);
+    x.c.answer(true).await.unwrap();
+    y.c.answer(true).await.unwrap();
+    x.end(Stage::Done).await;
+    y.end(Stage::Done).await;
+    assert_eq!(known().await, Known::Confirmed);
+
+    // Bernd setzt seine Identität zurück: Anna wird gewarnt, Senden hält an.
+    let warned: Arc<Mutex<Vec<(String, Known)>>> = Arc::default();
+    let (c, w, r) = (anna.chat.clone(), warned.clone(), id.clone());
+    let task = tokio::spawn(async move {
+        trust::changed(&c, &r, |l| {
+            *w.lock().unwrap() = l.into_iter().map(|(p, k)| (p.id, k)).collect();
+        })
+        .await;
+    });
+    let Reset::Password(h) = trust::reset(&bernd.chat).await.unwrap() else {
+        panic!("Synapse verlangt das Passwort");
+    };
+    let r = trust::finish_reset(&bernd.chat, &h, Some("falsch")).await;
+    assert!(matches!(r, Err(Error::BadLogin)), "{r:?}");
+    trust::finish_reset(&bernd.chat, &h, Some(&bernd.password))
+        .await
+        .unwrap();
+    bernd.device_is(Device::Confirmed).await;
+    let broken = || (*warned.lock().unwrap() == [(bernd.id.clone(), Known::Broken)]).then_some(());
+    wait("Warnung", broken, || {
+        format!("{:?}", warned.lock().unwrap())
+    })
+    .await;
+    assert_eq!(known().await, Known::Broken);
+    a.t.send(&anna.chat, "angehalten").await.unwrap();
+    a.message("angehalten", |m| {
+        m.text == "angehalten" && m.delivery == Delivery::Failed
+    })
+    .await;
+
+    trust::accept_change(&anna.chat, &bernd.id).await.unwrap();
+    let none = || warned.lock().unwrap().is_empty().then_some(());
+    wait("Entwarnung", none, String::new).await;
+    assert_eq!(known().await, Known::Seen);
+    let m = a.message("angehalten", |m| m.text == "angehalten").await;
+    a.t.retry(&anna.chat, &m.key).await.unwrap();
+    b.message("danach", |m| m.text == "angehalten").await;
     task.abort();
 }
