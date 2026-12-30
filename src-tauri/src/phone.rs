@@ -23,22 +23,26 @@
 //!   gebunden.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use mailkern::autoconfig;
 use mailkern::credentials::CredentialKey;
-use mailkern::sip::{self, HistoryEntry, PhoneContact, SipAccount, SipTransport};
+use mailkern::sip::{self, DeviceKey, HistoryEntry, PhoneContact, SipAccount, SipTransport};
 use mailkern::store::{Db, VaultDb};
 use serde::{Deserialize, Serialize};
+use tauri::ipc::{InvokeBody, Request};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use telefon::audio::{Audio, DeviceList, Devices, SystemAudio, Tone};
 use telefon::e2e::{E2e, Rule};
+use telefon::identity::{self, Identity, Key};
 use telefon::{CallRecord, Observer, Outcome, Phase, Phone, Registration, Snapshot};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
-use crate::{AppState, CmdResult};
+use crate::{AppState, CmdResult, qr};
 
 /// Neuer Stand von Anmeldung oder Gespräch ([`PhoneView`]).
 const EVENT_STATE: &str = "telefon-status";
@@ -99,6 +103,9 @@ pub(crate) struct PhoneState {
     inner: Mutex<Inner>,
     /// Starten und Beenden nacheinander.
     switching: tokio::sync::Mutex<()>,
+    /// Der Nutzer hat das Scannen gestartet: Die nächste Anfrage nach der
+    /// Kamera wird erlaubt.
+    camera: AtomicBool,
 }
 
 #[derive(Default)]
@@ -116,6 +123,9 @@ struct Inner {
     /// Zuletzt angewandte Vorgabe für einen eingehenden Anruf, mit der
     /// Tresorsitzung der Prüfung (`None`: gesperrt).
     rule: Option<(u64, Option<u64>, Rule)>,
+    /// Anruf und Tresorsitzung, für die Ausweis und gespeicherte Schlüssel
+    /// zuletzt übergeben wurden.
+    keys: Option<(u64, Option<u64>)>,
     /// Bereits gemeldeter eingehender Anruf.
     announced: Option<u64>,
     backlog: Vec<HistoryEntry>,
@@ -337,13 +347,14 @@ fn handle(app: &AppHandle, e: Event) {
             state.phone.lock().snapshot = s;
             let Some((id, number)) = call else {
                 let mut i = state.phone.lock();
-                (i.name, i.rule) = (None, None);
+                (i.name, i.rule, i.keys) = (None, None, None);
                 drop(i);
                 emit(app);
                 return;
             };
             // Vor dem Namen und unabhängig davon.
             apply_rule(&state);
+            apply_keys(&state);
             let name = resolve(&state, id, &number);
             emit(app);
             let new = {
@@ -394,6 +405,7 @@ fn handle(app: &AppHandle, e: Event) {
                 i.snapshot.call.as_ref().map(|c| (c.id, c.number.clone()))
             };
             apply_rule(&state);
+            apply_keys(&state);
             if let Some((id, number)) = call {
                 resolve(&state, id, &number);
             }
@@ -470,6 +482,74 @@ fn apply_rule(state: &AppState) {
         old.unwrap_or(new)
     };
     state.phone.lock().rule = Some((id, session, now));
+}
+
+/// Eigener Ausweis; beim ersten Mal neu.
+fn own_identity(d: &VaultDb) -> CmdResult<Identity> {
+    let s = d
+        .run(|c| sip::identity(c, || Identity::generate().secret()))
+        .map_err(kern)?;
+    // Beschädigt: nicht stillschweigend ersetzen, sonst warnt die App bei
+    // allen Gegenseiten.
+    Identity::from_secret(&s).ok_or_else(|| "Der Telefon-Schlüssel ist beschädigt.".to_owned())
+}
+
+/// Gespeicherte Schlüssel zu einer Nummer; `None`: nicht lesbar.
+fn known_keys(d: &VaultDb, number: &str) -> Option<Vec<Key>> {
+    d.run(|c| sip::keys_for(c, number))
+        .ok()?
+        .iter()
+        .map(|t| identity::from_text(t))
+        .collect()
+}
+
+/// Gibt dem laufenden Anruf Ausweis und gespeicherte Schlüssel, je Sitzung
+/// einmal, nach einem Fehler erneut. Gesperrt nimmt es den Ausweis zurück.
+fn apply_keys(state: &AppState) {
+    let (id, number, old) = {
+        let i = state.phone.lock();
+        let Some(c) = &i.snapshot.call else { return };
+        (c.id, c.number.clone(), i.keys)
+    };
+    let d = db(state);
+    let now = (id, d.as_ref().map(|d| d.session()));
+    if old == Some(now) {
+        return;
+    }
+    let Ok(p) = state.phone.phone() else { return };
+    let (own, known) = match &d {
+        Some(d) => (own_identity(d).ok(), known_keys(d, &number)),
+        None => (None, None),
+    };
+    let done = d.is_none() || (own.is_some() && known.is_some());
+    p.identify(id, own.map(Arc::new), known);
+    state.phone.lock().keys = done.then_some(now);
+}
+
+/// Anfragen der Oberfläche nach Geräten. Die Kamera gibt es nur im
+/// Hauptfenster, je Start des Scannens einmal; Mikrofon und Bildschirm nie
+/// (das Telefon nimmt den Ton im Kern auf).
+pub(crate) fn permission(app: &AppHandle, label: &str, kind: PermissionKind) -> PermissionResponse {
+    let camera = app
+        .try_state::<Arc<AppState>>()
+        .is_some_and(|s| label == "main" && s.phone.camera.load(Ordering::SeqCst));
+    let r = decide(kind, camera);
+    if r == PermissionResponse::Allow
+        && let Some(s) = app.try_state::<Arc<AppState>>()
+    {
+        s.phone.camera.store(false, Ordering::SeqCst);
+    }
+    r
+}
+
+fn decide(kind: PermissionKind, camera: bool) -> PermissionResponse {
+    match kind {
+        PermissionKind::Camera if camera => PermissionResponse::Allow,
+        PermissionKind::Camera | PermissionKind::Microphone | PermissionKind::DisplayCapture => {
+            PermissionResponse::Deny
+        }
+        _ => PermissionResponse::Default,
+    }
 }
 
 /// Schreibt beendete Anrufe in den Tresor; gesperrt bleiben sie im Speicher.
@@ -811,6 +891,14 @@ pub fn phone_e2e_compared(
     Ok(())
 }
 
+/// Verschlüsselt sprechen, obwohl sich die Gegenseite nicht mit dem
+/// gespeicherten Schlüssel ausgewiesen hat; danach den Code vergleichen.
+#[tauri::command]
+pub fn phone_e2e_proceed(state: State<'_, Arc<AppState>>, id: u64, code: String) -> CmdResult<()> {
+    state.phone.phone()?.proceed(id, code);
+    Ok(())
+}
+
 /// Bewusst unverschlüsselt weitersprechen.
 #[tauri::command]
 pub fn phone_unsecured(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
@@ -849,6 +937,111 @@ pub fn phone_contact_e2e_set(state: State<'_, Arc<AppState>>, id: i64, on: bool)
     unlocked_db(&state)?
         .run(|c| sip::set_contact_e2e(c, id, on))
         .map_err(kern)
+}
+
+/// Eigener öffentlicher Schlüssel als QR-Code und Text.
+#[tauri::command]
+pub fn phone_key_own(state: State<'_, Arc<AppState>>) -> CmdResult<qr::Code> {
+    let own = own_identity(&unlocked_db(&state)?)?;
+    identity::to_text(&own.key())
+        .and_then(|t| qr::draw(&t))
+        .ok_or_else(|| "Der QR-Code lässt sich nicht erstellen.".to_owned())
+}
+
+/// Gespeicherte Geräte eines Kontakts.
+#[tauri::command]
+pub fn phone_contact_keys(state: State<'_, Arc<AppState>>, id: i64) -> CmdResult<Vec<DeviceKey>> {
+    unlocked_db(&state)?
+        .run(|c| sip::contact_keys(c, id))
+        .map_err(kern)
+}
+
+/// Prüft einen gescannten oder eingefügten Code und speichert ihn beim
+/// Kontakt.
+fn add_key(d: &VaultDb, id: i64, text: &str, now: i64) -> CmdResult<Vec<DeviceKey>> {
+    let key = identity::from_text(text)
+        .ok_or_else(|| "Das ist kein Telefon-Schlüssel des Secure Mail Client.".to_owned())?;
+    if own_identity(d)?.key() == key {
+        return Err("Das ist dein eigener Schlüssel. Gebraucht wird der des Kontakts.".into());
+    }
+    let text = identity::to_text(&key).ok_or("Interner Fehler.")?;
+    d.run(|c| {
+        sip::add_contact_key(c, id, &text, now)?;
+        sip::contact_keys(c, id)
+    })
+    .map_err(kern)
+}
+
+#[tauri::command]
+pub fn phone_contact_key_add(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    text: String,
+) -> CmdResult<Vec<DeviceKey>> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let all = add_key(&unlocked_db(&state)?, id, &text, now)?;
+    keys_changed(&app, &state);
+    Ok(all)
+}
+
+#[tauri::command]
+pub fn phone_contact_key_remove(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    key: String,
+) -> CmdResult<Vec<DeviceKey>> {
+    let all = unlocked_db(&state)?
+        .run(|c| {
+            sip::remove_contact_key(c, id, &key)?;
+            sip::contact_keys(c, id)
+        })
+        .map_err(kern)?;
+    keys_changed(&app, &state);
+    Ok(all)
+}
+
+/// Gilt auch für ein laufendes Gespräch.
+fn keys_changed(app: &AppHandle, state: &AppState) {
+    state.phone.lock().keys = None;
+    session_changed(app);
+}
+
+/// Vor und nach dem Scannen: erlaubt der Oberfläche die Kamera einmal.
+#[tauri::command]
+pub fn phone_camera(state: State<'_, Arc<AppState>>, on: bool) -> CmdResult<()> {
+    if on {
+        unlocked_db(&state)?;
+    }
+    state.phone.camera.store(on, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Sucht einen Telefon-Schlüssel im Kamerabild: Graustufen im Rumpf, Maße
+/// in den Köpfen `width` und `height`. Das Bild wird nicht gespeichert.
+#[tauri::command]
+pub async fn phone_qr_read(
+    state: State<'_, Arc<AppState>>,
+    request: Request<'_>,
+) -> CmdResult<Option<String>> {
+    unlocked_db(&state)?;
+    let bad = || "Das Kamerabild lässt sich nicht lesen.".to_owned();
+    let InvokeBody::Raw(gray) = request.body() else {
+        return Err(bad());
+    };
+    let edge = |name: &str| -> CmdResult<usize> {
+        let v = request.headers().get(name).and_then(|v| v.to_str().ok());
+        v.and_then(|v| v.parse().ok()).ok_or_else(bad)
+    };
+    let (w, h) = (edge("width")?, edge("height")?);
+    if w.checked_mul(h) != Some(gray.len()) {
+        return Err(bad());
+    }
+    let gray = gray.clone();
+    crate::blocking(move || Ok(qr::read(w, h, &gray))).await
 }
 
 #[tauri::command]
@@ -1286,6 +1479,59 @@ mod tests {
             (Some(Required), Unknown, false),
         ] {
             assert_eq!(supersedes(old, new), want, "{old:?} {new:?}");
+        }
+    }
+
+    /// Gescannt, gespeichert und im Anruf erkannt; Falsches wird abgewiesen.
+    #[test]
+    fn schluessel_speichern_und_anwenden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (v, _) = vault(tmp.path());
+        let d = VaultDb::new(Arc::clone(&v)).unwrap();
+        let own = own_identity(&d).unwrap().key();
+        assert_eq!(own_identity(&d).unwrap().key(), own, "bei jedem Lesen neu");
+        assert!(known_keys(&d, "030123456").unwrap().is_empty());
+
+        let peer = Identity::generate().key();
+        let text = identity::to_text(&peer).unwrap();
+        let own_text = identity::to_text(&own).unwrap();
+        for bad in [own_text.as_str(), "", "https://example.org", &text[..40]] {
+            assert!(add_key(&d, 1, bad, 1).is_err(), "{bad:?}");
+        }
+        assert_eq!(add_key(&d, 1, &format!("{text}\n"), 1).unwrap().len(), 1);
+        assert_eq!(known_keys(&d, "030123456"), Some(vec![peer]));
+        assert_eq!(known_keys(&d, "030777"), Some(vec![]));
+
+        // Beschädigt oder gesperrt: nicht als „keiner gespeichert“ behandeln.
+        d.run(|c| sip::add_contact_key(c, 1, "kaputt", 1)).unwrap();
+        assert_eq!(known_keys(&d, "030123456"), None);
+        v.lock();
+        assert_eq!(known_keys(&d, "030123456"), None);
+        assert!(own_identity(&d).is_err());
+    }
+
+    /// Ein beschädigter eigener Schlüssel wird gemeldet, nicht ersetzt.
+    #[test]
+    fn eigener_schluessel_beschaedigt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (v, _) = vault(tmp.path());
+        let d = VaultDb::new(Arc::clone(&v)).unwrap();
+        d.run(|c| sip::identity(c, || Zeroizing::new("kaputt".into())))
+            .unwrap();
+        assert!(own_identity(&d).is_err());
+        assert!(own_identity(&d).is_err());
+    }
+
+    #[test]
+    fn kamera_nur_beim_scannen() {
+        use PermissionKind as K;
+        use PermissionResponse::{Allow, Default, Deny};
+        assert_eq!(decide(K::Camera, true), Allow);
+        assert_eq!(decide(K::Camera, false), Deny);
+        for scan in [true, false] {
+            assert_eq!(decide(K::Microphone, scan), Deny);
+            assert_eq!(decide(K::DisplayCapture, scan), Deny);
+            assert_eq!(decide(K::Notifications, scan), Default);
         }
     }
 

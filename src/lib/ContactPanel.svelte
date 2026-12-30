@@ -5,6 +5,7 @@
   import * as api from "./api";
   import { fingerprint as fmtFp, initials } from "./format";
   import Icon from "./Icon.svelte";
+  import PhoneKeys from "./PhoneKeys.svelte";
   import { phone } from "./telephony.svelte";
   import { collectionColor } from "./davcolors";
 
@@ -484,6 +485,7 @@
                 <span class="hint">Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Der Kontakt braucht ebenfalls den Secure Mail Client.</span>
               </span>
             </label>
+            <PhoneKeys contact={itemId!} />
           {/if}
         {/if}
         {#if v.chats?.length}

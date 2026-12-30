@@ -129,6 +129,13 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   oder nach einem Fehler steht es nicht fest; dann bleibt das Mikrofon aus, bis es feststeht oder
   der Nutzer ausdrücklich ohne Ende-zu-Ende spricht. Angaben außerhalb des Tresors ändern daran
   nichts.
+- Per QR-Code gespeicherte Telefon-Schlüssel ersetzen den Codevergleich. Weist sich die Gegenseite
+  mit einem anderen oder gar nicht aus, bleibt das Mikrofon aus, bis der Nutzer entscheidet. Wer als
+  Text einfügt, vertraut dem Weg, auf dem der Text kam. Wer den entsperrten Tresor einer Seite hat,
+  kann sich als sie ausgeben. Eine Gegenseite erkennt am Schlüssel dasselbe Gerät wieder.
+- Die Oberfläche bekommt die Kamera nur beim Scannen, Mikrofon und Bildschirm nie; der Kern lehnt
+  alle anderen Anfragen ab. Unter Windows bleibt eine erteilte Kamerafreigabe für die Oberfläche
+  gespeichert. Das Kamerabild ist fremde Eingabe und wird in Rust mit fester Höchstgröße gelesen.
 - Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
 - Einzelheiten: [telefon.md](telefon.md).
 

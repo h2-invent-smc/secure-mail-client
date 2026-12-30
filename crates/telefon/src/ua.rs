@@ -38,6 +38,7 @@ use zeroize::Zeroizing;
 
 use crate::audio::{Audio, CallAudio, Tone};
 use crate::e2e::{E2e, Rule, Secure};
+use crate::identity::{self, Identity};
 use crate::media::{Control, Media};
 use crate::sdp::{self, Remote};
 use crate::srtp::Key;
@@ -284,6 +285,17 @@ impl Phone {
     /// Mikrofon aus.
     pub fn rule(&self, id: u64, rule: Rule) {
         self.change(id, move |s| s.rule(rule));
+    }
+
+    /// Eigener Ausweis und gespeicherte Schlüssel des Kontakts
+    /// ([`Secure::identify`]).
+    pub fn identify(&self, id: u64, own: Option<Arc<Identity>>, known: Option<Vec<identity::Key>>) {
+        self.change(id, move |s| s.identify(own, known));
+    }
+
+    /// Trotz fehlendem oder anderem Schlüssel verschlüsselt sprechen.
+    pub fn proceed(&self, id: u64, code: String) {
+        self.change(id, move |s| s.proceed(&code));
     }
 
     /// Bewusst unverschlüsselt weitersprechen.

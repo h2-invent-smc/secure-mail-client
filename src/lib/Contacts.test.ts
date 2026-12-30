@@ -27,6 +27,7 @@ vi.mock("./api", async (orig) => {
     }),
     phoneContactE2eGet: vi.fn(async () => false),
     phoneContactE2eSet: vi.fn(async () => {}),
+    phoneContactKeys: vi.fn(async () => []),
     davSaveContact: vi.fn(async () => ({ id: 7, outcome: "queued" })),
     davResolveConflict: vi.fn(async () => "sent"),
     davAddAccount: vi.fn(async () => {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-qr-read"
+description = "Enables the phone_qr_read command without any pre-configured scope."
+commands.allow = ["phone_qr_read"]
+
+[[permission]]
+identifier = "deny-phone-qr-read"
+description = "Denies the phone_qr_read command without any pre-configured scope."
+commands.deny = ["phone_qr_read"]

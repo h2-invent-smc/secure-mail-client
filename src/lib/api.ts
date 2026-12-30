@@ -706,17 +706,20 @@ export interface PhoneCall {
 }
 /**
  * `asked`: Die Gegenseite möchte verschlüsseln. `held`: Das Mikrofon ist solange aus.
- * `code`: Vergleichscode, den sich beide vorlesen; `verified`: vom Nutzer bestätigt.
+ * `code`: Vergleichscode, den sich beide vorlesen; `verified`: durch den gespeicherten
+ * Schlüssel oder den Codevergleich geprüft; `peer`: wie sich die Gegenseite ausgewiesen hat
+ * (`missing`: gar nicht, obwohl ein Schlüssel gespeichert ist; `other`: mit einem anderen).
  * `failed` und `mismatch` (abweichender Code): Das Mikrofon ist aus.
  */
 export type CallE2e =
   | { state: "off" }
   | { state: "asked" }
   | { state: "pending"; held: boolean }
-  | { state: "active"; code: string; verified: boolean }
+  | { state: "active"; code: string; verified: boolean; peer: CallPeer; held: boolean }
   | { state: "failed" }
   | { state: "broken"; code: string }
   | { state: "mismatch" };
+export type CallPeer = "unchecked" | "new" | "known" | "missing" | "other";
 export interface PhoneView {
   /** Eingeschaltet; sonst fehlt das Telefon überall. */
   enabled: boolean;
@@ -1208,6 +1211,27 @@ export const phoneE2eCompared = (id: number, code: string, same: boolean) => inv
 /** Mit diesem Kontakt nur Ende-zu-Ende verschlüsselt sprechen. */
 export const phoneContactE2eGet = (id: number) => invoke<boolean>("phone_contact_e2e_get", { id });
 export const phoneContactE2eSet = (id: number, on: boolean) => invoke<void>("phone_contact_e2e_set", { id, on });
+/** Verschlüsselt sprechen, obwohl der gespeicherte Schlüssel fehlt oder ein anderer ist. */
+export const phoneE2eProceed = (id: number, code: string) => invoke<void>("phone_e2e_proceed", { id, code });
+/** Eigener Telefon-Schlüssel (öffentlicher Teil); `cells`: Felder zeilenweise, `1` dunkel. */
+export interface PhoneKeyCode {
+  text: string;
+  width: number;
+  cells: string;
+}
+export const phoneKeyOwn = () => invoke<PhoneKeyCode>("phone_key_own");
+export interface PhoneDeviceKey {
+  key: string;
+  added: number;
+}
+export const phoneContactKeys = (id: number) => invoke<PhoneDeviceKey[]>("phone_contact_keys", { id });
+export const phoneContactKeyAdd = (id: number, text: string) => invoke<PhoneDeviceKey[]>("phone_contact_key_add", { id, text });
+export const phoneContactKeyRemove = (id: number, key: string) => invoke<PhoneDeviceKey[]>("phone_contact_key_remove", { id, key });
+/** Erlaubt die nächste Anfrage nach der Kamera; `false` nimmt es zurück. */
+export const phoneCamera = (on: boolean) => invoke<void>("phone_camera", { on });
+/** Sucht im Graustufenbild einen Telefon-Schlüssel. */
+export const phoneQrRead = (width: number, height: number, gray: Uint8Array) =>
+  invoke<string | null>("phone_qr_read", gray, { headers: { width: String(width), height: String(height) } });
 export const phoneDial = (number: string) => invoke<void>("phone_dial", { number });
 export const phoneRetry = () => invoke<void>("phone_retry");
 export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get");

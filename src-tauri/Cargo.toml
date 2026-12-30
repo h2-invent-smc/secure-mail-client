@@ -23,6 +23,10 @@ tresor = { path = "../crates/tresor" }
 hwtoken = { path = "../crates/hwtoken" }
 mailkern = { path = "../crates/mailkern" }
 telefon = { path = "../crates/telefon" }
+# QR-Code der Telefon-Schlüssel zeichnen und lesen: reines Rust
+# (MIT/Apache-2.0, rqrr zusätzlich ISC), ohne Bildformate.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+rqrr = { version = "0.11", default-features = false }
 chatkern = { path = "../crates/chatkern" }
 bild = { path = "../crates/bild" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }

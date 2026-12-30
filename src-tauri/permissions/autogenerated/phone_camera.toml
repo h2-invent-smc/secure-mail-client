@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-camera"
+description = "Enables the phone_camera command without any pre-configured scope."
+commands.allow = ["phone_camera"]
+
+[[permission]]
+identifier = "deny-phone-camera"
+description = "Denies the phone_camera command without any pre-configured scope."
+commands.deny = ["phone_camera"]

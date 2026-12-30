@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-e2e-proceed"
+description = "Enables the phone_e2e_proceed command without any pre-configured scope."
+commands.allow = ["phone_e2e_proceed"]
+
+[[permission]]
+identifier = "deny-phone-e2e-proceed"
+description = "Denies the phone_e2e_proceed command without any pre-configured scope."
+commands.deny = ["phone_e2e_proceed"]

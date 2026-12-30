@@ -35,6 +35,8 @@ vi.mock("./api", async (orig) => {
     phoneUnsecured: vi.fn(async () => {}),
     phoneE2eDecline: vi.fn(async () => {}),
     phoneE2eCompared: vi.fn(async () => {}),
+    phoneE2eProceed: vi.fn(async () => {}),
+    phoneKeyOwn: vi.fn(async () => ({ text: "smc-telefon:1:EIGENER", width: 2, cells: "1001" })),
     phoneDial: vi.fn(async () => {}),
     phoneRetry: vi.fn(async () => {}),
     phoneSettingsGet: vi.fn(),
@@ -446,7 +448,7 @@ describe("Einstellungen", () => {
     show({ state: "pending", held: true });
     await waitFor(() => expect(screen.getByTestId("anruf-e2e").textContent).toContain("Mikrofon ist solange aus"));
     expect([screen.queryByTestId("anruf-code"), screen.queryByTestId("anruf-e2e-an")]).toEqual([null, null]);
-    show({ state: "active", code: "1234 5678 9012", verified: false });
+    show({ state: "active", code: "1234 5678 9012", verified: false, peer: "new", held: false });
     expect((await screen.findByTestId("anruf-code")).textContent).toBe("1234 5678 9012");
     // Der schwächere Hinweis entfällt.
     expect(screen.queryByTestId("anruf-verschluesselt")).toBeNull();
@@ -459,7 +461,7 @@ describe("Einstellungen", () => {
     const active = { ...ANRUF, phase: "active" as const, since: 1 };
     const show = (e2e: api.CallE2e) => (phone.view = { ...BEREIT, call: { ...active, e2e } });
     const code = "1234 5678 9012";
-    show({ state: "active", code, verified: false });
+    show({ state: "active", code, verified: false, peer: "new", held: false });
     render(CallOverlay);
     const box = () => screen.getByTestId("anruf-e2e");
     expect(box().textContent).toContain("noch nicht verglichen");
@@ -471,7 +473,7 @@ describe("Einstellungen", () => {
     expect(box().classList.contains("ok")).toBe(false);
     await fireEvent.click(screen.getByTestId("anruf-code-anders"));
     expect(api.phoneE2eCompared).toHaveBeenLastCalledWith(active.id, code, false);
-    show({ state: "active", code, verified: true });
+    show({ state: "active", code, verified: true, peer: "new", held: false });
     await waitFor(() => expect(box().textContent).toContain("Code bestätigt"));
     expect(box().classList.contains("ok")).toBe(true);
     expect(screen.queryByTestId("anruf-code-gleich")).toBeNull();
@@ -481,6 +483,31 @@ describe("Einstellungen", () => {
     // Kein Weg zurück, nur auflegen.
     for (const id of ["anruf-e2e-ohne", "anruf-e2e-erneut", "anruf-e2e-an", "anruf-code"]) expect(screen.queryByTestId(id)).toBeNull();
     expect(screen.getByTestId("anruf-auflegen")).toBeTruthy();
+  });
+
+  it("Schlüssel des Kontakts: von selbst bestätigt; anderer oder keiner hält das Mikrofon an", async () => {
+    const active = { ...ANRUF, phase: "active" as const, since: 1 };
+    const show = (peer: api.CallPeer, verified: boolean, held: boolean) =>
+      (phone.view = { ...BEREIT, call: { ...active, e2e: { state: "active", code: "1 2 3", verified, peer, held } } });
+    show("known", true, false);
+    render(CallOverlay);
+    const box = () => screen.getByTestId("anruf-e2e");
+    expect(box().textContent).toContain("Schlüssel bestätigt");
+    expect(box().classList.contains("ok")).toBe(true);
+    expect(screen.queryByTestId("anruf-code-gleich")).toBeNull();
+    for (const [peer, text] of [["other", "Anderer Schlüssel"], ["missing", "nicht ausgewiesen"]] as const) {
+      show(peer, false, true);
+      await waitFor(() => expect(box().textContent).toContain(text));
+      expect(box().textContent).toContain("Mikrofon ist aus");
+      expect(box().classList.contains("bad")).toBe(true);
+      expect(screen.queryByTestId("anruf-code-gleich")).toBeNull();
+      await fireEvent.click(screen.getByTestId("anruf-schluessel-trotzdem"));
+      expect(api.phoneE2eProceed).toHaveBeenLastCalledWith(7, "1 2 3");
+      // Danach muss der Code verglichen werden.
+      show(peer, false, false);
+      expect(await screen.findByTestId("anruf-code-gleich")).toBeTruthy();
+      expect(box().textContent).toContain("noch nicht verglichen");
+    }
   });
 
   it("Anfrage der Gegenseite: zustimmen oder ablehnen", async () => {
@@ -506,7 +533,7 @@ describe("Einstellungen", () => {
     expect(five().disabled).toBe(false);
     for (const e of [
       { state: "pending", held: true },
-      { state: "active", code: "1 2 3", verified: true },
+      { state: "active", code: "1 2 3", verified: true, peer: "new", held: false },
       { state: "failed" },
       { state: "mismatch" },
     ] as api.CallE2e[]) {

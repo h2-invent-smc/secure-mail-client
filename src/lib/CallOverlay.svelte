@@ -87,8 +87,8 @@
       <div
         class="e2e"
         class:ok={e.state === "active" && e.verified}
-        class:warn={e.state === "active" && !e.verified}
-        class:bad={e.state === "broken" || e.state === "failed" || e.state === "mismatch"}
+        class:warn={e.state === "active" && !e.verified && !e.held}
+        class:bad={(e.state === "active" && e.held) || e.state === "broken" || e.state === "failed" || e.state === "mismatch"}
         role="status"
         data-testid="anruf-e2e"
       >
@@ -111,10 +111,21 @@
           <div class="actions">
             <button type="button" class="small danger" onclick={() => run(api.phoneUnsecured)} data-testid="anruf-e2e-ohne">Ohne Ende-zu-Ende sprechen</button>
           </div>
+        {:else if e.state === "active" && e.held}
+          <p class="head"><Icon name="warning" size="s" /> {e.peer === "other" ? "Anderer Schlüssel als gespeichert" : "Gegenseite hat sich nicht ausgewiesen"}</p>
+          <p class="sub">
+            {e.peer === "other"
+              ? "Der Kontakt benutzt ein neues Gerät, oder jemand hat sich dazwischengeschaltet."
+              : "Beim Kontakt ist ein Schlüssel gespeichert. Vielleicht ist die App dort gesperrt, oder jemand hat sich dazwischengeschaltet."}
+            Dein Mikrofon ist aus, bis du entscheidest.
+          </p>
+          <div class="actions">
+            <button type="button" class="small danger" onclick={() => run((id) => api.phoneE2eProceed(id, e.code))} data-testid="anruf-schluessel-trotzdem">Trotzdem sprechen und Code vergleichen</button>
+          </div>
         {:else if e.state === "active"}
           <p class="head">
             <Icon name="lock" size="s" />
-            {e.verified ? "Ende-zu-Ende verschlüsselt, Code bestätigt" : "Verschlüsselt, Code noch nicht verglichen"}
+            {!e.verified ? "Verschlüsselt, Code noch nicht verglichen" : e.peer === "known" ? "Ende-zu-Ende verschlüsselt, Schlüssel bestätigt" : "Ende-zu-Ende verschlüsselt, Code bestätigt"}
           </p>
           <p class="code" data-testid="anruf-code">{e.code}</p>
           {#if !e.verified}

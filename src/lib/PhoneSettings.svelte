@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import * as api from "./api";
   import DefaultMailSettings from "./DefaultMailSettings.svelte";
+  import PhoneKeyCode from "./PhoneKeyCode.svelte";
   import PhoneStatus from "./PhoneStatus.svelte";
 
   let settings = $state<api.PhoneSettings | null>(null);
@@ -277,6 +278,11 @@
       </p>
     </section>
   {/if}
+  <section class="card" aria-labelledby="telefon-schluessel-titel">
+    <h2 id="telefon-schluessel-titel">Mein Telefon-Schlüssel</h2>
+    <PhoneKeyCode />
+    <p class="hint">Lass deinen Kontakt diesen Code scannen und scanne seinen, jeweils in der Kontaktansicht unter „Telefon-Schlüssel“. Der Code enthält kein Geheimnis. Der Schlüssel gilt nur für dieses Gerät und ist nicht in der Sicherungsdatei.</p>
+  </section>
   <section class="card" aria-labelledby="standard-tel-titel"><DefaultMailSettings kind="tel" /></section>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}

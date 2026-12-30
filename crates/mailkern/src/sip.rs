@@ -4,8 +4,11 @@
 //! Zugang (ohne Passwort) und Anrufliste liegen im Tresor, das Passwort im
 //! Schlüsselbund ([`crate::credentials::CredentialKey::sip`]).
 
+use std::collections::BTreeMap;
+
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::account::validate_host;
 use crate::dav::ical;
@@ -15,6 +18,10 @@ use crate::store::{get_setting, set_setting};
 const KEY: &str = "sip.account";
 const HISTORY_KEY: &str = "sip.history";
 const E2E_KEY: &str = "phone.e2e";
+const IDENTITY_KEY: &str = "phone.identity";
+const PEERS_KEY: &str = "phone.keys";
+/// So viele Geräte lassen sich je Kontakt speichern.
+pub const DEVICES_MAX: usize = 10;
 /// Höchstzahl der Einträge in der Anrufliste.
 pub const HISTORY_MAX: usize = 200;
 /// Standardport für SIP über UDP und TCP.
@@ -350,6 +357,101 @@ pub fn wants_e2e(conn: &Connection, number: &str) -> Result<bool> {
         .any(|c| all.contains(&c.uid) && c.phones.iter().any(|p| same_number(&p.value, number))))
 }
 
+// ------------------------------------------------------- Telefon-Schlüssel
+
+/// Schlüssel eines Geräts, das zu einem Kontakt gehört.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceKey {
+    /// Öffentlicher Schlüssel als Text (Inhalt des QR-Codes).
+    pub key: String,
+    pub added: i64,
+}
+
+/// Geheimer Schlüssel dieses Geräts; beim ersten Mal mit `new` erzeugt. Er
+/// bleibt im Tresor und ist nicht in der Sicherungsdatei.
+pub fn identity(
+    conn: &Connection,
+    new: impl FnOnce() -> Zeroizing<String>,
+) -> Result<Zeroizing<String>> {
+    if let Some(s) = get_setting(conn, IDENTITY_KEY)? {
+        return Ok(Zeroizing::new(s));
+    }
+    let s = new();
+    set_setting(conn, IDENTITY_KEY, &s)?;
+    Ok(s)
+}
+
+/// Gespeicherte Schlüssel je Kontakt (UID). Nur lokal, wie [`e2e_uids`].
+fn devices(conn: &Connection) -> Result<BTreeMap<String, Vec<DeviceKey>>> {
+    match get_setting(conn, PEERS_KEY)? {
+        None => Ok(BTreeMap::new()),
+        Some(v) => serde_json::from_str(&v).map_err(|_| Error::Protocol),
+    }
+}
+
+pub fn contact_keys(conn: &Connection, item: i64) -> Result<Vec<DeviceKey>> {
+    let mut all = devices(conn)?;
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Ohne Kennung lässt sich nichts speichern.
+    Ok(uid(conn, item)
+        .ok()
+        .and_then(|u| all.remove(&u))
+        .unwrap_or_default())
+}
+
+/// Speichert einen Schlüssel beim Kontakt. `key` hat der Aufrufer geprüft.
+pub fn add_contact_key(conn: &Connection, item: i64, key: &str, now: i64) -> Result<()> {
+    let (mut all, u) = (devices(conn)?, uid(conn, item)?);
+    let own = all.entry(u).or_default();
+    if own.iter().any(|d| d.key == key) {
+        return Ok(());
+    }
+    if own.len() >= DEVICES_MAX {
+        return Err(Error::InvalidInput(
+            "Für diesen Kontakt sind schon zehn Geräte gespeichert",
+        ));
+    }
+    own.push(DeviceKey {
+        key: key.to_owned(),
+        added: now,
+    });
+    save_devices(conn, &all)
+}
+
+pub fn remove_contact_key(conn: &Connection, item: i64, key: &str) -> Result<()> {
+    let (mut all, u) = (devices(conn)?, uid(conn, item)?);
+    if let Some(own) = all.get_mut(&u) {
+        own.retain(|d| d.key != key);
+        if own.is_empty() {
+            all.remove(&u);
+        }
+    }
+    save_devices(conn, &all)
+}
+
+fn save_devices(conn: &Connection, all: &BTreeMap<String, Vec<DeviceKey>>) -> Result<()> {
+    let v = serde_json::to_string(all).map_err(|_| Error::Protocol)?;
+    set_setting(conn, PEERS_KEY, &v)
+}
+
+/// Schlüssel aller Kontakte mit dieser Rufnummer, auch aus abgeschalteten
+/// Adressbüchern.
+pub fn keys_for(conn: &Connection, number: &str) -> Result<Vec<String>> {
+    let all = devices(conn)?;
+    if all.is_empty() || number.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(load(conn, Books::All)?
+        .iter()
+        .filter(|c| c.phones.iter().any(|p| same_number(&p.value, number)))
+        .filter_map(|c| all.get(&c.uid))
+        .flatten()
+        .map(|d| d.key.clone())
+        .collect())
+}
+
 // -------------------------------------------------------------- Anrufliste
 
 /// Eintrag der Anrufliste.
@@ -513,10 +615,8 @@ mod tests {
         assert!(account(&c).unwrap().is_none());
     }
 
-    /// Der Schalter hängt am Kontakt, nicht an Nummer oder Zeile, und gilt
-    /// für jede Schreibweise seiner Nummern.
-    #[test]
-    fn ende_zu_ende_je_kontakt() {
+    /// Tresor mit einem Adressbuch (1) und einem Kalender (2).
+    fn books() -> Connection {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -527,16 +627,26 @@ mod tests {
              INSERT INTO dav_collections VALUES (1, 1, 'addressbook', 1), (2, 1, 'calendar', 1);",
         )
         .unwrap();
-        let add = |id: i64, book: i64, uid: &str, tel: &str| {
-            let raw = format!(
-                "BEGIN:VCARD\r\nVERSION:3.0\r\n{uid}FN:Test {id}\r\nTEL;TYPE=CELL:{tel}\r\nEND:VCARD\r\n"
-            );
-            c.execute(
-                "INSERT INTO dav_items VALUES (?1, ?2, ?3, 'Test', NULL)",
-                rusqlite::params![id, book, raw],
-            )
-            .unwrap();
-        };
+        c
+    }
+
+    fn add_contact(c: &Connection, id: i64, book: i64, uid: &str, tel: &str) {
+        let raw = format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\n{uid}FN:Test {id}\r\nTEL;TYPE=CELL:{tel}\r\nEND:VCARD\r\n"
+        );
+        c.execute(
+            "INSERT INTO dav_items VALUES (?1, ?2, ?3, 'Test', NULL)",
+            rusqlite::params![id, book, raw],
+        )
+        .unwrap();
+    }
+
+    /// Der Schalter hängt am Kontakt, nicht an Nummer oder Zeile, und gilt
+    /// für jede Schreibweise seiner Nummern.
+    #[test]
+    fn ende_zu_ende_je_kontakt() {
+        let c = books();
+        let add = |id: i64, book: i64, uid: &str, tel: &str| add_contact(&c, id, book, uid, tel);
         add(1, 1, "UID:eins\r\n", "030 123456");
         add(2, 1, "UID:zwei\r\n", "030 777");
         add(3, 1, "", "030 888");
@@ -578,5 +688,54 @@ mod tests {
         // Beschädigte Angabe: nicht als „aus“ behandeln.
         set_setting(&c, E2E_KEY, "kaputt").unwrap();
         assert!(wants_e2e(&c, "030777").is_err());
+    }
+
+    /// Gespeicherte Schlüssel hängen am Kontakt und gelten für alle seine
+    /// Nummern; Beschädigtes ist ein Fehler, nicht „keiner gespeichert“.
+    #[test]
+    fn schluessel_je_kontakt() {
+        let c = books();
+        add_contact(&c, 1, 1, "UID:eins\r\n", "030 123456");
+        add_contact(&c, 2, 1, "UID:zwei\r\n", "030 777");
+        add_contact(&c, 3, 1, "", "030 888");
+        let keys = |n: &str| keys_for(&c, n).unwrap();
+        assert!(keys("+4930123456").is_empty() && contact_keys(&c, 1).unwrap().is_empty());
+        add_contact_key(&c, 1, "a", 5).unwrap();
+        add_contact_key(&c, 1, "b", 6).unwrap();
+        add_contact_key(&c, 1, "a", 7).unwrap();
+        assert_eq!(keys("+4930123456"), ["a", "b"]);
+        assert_eq!(contact_keys(&c, 1).unwrap()[0].added, 5);
+        assert!(contact_keys(&c, 2).unwrap().is_empty());
+        for n in ["030777", "", "123456"] {
+            assert!(keys(n).is_empty(), "{n:?}");
+        }
+        c.execute("UPDATE dav_collections SET enabled = 0", [])
+            .unwrap();
+        assert_eq!(keys("030123456").len(), 2, "Adressbuch abgeschaltet");
+        // Zwei Kontakte mit derselben Nummer: beide zählen.
+        add_contact(&c, 4, 1, "UID:vier\r\n", "030 123456");
+        add_contact_key(&c, 4, "c", 8).unwrap();
+        assert_eq!(keys("030123456").len(), 3);
+        remove_contact_key(&c, 4, "c").unwrap();
+        remove_contact_key(&c, 1, "a").unwrap();
+        assert_eq!(keys("030123456"), ["b"]);
+        // Ohne Kennung und unbekannt: Fehler.
+        assert!(add_contact_key(&c, 3, "x", 1).is_err());
+        assert!(add_contact_key(&c, 77, "x", 1).is_err());
+        for n in 1..DEVICES_MAX {
+            add_contact_key(&c, 1, &format!("n{n}"), 1).unwrap();
+        }
+        assert!(add_contact_key(&c, 1, "zu viel", 1).is_err());
+        set_setting(&c, PEERS_KEY, "kaputt").unwrap();
+        assert!(keys_for(&c, "030777").is_err());
+        assert!(add_contact_key(&c, 1, "x", 1).is_err());
+    }
+
+    #[test]
+    fn eigener_schluessel_bleibt() {
+        let c = books();
+        let get = |s: &str| identity(&c, || Zeroizing::new(s.into())).unwrap();
+        assert_eq!(get("eins").as_str(), "eins");
+        assert_eq!(get("zwei").as_str(), "eins");
     }
 }

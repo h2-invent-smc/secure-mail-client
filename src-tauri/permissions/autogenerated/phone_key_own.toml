@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-key-own"
+description = "Enables the phone_key_own command without any pre-configured scope."
+commands.allow = ["phone_key_own"]
+
+[[permission]]
+identifier = "deny-phone-key-own"
+description = "Denies the phone_key_own command without any pre-configured scope."
+commands.deny = ["phone_key_own"]

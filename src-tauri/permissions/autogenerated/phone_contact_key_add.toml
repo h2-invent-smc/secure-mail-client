@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-contact-key-add"
+description = "Enables the phone_contact_key_add command without any pre-configured scope."
+commands.allow = ["phone_contact_key_add"]
+
+[[permission]]
+identifier = "deny-phone-contact-key-add"
+description = "Denies the phone_contact_key_add command without any pre-configured scope."
+commands.deny = ["phone_contact_key_add"]

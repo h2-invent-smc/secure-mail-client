@@ -32,11 +32,20 @@
 //!   gilt auch bei Kontakten mit Pflicht. Weicht er ab, ist für dieses
 //!   Gespräch Schluss: kein Ton hinaus, keiner herein.
 //!
+//! - **Gespeicherter Schlüssel:** Beide Seiten weisen sich mit dem Schlüssel
+//!   ihres Geräts aus ([`crate::identity`]). Er geht nur verschlüsselt
+//!   hinaus; die Unterschrift gilt für genau diesen Austausch. Ist er beim
+//!   Kontakt gespeichert, gilt die Gegenseite ohne Codevergleich als geprüft.
+//!   Fehlt er oder ist es ein anderer, bleibt das Mikrofon aus, bis der
+//!   Nutzer entscheidet ([`Secure::proceed`]).
+//!
 //! Ablauf (I: kleinere Kennung, R: größere):
 //! 1. beide: Kennung
 //! 2. R → I: Olm-Schlüssel, Festlegung auf den SAS-Schlüssel
-//! 3. I → R: SAS-Schlüssel, Olm-Nachricht mit dem Tonschlüssel von I
-//! 4. R → I: SAS-Schlüssel, Olm-Nachricht mit dem Tonschlüssel von R
+//! 3. I → R: SAS-Schlüssel, Olm-Nachricht mit Tonschlüssel und Ausweis von I
+//! 4. R → I: SAS-Schlüssel, Olm-Nachricht mit Tonschlüssel und Ausweis von R
+
+use std::sync::Arc;
 
 use ring::digest;
 use serde::Serialize;
@@ -50,6 +59,7 @@ use vodozemac::sas::Sas;
 use zeroize::Zeroizing;
 
 use crate::codec::{Codec, FRAME};
+use crate::identity::{self, Identity, Key, PROOF};
 
 /// Stand der Ende-zu-Ende-Verschlüsselung.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -62,8 +72,15 @@ pub enum E2e {
     /// Gegenseite wird gefragt oder Schlüssel werden getauscht. `held`: Das
     /// Mikrofon ist solange aus.
     Pending { held: bool },
-    /// Verschlüsselt. `verified`: Der Nutzer hat den Code bestätigt.
-    Active { code: String, verified: bool },
+    /// Verschlüsselt. `verified`: Die Gegenseite ist geprüft, durch den
+    /// gespeicherten Schlüssel oder den Codevergleich. `held`: Das Mikrofon
+    /// ist aus, bis der Nutzer entscheidet.
+    Active {
+        code: String,
+        verified: bool,
+        peer: Peer,
+        held: bool,
+    },
     /// Kam nicht zustande. Das Mikrofon bleibt aus, bis der Nutzer
     /// entscheidet.
     Failed,
@@ -72,6 +89,22 @@ pub enum E2e {
     /// Der Nutzer hat einen abweichenden Code gemeldet: Jemand hat sich
     /// dazwischengeschaltet. Endgültig für dieses Gespräch.
     Mismatch,
+}
+
+/// Wie sich die Gegenseite ausgewiesen hat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Peer {
+    /// Gespeicherte Schlüssel sind gerade nicht lesbar (gesperrt, Fehler).
+    Unchecked,
+    /// Zum Kontakt ist kein Schlüssel gespeichert.
+    New,
+    /// Mit einem gespeicherten Schlüssel.
+    Known,
+    /// Gar nicht, obwohl einer gespeichert ist.
+    Missing,
+    /// Mit einem anderen als den gespeicherten.
+    Other,
 }
 
 impl E2e {
@@ -91,7 +124,7 @@ pub enum Rule {
     Required,
 }
 
-const MAGIC: [u8; 8] = *b"SMC-E2E2";
+const MAGIC: [u8; 8] = *b"SMC-E2E3";
 const SUITE: CipherSuite = CipherSuite::AesGcm128Sha256;
 /// Rolle als SFrame-Schlüsselnummer.
 const KID: [u64; 2] = [0, 1];
@@ -337,8 +370,12 @@ struct Attempt {
 
 struct Secured {
     code: String,
-    /// Vom Nutzer bestätigt.
+    /// Code vom Nutzer bestätigt.
     verified: bool,
+    /// Schlüssel, mit dem sich die Gegenseite ausgewiesen hat.
+    key: Option<Key>,
+    /// Der Nutzer spricht trotz fehlendem oder anderem Schlüssel.
+    accepted: bool,
     sealer: Sealer,
     opener: Opener,
     /// Letzte Nachricht von R; wiederholt, bis I verschlüsselt antwortet.
@@ -394,6 +431,10 @@ pub struct Secure {
     asked: Option<u32>,
     /// Der Nutzer hat abgelehnt: in diesem Gespräch nicht mehr fragen.
     declined: bool,
+    /// Eigener Ausweis; gesperrt keiner.
+    identity: Option<Arc<Identity>>,
+    /// Gespeicherte Schlüssel des Kontakts; `None`: nicht lesbar.
+    known: Option<Vec<Key>>,
 }
 
 impl Default for Secure {
@@ -411,6 +452,8 @@ impl Secure {
             tried: false,
             asked: None,
             declined: false,
+            identity: None,
+            known: None,
         }
     }
 
@@ -424,12 +467,61 @@ impl Secure {
             },
             // R weiß erst mit dem ersten Paket, dass I so weit ist.
             State::Secured(s) if !s.heard => E2e::Pending { held: true },
-            State::Secured(s) => E2e::Active {
-                code: s.code.clone(),
-                verified: s.verified,
-            },
+            State::Secured(s) => {
+                let peer = self.peer(s);
+                E2e::Active {
+                    code: s.code.clone(),
+                    verified: s.verified || peer == Peer::Known,
+                    peer,
+                    held: self.waits(s),
+                }
+            }
             State::Failed => E2e::Failed,
             State::Mismatch => E2e::Mismatch,
+        }
+    }
+
+    fn peer(&self, s: &Secured) -> Peer {
+        match (&self.known, s.key) {
+            (None, _) => Peer::Unchecked,
+            (Some(k), _) if k.is_empty() => Peer::New,
+            (Some(_), None) => Peer::Missing,
+            (Some(k), Some(key)) if k.contains(&key) => Peer::Known,
+            _ => Peer::Other,
+        }
+    }
+
+    /// Wartet auf die Entscheidung des Nutzers: Die Gegenseite hat sich
+    /// nicht mit dem gespeicherten Schlüssel ausgewiesen.
+    fn waits(&self, s: &Secured) -> bool {
+        !s.verified && !s.accepted && matches!(self.peer(s), Peer::Missing | Peer::Other)
+    }
+
+    /// Eigener Ausweis und gespeicherte Schlüssel des Kontakts. Gilt auch im
+    /// laufenden Gespräch; der Ausweis zählt nur vor dem Austausch.
+    pub fn identify(&mut self, own: Option<Arc<Identity>>, known: Option<Vec<Key>>) {
+        self.identity = own;
+        // Einmal gelesen, gilt es für das Gespräch auch nach dem Sperren.
+        if known.is_some() {
+            self.known = known;
+        }
+    }
+
+    #[cfg(test)]
+    fn peer_key(&self) -> Option<Key> {
+        match &self.state {
+            State::Secured(s) => s.key,
+            _ => None,
+        }
+    }
+
+    /// Trotz fehlendem oder anderem Schlüssel verschlüsselt sprechen, um den
+    /// Code zu vergleichen. `code` ist der angezeigte.
+    pub fn proceed(&mut self, code: &str) {
+        if let State::Secured(s) = &mut self.state
+            && s.code == code
+        {
+            s.accepted = true;
         }
     }
 
@@ -506,14 +598,20 @@ impl Secure {
     /// Ergebnis des Vergleichs. `code` ist der angezeigte: Eine Antwort auf
     /// einen anderen zählt nicht.
     pub fn compared(&mut self, code: &str, same: bool) {
-        if let State::Secured(s) = &mut self.state
-            && s.code == code
+        let State::Secured(s) = &self.state else {
+            return;
+        };
+        if s.code != code {
+            return;
+        }
+        // Ohne Mikrofon lässt sich nichts vergleichen.
+        let waits = self.waits(s);
+        if !same {
+            self.state = State::Mismatch;
+        } else if let State::Secured(s) = &mut self.state
+            && !waits
         {
-            if same {
-                s.verified = true;
-            } else {
-                self.state = State::Mismatch;
-            }
+            s.verified = true;
         }
     }
 
@@ -530,6 +628,7 @@ impl Secure {
     /// `expect`: Die Gegenseite sendet zurzeit Ton.
     pub fn send(&mut self, codec: Codec, load: &[u8], expect: bool) -> Outgoing {
         let held = self.held();
+        let waits = matches!(&self.state, State::Secured(s) if self.waits(s));
         match &mut self.state {
             State::Off => {
                 // Eine Anfrage der Gegenseite lässt den Ton unverändert.
@@ -577,6 +676,13 @@ impl Secure {
                 {
                     return Outgoing::Packet(p);
                 }
+                let silence;
+                let load = if waits {
+                    silence = codec.encode(&[0; FRAME]);
+                    &silence
+                } else {
+                    load
+                };
                 // Scheitert die Verschlüsselung, geht nur Stille hinaus.
                 s.sealer
                     .seal(load)
@@ -661,6 +767,8 @@ impl Secure {
     }
 
     fn exchange(&mut self, load: &[u8]) {
+        let me = self.identity.clone();
+        let me = me.as_deref();
         let State::Attempt(a) = &mut self.state else {
             return;
         };
@@ -675,7 +783,7 @@ impl Secure {
         };
         let next = match std::mem::replace(&mut a.step, Step::Hello) {
             Step::Hello => None,
-            Step::Offer(_) => answer(own, peer, body).map(|(step, repeat)| {
+            Step::Offer(_) => answer(own, peer, body, me).map(|(step, repeat)| {
                 a.step = step;
                 a.repeat = repeat;
                 a.age = 0;
@@ -684,7 +792,7 @@ impl Secure {
             Step::Accept { account, sas, .. } => {
                 // Eigene Nachricht 2 steht noch in `repeat` (ein Paket).
                 let offer = join(&a.repeat);
-                accept(own, peer, *account, sas, &offer, &body).map(Some)
+                accept(own, peer, *account, sas, &offer, &body, me).map(Some)
             }
             Step::Reveal {
                 session,
@@ -726,7 +834,7 @@ fn join(packets: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn commitment(sas: &Curve25519PublicKey, keys: &[u8]) -> digest::Digest {
-    sha256(&[b"SMC-E2E2 commitment", sas.as_bytes(), keys])
+    sha256(&[b"SMC-E2E3 commitment", sas.as_bytes(), keys])
 }
 
 /// Was der Vergleichscode festhält: Kennungen, Nachrichten 2 und 3 und aus
@@ -739,7 +847,7 @@ fn commitment(sas: &Curve25519PublicKey, keys: &[u8]) -> digest::Digest {
 fn transcript(i: &Id, r: &Id, offer: &[u8], answer: &[u8], reveal: &[u8]) -> Option<String> {
     use base64::Engine as _;
     let hash = sha256(&[
-        b"SMC-E2E2 transcript",
+        b"SMC-E2E3 transcript",
         i,
         r,
         offer,
@@ -747,7 +855,7 @@ fn transcript(i: &Id, r: &Id, offer: &[u8], answer: &[u8], reveal: &[u8]) -> Opt
         reveal.get(..32)?,
     ]);
     let hash = base64::engine::general_purpose::STANDARD.encode(hash);
-    Some(format!("SMC-E2E2 SAS|{hash}"))
+    Some(format!("SMC-E2E3 SAS|{hash}"))
 }
 
 /// Vergleichscode aus dem SAS-Geheimnis.
@@ -756,10 +864,62 @@ fn code(own: Sas, theirs: Curve25519PublicKey, info: &str) -> Option<String> {
     Some(format!("{a} {b} {c}"))
 }
 
-fn secured(code: String, sealer: Sealer, opener: Opener) -> Secured {
+/// Was ein Ausweis unterschreibt: Rolle, Kennungen, die Olm-Sitzung und alle
+/// bis dahin ausgetauschten Schlüssel. In einem anderen Gespräch oder
+/// gegenüber einem Dritten gilt er nicht. `before`: Nachricht 2, bei R auch
+/// Nachricht 3.
+fn bound(
+    role: u8,
+    i: &Id,
+    r: &Id,
+    session: &Session,
+    sas: &Curve25519PublicKey,
+    before: [&[u8]; 2],
+) -> digest::Digest {
+    let id = session.session_id();
+    let [offer, answer] = before;
+    sha256(&[
+        b"SMC-E2E3 identity",
+        &[role],
+        i,
+        r,
+        id.as_bytes(),
+        sas.as_bytes(),
+        offer,
+        answer,
+    ])
+}
+
+/// Inhalt der Olm-Nachricht: Tonschlüssel und Ausweis. Ohne Ausweis stehen
+/// dort Nullen, damit die Länge nichts verrät.
+fn content(base: &[u8; 32], me: Option<&Identity>, bound: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(32 + PROOF));
+    out.extend_from_slice(base);
+    out.extend_from_slice(&me.map_or([0; PROOF], |i| i.prove(bound)));
+    out
+}
+
+/// Gegenstück zu [`content`]. Ein ungültiger Ausweis ist ein Fehler.
+fn read_content(plain: Vec<u8>, bound: &[u8]) -> Option<(Zeroizing<Vec<u8>>, Option<Key>)> {
+    let mut plain = Zeroizing::new(plain);
+    if plain.len() != 32 + PROOF {
+        return None;
+    }
+    let proof = plain.split_off(32);
+    let key = if proof.iter().all(|b| *b == 0) {
+        None
+    } else {
+        Some(identity::proven(&proof, bound)?)
+    };
+    Some((plain, key))
+}
+
+fn secured(code: String, key: Option<Key>, sealer: Sealer, opener: Opener) -> Secured {
     Secured {
         code,
         verified: false,
+        key,
+        accepted: false,
         sealer,
         opener,
         repeat: Vec::new(),
@@ -770,7 +930,12 @@ fn secured(code: String, sealer: Sealer, opener: Opener) -> Secured {
 }
 
 /// Schritt 3 (I): Angebot annehmen, eigenen Tonschlüssel schicken.
-fn answer(own: Id, peer: Id, offer: Vec<u8>) -> Option<(Step, Vec<Vec<u8>>)> {
+fn answer(
+    own: Id,
+    peer: Id,
+    offer: Vec<u8>,
+    me: Option<&Identity>,
+) -> Option<(Step, Vec<Vec<u8>>)> {
     if offer.len() != 96 {
         return None;
     }
@@ -783,11 +948,13 @@ fn answer(own: Id, peer: Id, offer: Vec<u8>) -> Option<(Step, Vec<Vec<u8>>)> {
             key_at(&offer, 32)?,
         )
         .ok()?;
-    let (kind, message) = session.encrypt(base.as_slice()).ok()?.to_parts();
+    let sas = Sas::new();
+    let bound = bound(0, &own, &peer, &session, &sas.public_key(), [&offer, &[]]);
+    let content = content(&base, me, bound.as_ref());
+    let (kind, message) = session.encrypt(content.as_slice()).ok()?.to_parts();
     if kind != 0 {
         return None;
     }
-    let sas = Sas::new();
     let mut body = sas.public_key().to_bytes().to_vec();
     body.extend_from_slice(&message);
     let step = Step::Reveal {
@@ -810,6 +977,7 @@ fn accept(
     sas: Sas,
     offer: &[u8],
     answer: &[u8],
+    me: Option<&Identity>,
 ) -> Option<Secured> {
     let theirs = key_at(answer, 0)?;
     let OlmMessage::PreKey(m) = OlmMessage::from_parts(0, &answer[32..]).ok()? else {
@@ -819,9 +987,13 @@ fn accept(
         .create_inbound_session(SessionConfig::version_1(), m.identity_key(), &m)
         .ok()?;
     let mut session = r.session;
-    let opener = Opener::new(KID[0], &base_key(r.plaintext)?)?;
+    let proof = bound(0, &peer, &own, &session, &theirs, [offer, &[]]);
+    let (key, who) = read_content(r.plaintext, proof.as_ref())?;
+    let opener = Opener::new(KID[0], &key)?;
     let base = Zeroizing::new(random::<32>()?);
-    let (kind, message) = session.encrypt(base.as_slice()).ok()?.to_parts();
+    let proof = bound(1, &peer, &own, &session, &sas.public_key(), [offer, answer]);
+    let content = content(&base, me, proof.as_ref());
+    let (kind, message) = session.encrypt(content.as_slice()).ok()?.to_parts();
     if kind != 1 {
         return None;
     }
@@ -830,7 +1002,7 @@ fn accept(
     let code = code(sas, theirs, &transcript(&peer, &own, offer, answer, &body)?)?;
     Some(Secured {
         repeat: split(4, &own, &body),
-        ..secured(code, Sealer::new(KID[1], base.as_slice())?, opener)
+        ..secured(code, who, Sealer::new(KID[1], base.as_slice())?, opener)
     })
 }
 
@@ -851,14 +1023,11 @@ fn reveal(
         return None;
     }
     let m = OlmMessage::from_parts(1, &body[32..]).ok()?;
-    let opener = Opener::new(KID[1], &base_key(session.decrypt(&m).ok()?)?)?;
+    let proof = bound(1, &own, &peer, &session, &theirs, [offer, answer]);
+    let (key, who) = read_content(session.decrypt(&m).ok()?, proof.as_ref())?;
+    let opener = Opener::new(KID[1], &key)?;
     let code = code(sas, theirs, &transcript(&own, &peer, offer, answer, body)?)?;
-    Some(secured(code, sealer, opener))
-}
-
-fn base_key(plain: Vec<u8>) -> Option<Zeroizing<Vec<u8>>> {
-    let k = Zeroizing::new(plain);
-    (k.len() == 32).then_some(k)
+    Some(secured(code, who, sealer, opener))
 }
 
 #[cfg(test)]
@@ -1145,6 +1314,8 @@ mod tests {
         let state = |verified| E2e::Active {
             code: code.clone(),
             verified,
+            peer: Peer::Unchecked,
+            held: false,
         };
         assert_eq!(a.state(), state(false));
         assert!(matches!(a.send(C, &voice(), true), Outgoing::Packet(_)));
@@ -1281,6 +1452,182 @@ mod tests {
         assert_ne!(code_of(&a), code_of(&b));
     }
 
+    /// Gespräch mit Ausweisen; `None`: gesperrt. `known`: was je Seite
+    /// gespeichert ist.
+    fn meet(
+        ids: [Option<&Arc<Identity>>; 2],
+        known: [Option<Vec<Key>>; 2],
+        mut f: impl FnMut(bool, Vec<u8>) -> Option<Vec<u8>>,
+    ) -> (Secure, Secure) {
+        let (mut a, mut b) = (Secure::new(), Secure::new());
+        let [ka, kb] = known;
+        a.identify(ids[0].cloned(), ka);
+        b.identify(ids[1].cloned(), kb);
+        a.request(false);
+        b.request(false);
+        for _ in 0..120 {
+            step(&mut a, &mut b, &mut f);
+        }
+        (a, b)
+    }
+
+    fn seen(s: &Secure) -> (bool, Peer, bool) {
+        match s.state() {
+            E2e::Active {
+                verified,
+                peer,
+                held,
+                ..
+            } => (verified, peer, held),
+            s => panic!("nicht verschlüsselt: {s:?}"),
+        }
+    }
+
+    /// Kommt der Ton von `a` bei `b` an (sonst nur Stille)?
+    fn heard(a: &mut Secure, b: &mut Secure) -> bool {
+        let v = voice();
+        let Outgoing::Packet(p) = a.send(C, &v, true) else {
+            panic!("nicht verschlüsselt")
+        };
+        match b.receive(C, &p) {
+            Received::Sealed(_, x) if x == v => true,
+            Received::Sealed(_, x) => {
+                assert_eq!(x, C.encode(&[0; FRAME]));
+                false
+            }
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// Beide haben sich gescannt: geprüft ohne Codevergleich, in beiden
+    /// Rollen.
+    #[test]
+    fn gespeicherter_schluessel_prueft_von_selbst() {
+        for _ in 0..12 {
+            let (x, y) = (
+                Arc::new(Identity::generate()),
+                Arc::new(Identity::generate()),
+            );
+            let known = [Some(vec![[1; 32], y.key()]), Some(vec![x.key()])];
+            let (mut a, mut b) = meet([Some(&x), Some(&y)], known, |_, p| Some(p));
+            assert_eq!(seen(&a), (true, Peer::Known, false));
+            assert_eq!(seen(&b), (true, Peer::Known, false));
+            assert_eq!((a.peer_key(), b.peer_key()), (Some(y.key()), Some(x.key())));
+            assert!(heard(&mut a, &mut b) && heard(&mut b, &mut a));
+            // Ein gemeldeter abweichender Code zählt trotzdem.
+            let code = code_of(&a);
+            a.compared(&code, false);
+            assert_eq!(a.state(), E2e::Mismatch);
+        }
+    }
+
+    /// Anderer Schlüssel oder gar keiner: Das Mikrofon bleibt aus, bis der
+    /// Nutzer entscheidet; geprüft ist danach erst nach dem Codevergleich.
+    #[test]
+    fn anderer_oder_fehlender_schluessel_haelt_das_mikrofon_an() {
+        let (x, y) = (
+            Arc::new(Identity::generate()),
+            Arc::new(Identity::generate()),
+        );
+        for (peer, want) in [(Some(&y), Peer::Other), (None, Peer::Missing)] {
+            let known = [Some(vec![[1; 32]]), Some(Vec::new())];
+            let (mut a, mut b) = meet([Some(&x), peer], known, |_, p| Some(p));
+            assert_eq!(seen(&a), (false, want, true));
+            assert_eq!(seen(&b), (false, Peer::New, false));
+            assert!(!heard(&mut a, &mut b), "Mikrofon trotz {want:?}");
+            let code = code_of(&a);
+            // Vorgabe, neuer Wunsch und Bestätigung heben es nicht auf.
+            a.rule(Rule::Open);
+            a.request(false);
+            a.release();
+            a.compared(&code, true);
+            a.proceed("1 2 3");
+            assert_eq!(seen(&a), (false, want, true));
+            a.proceed(&code);
+            assert_eq!(seen(&a), (false, want, false));
+            assert!(heard(&mut a, &mut b));
+            a.compared(&code, true);
+            assert_eq!(seen(&a), (true, want, false));
+        }
+    }
+
+    /// Gesperrt angenommen: Die gespeicherten Schlüssel sind erst später
+    /// lesbar und gelten dann sofort. Sperren mitten im Gespräch nimmt das
+    /// Ergebnis nicht zurück.
+    #[test]
+    fn schluessel_erst_nach_dem_entsperren_lesbar() {
+        let (x, y) = (
+            Arc::new(Identity::generate()),
+            Arc::new(Identity::generate()),
+        );
+        for (key, want) in [(y.key(), Peer::Known), ([1; 32], Peer::Other)] {
+            let (mut a, mut b) = meet([None, Some(&y)], [None, None], |_, p| Some(p));
+            assert_eq!(seen(&a), (false, Peer::Unchecked, false));
+            a.identify(Some(Arc::clone(&x)), Some(vec![key]));
+            assert_eq!(seen(&a), (want == Peer::Known, want, want == Peer::Other));
+            assert_eq!(heard(&mut a, &mut b), want == Peer::Known);
+            a.identify(None, None);
+            assert_eq!(seen(&a).1, want);
+        }
+    }
+
+    /// Der Server handelt mit beiden Seiten eigene Schlüssel aus, obwohl sie
+    /// sich gespeichert haben. Weder sein eigener Ausweis noch gar keiner
+    /// hilft ihm; die Mikrofone bleiben aus.
+    #[test]
+    fn server_dazwischen_faellt_am_schluessel_auf() {
+        let (x, y) = (
+            Arc::new(Identity::generate()),
+            Arc::new(Identity::generate()),
+        );
+        for own in [Some(Arc::new(Identity::generate())), None] {
+            for (me, other) in [(&x, &y), (&y, &x)] {
+                let known = [Some(vec![other.key()]), None];
+                let (mut a, mut m) = meet([Some(me), own.as_ref()], known, |_, p| Some(p));
+                let (verified, _, held) = seen(&a);
+                assert!(!verified && held);
+                assert!(!heard(&mut a, &mut m));
+            }
+        }
+    }
+
+    /// Ein echter Ausweis aus einem Gespräch gilt in keinem anderen und nicht
+    /// in der anderen Rolle.
+    #[test]
+    fn ausweis_gilt_nur_fuer_dieses_gespraech() {
+        let i = Identity::generate();
+        let (a, b, offer) = ([1; 8], [2; 8], [3u8; 96]);
+        let session = || {
+            let mut bob = Account::new();
+            bob.generate_one_time_keys(1);
+            let once = *bob.one_time_keys().values().next().unwrap();
+            Account::new()
+                .create_outbound_session(SessionConfig::version_1(), bob.curve25519_key(), once)
+                .unwrap()
+        };
+        let (s, sas) = (session(), Sas::new().public_key());
+        let good = bound(0, &a, &b, &s, &sas, [&offer, &[]]);
+        let msg = || content(&[9; 32], Some(&i), good.as_ref()).to_vec();
+        let read = |b: digest::Digest| read_content(msg(), b.as_ref()).map(|(_, k)| k);
+        assert_eq!(read(good), Some(Some(i.key())));
+        for (what, other) in [
+            ("Rolle", bound(1, &a, &b, &s, &sas, [&offer, &[]])),
+            ("Kennung", bound(0, &a, &[7; 8], &s, &sas, [&offer, &[]])),
+            ("Sitzung", bound(0, &a, &b, &session(), &sas, [&offer, &[]])),
+            (
+                "SAS-Schlüssel",
+                bound(0, &a, &b, &s, &Sas::new().public_key(), [&offer, &[]]),
+            ),
+            ("Angebot", bound(0, &a, &b, &s, &sas, [&[4; 96], &[]])),
+            ("Antwort", bound(0, &a, &b, &s, &sas, [&offer, &[1]])),
+        ] {
+            assert_eq!(read(other), None, "{what}");
+        }
+        for n in [0, 32, 127, 129] {
+            assert!(read_content(vec![0; n], &[]).is_none(), "{n}");
+        }
+    }
+
     /// Der Server als R gegenüber A: Kennt er A's SAS-Schlüssel, ist der Code
     /// festgelegt. Sonst probierte er Fassungen von Nachricht 4 durch, bis er
     /// zu dem der anderen Seite passt.
@@ -1324,7 +1671,13 @@ mod tests {
         let mut last = Vec::new();
         for n in 0..50 {
             last = sas_key.to_vec();
-            last.extend_from_slice(&session.encrypt([n; 32]).unwrap().to_parts().1);
+            last.extend_from_slice(
+                &session
+                    .encrypt(content(&[n; 32], None, &[]).as_slice())
+                    .unwrap()
+                    .to_parts()
+                    .1,
+            );
             let info = transcript(&id, &server, &offer, &answer, &last).unwrap();
             codes.insert(secret.bytes(&info).decimals());
         }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-contact-key-remove"
+description = "Enables the phone_contact_key_remove command without any pre-configured scope."
+commands.allow = ["phone_contact_key_remove"]
+
+[[permission]]
+identifier = "deny-phone-contact-key-remove"
+description = "Denies the phone_contact_key_remove command without any pre-configured scope."
+commands.deny = ["phone_contact_key_remove"]

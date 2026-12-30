@@ -29,6 +29,7 @@ mod meetling;
 mod notify;
 mod outbox;
 mod phone;
+mod qr;
 mod reactions;
 mod relay;
 mod tray;
@@ -579,6 +580,8 @@ pub fn run() {
         // Nur für den Kern (Links aus der HTML-Ansicht); die Oberfläche hat
         // keine opener-Rechte in den Capabilities.
         .plugin(tauri_plugin_opener::init())
+        // Kamera nur zum Scannen; Mikrofon und Bildschirm nie.
+        .on_permission_request(|w, kind| phone::permission(w.app_handle(), w.label(), kind))
         .register_asynchronous_uri_scheme_protocol(html::SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -787,6 +790,13 @@ pub fn run() {
             phone::phone_unsecured,
             phone::phone_e2e_decline,
             phone::phone_e2e_compared,
+            phone::phone_key_own,
+            phone::phone_contact_keys,
+            phone::phone_contact_key_add,
+            phone::phone_contact_key_remove,
+            phone::phone_camera,
+            phone::phone_qr_read,
+            phone::phone_e2e_proceed,
             phone::phone_contact_e2e_get,
             phone::phone_contact_e2e_set,
             phone::phone_dial,

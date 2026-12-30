@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use telefon::audio::{Audio, CallAudio, Tone};
-use telefon::e2e::{E2e, Rule};
+use telefon::e2e::{E2e, Peer, Rule};
+use telefon::identity::Identity;
 use telefon::media::Queue;
 use telefon::{
     Account, CallInfo, CallRecord, Observer, Phase, Phone, Registration, Snapshot, Transport,
@@ -47,7 +48,7 @@ struct Case {
     convert: bool,
 }
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 11] = [
     case("udp", false, false, false),
     case("udpd", false, true, false),
     case("tls", true, false, false),
@@ -56,6 +57,9 @@ const CASES: [Case; 8] = [
     case("lock", true, false, false),
     case("lockd", true, true, false),
     case("open", true, false, false),
+    case("keyu", false, false, false),
+    case("keyd", true, true, false),
+    case("keyx", true, false, false),
 ];
 
 const fn case(name: &'static str, tls: bool, direct: bool, convert: bool) -> Case {
@@ -223,7 +227,7 @@ impl Side {
     async fn code(&self) -> String {
         let c = self.call(|c| matches!(c.e2e, E2e::Active { .. })).await;
         match c.e2e {
-            E2e::Active { code, verified } => {
+            E2e::Active { code, verified, .. } => {
                 assert!(!verified, "ungeprüft als geprüft gemeldet");
                 code
             }
@@ -270,6 +274,10 @@ async fn run(n: usize, case: &Case, tls: &Transport) {
     let callee = b.call(|c| c.phase == Phase::Active).await;
     assert_eq!((caller.encrypted, callee.encrypted), (case.tls, case.tls));
 
+    if case.name.starts_with("key") {
+        return keys(case, &a, &b, [caller.id, id]).await;
+    }
+
     if case.name == "open" {
         // Gesperrt angenommen, Gegenseite fragt nicht: B bleibt stumm, bis
         // feststeht, dass der Kontakt nichts verlangt.
@@ -313,6 +321,59 @@ async fn run(n: usize, case: &Case, tls: &Transport) {
     b.call(|c| c.e2e == E2e::Mismatch).await;
     assert!(!heard(&b, &a).await && !heard(&a, &b).await, "Abweichung");
     hang_up(case, &a, &b, caller.id).await;
+}
+
+/// Beide weisen sich mit ihrem gespeicherten Schlüssel aus: geprüft ohne
+/// Codevergleich. Bei „keyx“ hat A einen anderen Schlüssel gespeichert.
+async fn keys(case: &Case, a: &Side, b: &Side, [ia, ib]: [u64; 2]) {
+    let (x, y) = (
+        Arc::new(Identity::generate()),
+        Arc::new(Identity::generate()),
+    );
+    let other = case.name == "keyx";
+    let known = if other {
+        Identity::generate().key()
+    } else {
+        y.key()
+    };
+    a.phone
+        .identify(ia, Some(Arc::clone(&x)), Some(vec![known]));
+    b.phone.identify(ib, Some(y), Some(vec![x.key()]));
+    a.phone.secure(ia);
+    b.call(|c| c.e2e == E2e::Asked).await;
+    b.phone.secure(ib);
+    let checked = |c: &CallInfo| {
+        matches!(
+            c.e2e,
+            E2e::Active {
+                verified: true,
+                peer: Peer::Known,
+                held: false,
+                ..
+            }
+        )
+    };
+    b.call(checked).await;
+    if other {
+        let c = a.call(|c| matches!(c.e2e, E2e::Active { .. })).await;
+        let E2e::Active {
+            code,
+            verified: false,
+            peer: Peer::Other,
+            held: true,
+        } = c.e2e
+        else {
+            panic!("{c:?}")
+        };
+        assert!(!heard(a, b).await, "Mikrofon trotz anderem Schlüssel");
+        a.phone.proceed(ia, code);
+        a.call(|c| matches!(c.e2e, E2e::Active { held: false, .. }))
+            .await;
+    } else {
+        a.call(checked).await;
+    }
+    assert!(heard(a, b).await && heard(b, a).await, "verschlüsselt");
+    hang_up(case, a, b, ia).await;
 }
 
 async fn hang_up(case: &Case, a: &Side, b: &Side, id: u64) {

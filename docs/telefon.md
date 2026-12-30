@@ -47,13 +47,14 @@ Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, d
   - „Code ist gleich“: Erst jetzt steht „Code bestätigt“ da. Das gilt für dieses Gespräch.
   - „Code weicht ab“: Jemand hat sich dazwischengeschaltet. Dein Mikrofon geht aus und bleibt es, von der Gegenseite ist nichts mehr zu hören. Auflegen.
   - Vor dem Vergleich könnt ihr schon sprechen, auch bei Kontakten mit Schalter, denn anders lässt sich der Code nicht vorlesen. Sagt bis dahin nichts Vertrauliches: Der Schutz gilt dann nur gegen einen Server, der bloß mithört.
+- **Einmal scannen statt vergleichen:** siehe [Telefon-Schlüssel](#telefon-schlüssel-per-qr-code). Dann entfällt der Codevergleich.
 - **Kein Ausweichen:** Kommt die Verschlüsselung nach einer Anfrage nicht zustande (30 s ohne Zustimmung, 8 s ohne Ergebnis oder ein gestörter Austausch), bleibt dein Mikrofon aus, bis du „Ohne Ende-zu-Ende sprechen“ drückst. Einmal verschlüsselt, wird das Gespräch nie wieder unverschlüsselt. Kommt kein gültiger Ton mehr an, steht „Verschlüsselung gestört“ da.
 - **Tasten** sind gesperrt, solange dein Ton nicht lesbar hinausgehen darf. Tastentöne sind für die Anlage bestimmt, der Anbieter könnte sie mitlesen. Eine Ausnahme gibt es nicht.
 - **Gesperrt angenommen:** Der Schalter am Kontakt liegt im Tresor, die App kann ihn gesperrt nicht lesen. Deshalb bleibt das Mikrofon bei jedem gesperrt angenommenen Anruf aus, bis du entsperrst oder „Ohne Ende-zu-Ende sprechen“ drückst. Dasselbe gilt nach einem Fehler beim Lesen. Zeigt sich beim Entsperren, dass der Kontakt den Schalter hat, geht das Mikrofon wieder aus, auch wenn du vorher ohne gesprochen hast.
 
 Grenzen:
 
-- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren (`SMC-E2E2`). Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
+- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren. Seit den Telefon-Schlüsseln ist es `SMC-E2E3`; mit Ständen davor (`SMC-E2E2`) kommt keine Verschlüsselung zustande. Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
 - Der Server darf den Ton nicht umwandeln. Beide Seiten müssen denselben Codec bekommen (G.711 A-law oder µ-law). Konferenzen, Ansagen und Haltemusik der Anlage sind nicht zu hören. Ob ein Anbieter den Ton unverändert weiterreicht, zeigt nur ein Versuch.
 - Wandelt der Server um, kommt die Anfrage bei der Gegenseite gar nicht erst an.
 - Wer wann mit wem wie lange telefoniert, sieht der Anbieter weiterhin.
@@ -69,9 +70,42 @@ Geprüft über Asterisk 20.6 mit zwei Telefonen (`cargo test -p telefon --test a
 | TLS mit SRTP, gesperrt angenommen, Kontakt ohne Schalter: stumm bis zur Prüfung | in Ordnung | – |
 | TLS mit SRTP, Anlage wandelt A-law in µ-law um: Fehlschlag, Mikrofon aus bis zur Entscheidung | in Ordnung | – |
 
+| UDP, beide haben ihre Schlüssel gespeichert: von selbst bestätigt | in Ordnung | – |
+| TLS mit SRTP, ebenso | – | in Ordnung |
+| TLS mit SRTP, anderer Schlüssel als gespeichert: Mikrofon aus bis zur Entscheidung | in Ordnung | – |
+
 Halten und Fortsetzen (re-INVITE) ist mit nachgebildeter Gegenstelle geprüft, weil die App selbst nicht halten kann. Offen: echte Geräte, easybell und eine unabhängige Prüfung des Schlüsselaustauschs.
 
 Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über alle Schlüssel des Austauschs. Vorher legt sich eine Seite auf ihren Schlüssel fest, und danach fließt nichts mehr ein, was sie noch wählen könnte, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+
+### Telefon-Schlüssel per QR-Code
+
+![Kontakt mit gespeichertem Telefon-Schlüssel, darunter der eigene QR-Code](bilder/telefon-schluessel.png)
+
+Jedes Gerät hat einen dauerhaften Schlüssel. Wer den des anderen gespeichert hat, erkennt ihn in jedem verschlüsselten Gespräch wieder.
+
+1. Beide öffnen den Kontakt des anderen, Abschnitt „Telefon-Schlüssel“.
+2. Der eine drückt „Meinen Code zeigen“, der andere „QR-Code scannen“.
+3. Dann umgekehrt. Hat nur einer gescannt, wird nur bei ihm von selbst bestätigt; der andere vergleicht weiter den Code.
+
+Den eigenen Code gibt es auch unter Einstellungen → Telefon. Ohne Kamera: „Als Text kopieren“ und beim anderen „Als Text einfügen“. Der Text ist kein Geheimnis, darf unterwegs aber nicht ausgetauscht werden; schickt ihn deshalb nur auf einem sicheren Weg, etwa in einer signierten E-Mail.
+
+Im verschlüsselten Gespräch:
+
+| Anzeige | Bedeutung |
+|---|---|
+| „Schlüssel bestätigt“ | Es ist das gespeicherte Gerät. Nichts zu vergleichen. |
+| „Code noch nicht verglichen“ | Zum Kontakt ist kein Schlüssel gespeichert, oder deine App ist gesperrt. Code vergleichen wie bisher. |
+| „Anderer Schlüssel als gespeichert“ | Neues Gerät, oder jemand hat sich dazwischengeschaltet. Dein Mikrofon ist aus, bis du „Trotzdem sprechen und Code vergleichen“ drückst. |
+| „Gegenseite hat sich nicht ausgewiesen“ | Meist ist die App dort gesperrt. Ein Angreifer könnte den Schlüssel aber auch weglassen, deshalb ist dein Mikrofon ebenso aus. |
+
+- Der Schlüssel prüft nur, wer am anderen Ende ist. Verschlüsselt wird weiterhin auf Knopfdruck oder mit dem Schalter am Kontakt.
+- Je Kontakt lassen sich bis zu zehn Geräte speichern. Gespeichert wird nur auf diesem Gerät im Tresor, nicht im Adressbuch auf dem Server.
+- Der eigene Schlüssel ist nicht in der Sicherungsdatei. Nach einer Neuinstallation müssen die Kontakte neu scannen und den alten Eintrag entfernen.
+- Gesperrt kann sich die App nicht ausweisen, denn der Schlüssel liegt im Tresor. Nimmst du gesperrt an und verschlüsselst, vergleicht den Code.
+- **Kamera:** Die App gibt sie nur frei, wenn du „QR-Code scannen“ drückst. Sie geht nach dem Fund, beim Abbrechen und spätestens nach zwei Minuten aus. Das Bild bleibt im Speicher und wird nicht aufgezeichnet. Unter Windows merkt sich der Webview die Freigabe für die Oberfläche der App. Unter Linux braucht es WebKitGTK mit Kamera-Unterstützung; sonst den Text einfügen.
+
+Verfahren: Der Schlüssel ist ein Ed25519-Paar (`vodozemac`), der QR-Code enthält `smc-telefon:1:` und den öffentlichen Teil. Beim Schlüsselaustausch schickt jede Seite ihn mit einer Unterschrift, verschlüsselt in der Olm-Sitzung. Die Unterschrift gilt für Rolle, Kennungen, Olm-Sitzung und die ausgetauschten Schlüssel, also nur für dieses Gespräch.
 
 ## Nummern aus E-Mails und anderen Programmen
 
