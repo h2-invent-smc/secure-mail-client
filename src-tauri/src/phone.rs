@@ -16,8 +16,8 @@
 //! - Ob ein Anrufer nur Ende-zu-Ende gesprochen werden darf, steht im Tresor.
 //!   Lässt es sich nicht feststellen (gesperrt, Fehler), bleibt das Mikrofon
 //!   aus, bis es feststeht, die Verschlüsselung steht oder der Nutzer
-//!   ausdrücklich ohne spricht. Damit gewöhnliche Anrufe gesperrt weiter
-//!   gehen, steht in `telefon.json`, ob es überhaupt solche Kontakte gibt.
+//!   ausdrücklich ohne spricht. Angaben außerhalb des Tresors ändern daran
+//!   nichts.
 //! - Ein geänderter Server in `telefon.json` bekommt kein Passwort: Der
 //!   Eintrag im Schlüsselbund ist an Server, Benutzer und Verschlüsselung
 //!   gebunden.
@@ -63,9 +63,6 @@ struct Local {
     devices: Devices,
     /// Nur gesetzt, wenn `locked` gilt.
     account: Option<SipAccount>,
-    /// Es gibt Kontakte, die Ende-zu-Ende verlangen. Fehlt die Angabe,
-    /// gilt ja.
-    e2e_contacts: bool,
 }
 
 impl Default for Local {
@@ -75,7 +72,6 @@ impl Default for Local {
             locked: true,
             devices: Devices::default(),
             account: None,
-            e2e_contacts: true,
         }
     }
 }
@@ -426,15 +422,13 @@ fn wants_e2e(d: &VaultDb, number: &str) -> bool {
     d.run(|c| sip::wants_e2e(c, number)).unwrap_or(true)
 }
 
-/// Vorgabe für einen Anrufer. `answer`: Auskunft des Tresors, `None`:
-/// gesperrt; `contacts`: Es gibt Kontakte mit Pflicht.
-fn rule_for(answer: Option<mailkern::Result<bool>>, contacts: bool) -> Rule {
-    match answer {
+/// Vorgabe für einen Anrufer. Gesperrt (`None`) oder nach einem Fehler steht
+/// sie nicht fest.
+fn rule_for(d: Option<&VaultDb>, number: &str) -> Rule {
+    match d.map(|d| d.run(|c| sip::wants_e2e(c, number))) {
         Some(Ok(true)) => Rule::Required,
         Some(Ok(false)) => Rule::Open,
-        Some(Err(_)) => Rule::Unknown,
-        None if contacts => Rule::Unknown,
-        None => Rule::Open,
+        Some(Err(_)) | None => Rule::Unknown,
     }
 }
 
@@ -453,20 +447,20 @@ fn supersedes(old: Option<Rule>, new: Rule) -> bool {
 /// nach einem Fehler bei jedem Ereignis erneut. Bis dahin hält das Telefon
 /// das Mikrofon von sich aus an. Bei ausgehenden steht es beim Wählen fest.
 fn apply_rule(state: &AppState) {
-    let (id, number, old, contacts) = {
+    let (id, number, old) = {
         let i = state.phone.lock();
         let Some(c) = i.snapshot.call.as_ref().filter(|c| c.incoming) else {
             return;
         };
         let old = i.rule.filter(|(id, ..)| *id == c.id);
-        (c.id, c.number.clone(), old, i.local.e2e_contacts)
+        (c.id, c.number.clone(), old)
     };
     let d = db(state);
     let session = d.as_ref().map(|d| d.session());
     if old.is_some_and(|(_, s, r)| s == session && r != Rule::Unknown) {
         return;
     }
-    let new = rule_for(d.map(|d| d.run(|c| sip::wants_e2e(c, &number))), contacts);
+    let new = rule_for(d.as_ref(), &number);
     let Ok(p) = state.phone.phone() else { return };
     let old = old.map(|(.., r)| r);
     let now = if supersedes(old, new) {
@@ -549,7 +543,6 @@ pub fn unlocked(app: &AppHandle) {
 /// Zugang, mit dem das Telefon jetzt laufen soll. `None`: aus.
 fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<String>)> {
     if let Some(d) = db(state) {
-        let e2e_contacts = d.run(|c| sip::any_e2e(c)).unwrap_or(true);
         let (account, fixed) = d
             .run(|c| Ok((sip::account(c)?, autoconfig::managed(c)?.phone)))
             .ok()?;
@@ -562,7 +555,6 @@ fn wanted(app: &AppHandle, state: &AppState) -> Option<(SipAccount, Zeroizing<St
             new.enabled = fixed.unwrap_or(new.enabled);
             let keep = new.enabled && new.locked && state.creds.persistent();
             new.account = account.clone().filter(|_| keep);
-            new.e2e_contacts = e2e_contacts;
             if i.local != new {
                 i.local = new;
                 if let Some(dir) = dir {
@@ -853,27 +845,10 @@ pub fn phone_contact_e2e_get(state: State<'_, Arc<AppState>>, id: i64) -> CmdRes
 }
 
 #[tauri::command]
-pub fn phone_contact_e2e_set(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    id: i64,
-    on: bool,
-) -> CmdResult<()> {
-    let d = unlocked_db(&state)?;
-    // Erst der Merker, dann der Schalter: Gesperrt darf keiner fehlen. Ist es
-    // der letzte, verschwindet der Merker beim nächsten Entsperren.
-    if on {
-        let mut i = state.phone.lock();
-        let mut new = i.local.clone();
-        new.e2e_contacts = true;
-        if new != i.local {
-            let failed = |_| "Die Einstellung konnte nicht gespeichert werden.".to_owned();
-            let dir = crate::appdirs::config(&app).map_err(|_| "Interner Fehler.".to_owned())?;
-            crate::notify::write_json(&dir, FILE, &new).map_err(failed)?;
-            i.local = new;
-        }
-    }
-    d.run(|c| sip::set_contact_e2e(c, id, on)).map_err(kern)
+pub fn phone_contact_e2e_set(state: State<'_, Arc<AppState>>, id: i64, on: bool) -> CmdResult<()> {
+    unlocked_db(&state)?
+        .run(|c| sip::set_contact_e2e(c, id, on))
+        .map_err(kern)
 }
 
 #[tauri::command]
@@ -1168,22 +1143,131 @@ mod tests {
         assert_eq!(view(&i, Some(3)).call.unwrap().name, None);
     }
 
-    /// Lässt sich die Vorgabe nicht feststellen, gilt nie „frei“; gesperrt nur
-    /// dann, wenn es keinen Kontakt mit Pflicht gibt.
-    #[test]
-    fn vorgabe_im_zweifel_streng() {
-        let broken = || Some(Err(mailkern::Error::Protocol));
-        for contacts in [true, false] {
-            assert_eq!(rule_for(broken(), contacts), Rule::Unknown);
-            assert_eq!(rule_for(Some(Ok(true)), contacts), Rule::Required);
-            assert_eq!(rule_for(Some(Ok(false)), contacts), Rule::Open);
+    /// Kontakt 1 (030 123456) verlangt Verschlüsselung, Kontakt 2 (030 777)
+    /// nicht.
+    fn vault(dir: &Path) -> (Arc<tresor::Vault>, String) {
+        let password = testserver::random_secret();
+        let v = tresor::Vault::create(&dir.join("t"), &password, tresor::KdfParams::RECOMMENDED);
+        let v = Arc::new(v.unwrap());
+        let d = VaultDb::new(Arc::clone(&v)).unwrap();
+        d.run(|c| {
+            let book = "INSERT INTO dav_accounts (id, name, url, username) VALUES ('k', '', '', '');
+                 INSERT INTO dav_collections (id, account_id, kind, href, name)
+                 VALUES (1, 'k', 'addressbook', '', '');";
+            c.execute_batch(book)?;
+            for (id, tel) in [(1, "030 123456"), (2, "030 777")] {
+                let raw = format!(
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u{id}\r\nFN:Test {id}\r\nTEL:{tel}\r\nEND:VCARD\r\n"
+                );
+                c.execute(
+                    "INSERT INTO dav_items (id, collection_id, href, raw) VALUES (?1, 1, ?1, ?2)",
+                    (id, raw),
+                )?;
+            }
+            sip::set_contact_e2e(c, 1, true)
+        })
+        .unwrap();
+        (v, password)
+    }
+
+    /// Eingehender Anruf vom Klingeln bis zum Mikrofon: wendet die Vorgabe an
+    /// wie [`apply_rule`].
+    struct Incoming {
+        e2e: telefon::e2e::Secure,
+        rule: Option<Rule>,
+    }
+
+    impl Incoming {
+        fn new() -> Incoming {
+            let mut e2e = telefon::e2e::Secure::new();
+            e2e.rule(Rule::Unknown);
+            Incoming { e2e, rule: None }
         }
-        assert_eq!(rule_for(None, true), Rule::Unknown);
-        assert_eq!(rule_for(None, false), Rule::Open);
-        // Ohne Angabe in der Datei gilt, dass es welche gibt.
-        assert!(Local::default().e2e_contacts);
-        let old: Local = serde_json::from_str(r#"{"locked":true}"#).unwrap();
-        assert!(old.e2e_contacts);
+
+        fn check(&mut self, v: &Arc<tresor::Vault>, number: &str) -> Rule {
+            let new = rule_for(VaultDb::new(Arc::clone(v)).as_ref(), number);
+            if supersedes(self.rule, new) {
+                self.e2e.rule(new);
+                self.rule = Some(new);
+            }
+            new
+        }
+
+        /// Geht Ton vom Mikrofon lesbar hinaus?
+        fn clear(&mut self) -> bool {
+            let codec = telefon::codec::Codec::Pcma;
+            let voice = codec.encode(&[8_000; telefon::codec::FRAME]);
+            (0..60).any(|_| self.e2e.send(codec, &voice, true) == telefon::e2e::Outgoing::Clear)
+        }
+    }
+
+    /// Gesperrt angenommen, später entsperrt, mit echtem Tresor: Vor der
+    /// Prüfung geht nie lesbarer Ton hinaus, danach nur ohne Pflicht.
+    #[test]
+    fn gesperrt_angenommen_dann_entsperrt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (v, password) = vault(tmp.path());
+        for (number, rule) in [("+4930123456", Rule::Required), ("030777", Rule::Open)] {
+            v.lock();
+            let mut call = Incoming::new();
+            assert_eq!(call.check(&v, number), Rule::Unknown);
+            assert!(!call.clear(), "Mikrofon vor der Prüfung");
+            v.unlock(&password).unwrap();
+            assert_eq!(call.check(&v, number), rule);
+            assert_eq!(call.clear(), rule == Rule::Open, "{number}");
+        }
+        // Gesperrt bewusst ohne gesprochen: Die Pflicht gilt nach dem
+        // Entsperren trotzdem.
+        v.lock();
+        let mut call = Incoming::new();
+        call.check(&v, "030123456");
+        call.e2e.release();
+        assert!(call.clear());
+        v.unlock(&password).unwrap();
+        call.check(&v, "030123456");
+        assert!(!call.clear(), "Pflicht übergangen");
+    }
+
+    /// Scheitert die Abfrage der Kontakte, bleibt das Mikrofon aus, bis sie
+    /// wieder geht.
+    #[test]
+    fn fehler_bei_der_kontaktabfrage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (v, _) = vault(tmp.path());
+        let rename = |from: &str, to: &str| {
+            let d = VaultDb::new(Arc::clone(&v)).unwrap();
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            d.run(|c| Ok(c.execute_batch(&sql)?)).unwrap();
+        };
+        let mut call = Incoming::new();
+        rename("dav_items", "weg");
+        assert_eq!(call.check(&v, "030777"), Rule::Unknown);
+        assert!(!call.clear());
+        // Ausgehend gilt dann die Pflicht.
+        assert!(wants_e2e(&VaultDb::new(Arc::clone(&v)).unwrap(), "030777"));
+        rename("weg", "dav_items");
+        assert_eq!(call.check(&v, "030777"), Rule::Open);
+        assert!(call.clear());
+    }
+
+    /// Angaben in `telefon.json` heben die Prüfung nicht auf, weder fehlend
+    /// noch gefälscht oder kaputt.
+    #[test]
+    fn datei_hebt_pruefung_nicht_auf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (v, _) = vault(tmp.path());
+        v.lock();
+        for text in ["", "kaputt", "{}", r#"{"e2eContacts":false}"#] {
+            std::fs::write(tmp.path().join(FILE), text).unwrap();
+            let i = Inner {
+                local: Local::load(tmp.path()),
+                ..ringing()
+            };
+            assert!(view(&i, None).call.unwrap().unchecked);
+            let mut call = Incoming::new();
+            assert_eq!(call.check(&v, "030777"), Rule::Unknown);
+            assert!(!call.clear(), "{text}");
+        }
     }
 
     /// Gesperrt angenommen, dann entsperrt: Die Pflicht gilt voll und bleibt.

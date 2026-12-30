@@ -163,8 +163,8 @@ async fn run(
                 jitter = rtp::Jitter::default();
                 audio.speaker.clear();
             }
-            changed(now.clone());
-            state = now;
+            state = now.clone();
+            changed(now);
         }
         tokio::select! {
             _ = tick.tick() => {}
@@ -187,6 +187,7 @@ async fn run(
                             // geschützten Ton mischen.
                             if !std::mem::replace(&mut sealed, true) {
                                 jitter = rtp::Jitter::default();
+                                audio.speaker.clear();
                             }
                             jitter.push(n as u16, SEALED, codec.decode(&load));
                             true
@@ -738,5 +739,95 @@ mod tests {
         assert!(seen.lock().unwrap().iter().all(|p| quiet(p)));
         assert!(tones.lock().unwrap().is_empty());
         relay.abort();
+    }
+
+    /// Weder lesbar noch nach einem abweichenden Code bleibt Ton im Puffer:
+    /// Der Server schiebt vor dem Umschalten einen Vorrat unter, passend
+    /// nummeriert zum geschützten Ton.
+    #[tokio::test]
+    async fn puffer_beim_umschalten_leer() {
+        let (own, server) = pair().await;
+        let to = own.local_addr().unwrap();
+        let a = audio();
+        let ctl = Control {
+            remote: remote(server.local_addr().unwrap()),
+            live: true,
+            muted: false,
+        };
+        let (tx, mut state) = watch::channel(E2e::Off);
+        let note = move |s| drop(tx.send(s));
+        let m = Media::start(own, ctl, None, Secure::new(), a.clone(), note, || {});
+        let codec = Codec::Pcma;
+        let (loud, quiet) = (codec.encode(&[8_000; FRAME]), codec.encode(&[0; FRAME]));
+        let mut out = rtp::Sender::new();
+        // Absender 0 ist der Platz des geschützten Tons.
+        let mut packet = move |seq: Option<u16>, load: &[u8]| {
+            let mut p = out.packet(8, false, 0, load);
+            if let Some(n) = seq {
+                p[2..4].copy_from_slice(&n.to_be_bytes());
+                p[8..12].copy_from_slice(&SEALED.to_be_bytes());
+            }
+            p
+        };
+        let heard = |a: &CallAudio| a.speaker.take(80_000).iter().any(|s| s.abs() > 7_000);
+        let mut peer = Secure::new();
+        peer.request(true);
+        m.secure(|s| s.request(true));
+        let mut filled = false;
+        let mut b = [0u8; 2048];
+        while !matches!(*state.borrow_and_update(), E2e::Active { .. }) {
+            let n = tokio::time::timeout(Duration::from_secs(5), server.recv(&mut b));
+            let n = n.await.expect("kein Austausch").unwrap();
+            peer.receive(codec, rtp::parse(&b[..n]).unwrap().payload);
+            if !std::mem::replace(&mut filled, true) {
+                for n in 3..15 {
+                    let p = packet(Some(n), &loud);
+                    server.send_to(&p, to).await.unwrap();
+                }
+            }
+            // Schneller als der Vorrat abläuft.
+            for _ in 0..10 {
+                if let Outgoing::Packet(load) = peer.send(codec, &quiet, true) {
+                    let p = packet(None, &load);
+                    server.send_to(&p, to).await.unwrap();
+                }
+                // Danach wie gewöhnlich ein Paket je Takt: Ein Schwall
+                // verdrängte den Vorrat von selbst.
+                if matches!(peer.state(), E2e::Active { .. }) {
+                    break;
+                }
+            }
+        }
+        // Was bis hierher ankam, war vor dem Umschalten.
+        a.speaker.take(80_000);
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!heard(&a), "lesbarer Ton nach dem Umschalten");
+        }
+
+        // Vorrat an echtem Ton, dann meldet der Nutzer eine Abweichung.
+        for _ in 0..12 {
+            let Outgoing::Packet(load) = peer.send(codec, &loud, true) else {
+                panic!()
+            };
+            let p = packet(None, &load);
+            server.send_to(&p, to).await.unwrap();
+        }
+        while !heard(&a) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let E2e::Active { code, .. } = state.borrow().clone() else {
+            panic!()
+        };
+        m.secure(move |s| s.compared(&code, false));
+        let gone = state.wait_for(|s| *s == E2e::Mismatch);
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .unwrap()
+            .unwrap();
+        for _ in 0..10 {
+            assert!(!heard(&a), "Ton nach der Abweichung");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
