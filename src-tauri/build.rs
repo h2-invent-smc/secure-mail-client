@@ -84,6 +84,8 @@ const COMMANDS: &[&str] = &[
     "phone_key",
     "phone_secure",
     "phone_unsecured",
+    "phone_e2e_decline",
+    "phone_e2e_compared",
     "phone_contact_e2e_get",
     "phone_contact_e2e_set",
     "phone_dial",

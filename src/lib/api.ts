@@ -699,14 +699,22 @@ export interface PhoneCall {
   encrypted: boolean;
   /** Ton bis zur Gegenstelle verschlüsselt. */
   e2e: CallE2e;
+  /** Es steht nicht fest, ob der Kontakt Verschlüsselung verlangt (gesperrt oder Fehler). */
+  unchecked: boolean;
 }
-/** `code`: Vergleichscode, den sich beide vorlesen. `waiting`: Das Mikrofon bleibt aus, bis der Nutzer entscheidet. */
+/**
+ * `asked`: Die Gegenseite möchte verschlüsseln. `held`: Das Mikrofon ist solange aus.
+ * `code`: Vergleichscode, den sich beide vorlesen; `verified`: vom Nutzer bestätigt.
+ * `failed` und `mismatch` (abweichender Code): Das Mikrofon ist aus.
+ */
 export type CallE2e =
   | { state: "off" }
-  | { state: "pending" }
-  | { state: "active"; code: string }
-  | { state: "failed"; waiting: boolean }
-  | { state: "broken"; code: string };
+  | { state: "asked" }
+  | { state: "pending"; held: boolean }
+  | { state: "active"; code: string; verified: boolean }
+  | { state: "failed" }
+  | { state: "broken"; code: string }
+  | { state: "mismatch" };
 export interface PhoneView {
   /** Eingeschaltet; sonst fehlt das Telefon überall. */
   enabled: boolean;
@@ -916,6 +924,9 @@ export const phoneMute = (id: number, on: boolean) => invoke<void>("phone_mute",
 export const phoneKey = (id: number, key: string) => invoke<void>("phone_key", { id, key });
 export const phoneSecure = (id: number) => invoke<void>("phone_secure", { id });
 export const phoneUnsecured = (id: number) => invoke<void>("phone_unsecured", { id });
+export const phoneE2eDecline = (id: number) => invoke<void>("phone_e2e_decline", { id });
+/** Ergebnis des Vergleichs für den angezeigten Code; `same: false` schaltet das Mikrofon endgültig ab. */
+export const phoneE2eCompared = (id: number, code: string, same: boolean) => invoke<void>("phone_e2e_compared", { id, code, same });
 /** Mit diesem Kontakt nur Ende-zu-Ende verschlüsselt sprechen. */
 export const phoneContactE2eGet = (id: number) => invoke<boolean>("phone_contact_e2e_get", { id });
 export const phoneContactE2eSet = (id: number, on: boolean) => invoke<void>("phone_contact_e2e_set", { id, on });

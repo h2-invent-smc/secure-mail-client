@@ -22,6 +22,16 @@
 //! der Ablauf. Einmal verschlüsselt, geht in diesem Gespräch nie wieder
 //! lesbarer Ton hinaus.
 //!
+//! - **Zustimmung:** Eine Anfrage der Gegenseite ändert nichts am Gespräch,
+//!   bis der Nutzer zustimmt.
+//! - **Kein Ausweichen:** Hat der Nutzer Verschlüsselung verlangt und kommt
+//!   sie nicht zustande, bleibt das Mikrofon aus, bis er ausdrücklich ohne
+//!   weiterspricht ([`Secure::release`]).
+//! - **Code:** Erst mit der Bestätigung gilt die Gegenseite als geprüft. Bis
+//!   dahin läuft der verschlüsselte Ton, denn der Code wird vorgelesen; das
+//!   gilt auch bei Kontakten mit Pflicht. Weicht er ab, ist für dieses
+//!   Gespräch Schluss: kein Ton hinaus, keiner herein.
+//!
 //! Ablauf (I: kleinere Kennung, R: größere):
 //! 1. beide: Kennung
 //! 2. R → I: Olm-Schlüssel, Festlegung auf den SAS-Schlüssel
@@ -47,15 +57,38 @@ use crate::codec::{Codec, FRAME};
 pub enum E2e {
     #[default]
     Off,
-    /// Gegenseite wird gefragt oder Schlüssel werden getauscht.
-    Pending,
-    /// Verschlüsselt; den Code vergleichen beide im Gespräch.
-    Active { code: String },
-    /// Gegenseite kann es nicht, oder der Austausch schlug fehl. `waiting`:
-    /// Das Mikrofon bleibt aus, bis der Nutzer entscheidet.
-    Failed { waiting: bool },
+    /// Die Gegenseite möchte verschlüsseln; der Nutzer entscheidet.
+    Asked,
+    /// Gegenseite wird gefragt oder Schlüssel werden getauscht. `held`: Das
+    /// Mikrofon ist solange aus.
+    Pending { held: bool },
+    /// Verschlüsselt. `verified`: Der Nutzer hat den Code bestätigt.
+    Active { code: String, verified: bool },
+    /// Kam nicht zustande. Das Mikrofon bleibt aus, bis der Nutzer
+    /// entscheidet.
+    Failed,
     /// War verschlüsselt, jetzt kommt kein gültiger Ton mehr an.
     Broken { code: String },
+    /// Der Nutzer hat einen abweichenden Code gemeldet: Jemand hat sich
+    /// dazwischengeschaltet. Endgültig für dieses Gespräch.
+    Mismatch,
+}
+
+impl E2e {
+    /// Geht gerade kein unverschlüsselter Ton hinaus?
+    pub fn held(&self) -> bool {
+        !matches!(self, E2e::Off | E2e::Asked | E2e::Pending { held: false })
+    }
+}
+
+/// Verlangt die Gegenseite (Schalter am Kontakt) Verschlüsselung?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    Open,
+    /// Noch nicht oder nicht feststellbar: gilt wie `Required`, bis die
+    /// Antwort da ist oder der Nutzer entscheidet.
+    Unknown,
+    Required,
 }
 
 const MAGIC: [u8; 8] = *b"SMC-E2E1";
@@ -69,9 +102,16 @@ const PART: usize = FRAME - HEAD;
 const PARTS_MAX: usize = 8;
 /// Takte (20 ms) zwischen zwei Kennungen bzw. Wiederholungen.
 const HELLO_EVERY: u32 = 5;
+/// Solange das Mikrofon noch zu hören ist, seltener: Jede Kennung ersetzt
+/// 20 ms Ton.
+const HELLO_CLEAR: u32 = 25;
 const REPEAT_EVERY: u32 = 10;
-/// Ohne Ergebnis nach 8 s: aufgeben.
+/// So lange hat die Gegenseite Zeit zuzustimmen: 30 s.
+const ASK_LIMIT: u32 = 1500;
+/// Schlüsseltausch ohne Ergebnis nach 8 s: aufgeben.
 const GIVE_UP: u32 = 400;
+/// Anfrage der Gegenseite erlischt 3 s nach der letzten Kennung.
+const ASKED_LIMIT: u32 = 150;
 /// Ohne gültigen Ton nach 5 s: gestört.
 const BROKEN_AFTER: u32 = 250;
 /// Wie weit ein Paket zu spät kommen darf.
@@ -175,9 +215,13 @@ impl Collect {
         }
     }
 
-    /// Vollständige Nachricht, sobald alle Teile da sind.
+    /// Vollständige Nachricht, sobald alle Teile da sind. Es zählt nur, was
+    /// [`split`] genau so erzeugt; alles andere wird verworfen.
     fn add(&mut self, load: &[u8]) -> Option<Vec<u8>> {
-        let (head, data) = (load.get(..HEAD)?, load.get(HEAD..)?);
+        if load.len() != FRAME || load[..8] != MAGIC {
+            return None;
+        }
+        let (head, data) = load.split_at(HEAD);
         if head[8] != self.kind || head[9..17] != self.from {
             return None;
         }
@@ -186,13 +230,21 @@ impl Collect {
             usize::from(head[18]),
             usize::from(head[19]),
         );
-        if n == 0 || n > PARTS_MAX || i >= n {
+        if n == 0 || n > PARTS_MAX || i >= n || len == 0 || len > PART {
             return None;
         }
-        if self.parts.len() != n {
-            self.parts = vec![None; n];
+        // Nur das letzte Teil darf kürzer sein, dahinter stehen Nullen.
+        if (i + 1 < n && len != PART) || data[len..].iter().any(|b| *b != 0) {
+            return None;
         }
-        self.parts[i] = Some(data.get(..len)?.to_vec());
+        // Das erste Teil legt die Anzahl fest.
+        if self.parts.is_empty() {
+            self.parts = vec![None; n];
+        } else if self.parts.len() != n {
+            return None;
+        }
+        // Ein abweichendes Duplikat ersetzt nichts.
+        self.parts[i].get_or_insert_with(|| data[..len].to_vec());
         self.parts
             .iter()
             .cloned()
@@ -285,6 +337,8 @@ struct Attempt {
 
 struct Secured {
     code: String,
+    /// Vom Nutzer bestätigt.
+    verified: bool,
     sealer: Sealer,
     opener: Opener,
     /// Letzte Nachricht von R; wiederholt, bis I verschlüsselt antwortet.
@@ -300,6 +354,7 @@ enum State {
     Attempt(Box<Attempt>),
     Secured(Box<Secured>),
     Failed,
+    Mismatch,
 }
 
 /// Inhalt eines empfangenen Tonpakets.
@@ -329,12 +384,16 @@ pub enum Outgoing {
 /// Verschlüsselung eines Gesprächs.
 pub struct Secure {
     state: State,
-    /// Kein unverschlüsselter Ton vom Mikrofon, auch nicht nach einem
-    /// Fehlschlag.
+    /// Schon während der Anfrage kein Ton vom Mikrofon.
     required: bool,
-    /// Kennung der Gegenseite im letzten Versuch: Verspätete Pakete davon
-    /// beginnen keinen neuen.
-    last_peer: Option<Id>,
+    /// Nur wegen [`Rule::Unknown`] begonnen.
+    unsure: bool,
+    /// Es gab in diesem Gespräch einen eigenen Versuch.
+    tried: bool,
+    /// Offene Anfrage der Gegenseite: Takte seit der letzten Kennung.
+    asked: Option<u32>,
+    /// Der Nutzer hat abgelehnt: in diesem Gespräch nicht mehr fragen.
+    declined: bool,
 }
 
 impl Default for Secure {
@@ -348,46 +407,113 @@ impl Secure {
         Secure {
             state: State::Off,
             required: false,
-            last_peer: None,
+            unsure: false,
+            tried: false,
+            asked: None,
+            declined: false,
         }
     }
 
     pub fn state(&self) -> E2e {
         match &self.state {
+            State::Off if self.asked.is_some() => E2e::Asked,
             State::Off => E2e::Off,
-            State::Attempt(_) => E2e::Pending,
+            State::Attempt(_) => E2e::Pending { held: self.held() },
             State::Secured(s) if s.quiet >= BROKEN_AFTER => E2e::Broken {
                 code: s.code.clone(),
             },
             // R weiß erst mit dem ersten Paket, dass I so weit ist.
-            State::Secured(s) if !s.heard => E2e::Pending,
+            State::Secured(s) if !s.heard => E2e::Pending { held: true },
             State::Secured(s) => E2e::Active {
                 code: s.code.clone(),
+                verified: s.verified,
             },
-            State::Failed => E2e::Failed {
-                waiting: self.required,
-            },
+            State::Failed => E2e::Failed,
+            State::Mismatch => E2e::Mismatch,
         }
     }
 
-    /// Verschlüsselung anfragen. `required`: Bis sie steht, bleibt das
-    /// Mikrofon aus.
+    /// Geht gerade kein unverschlüsselter Ton hinaus? Gilt auch für
+    /// Tastentöne, die sich nicht verschlüsseln lassen.
+    pub fn held(&self) -> bool {
+        match &self.state {
+            State::Off => false,
+            State::Attempt(a) => self.required || !matches!(a.step, Step::Hello),
+            State::Secured(_) | State::Failed | State::Mismatch => true,
+        }
+    }
+
+    /// Verschlüsselung verlangen oder einer Anfrage zustimmen. `required`:
+    /// Schon bis zur Antwort der Gegenseite bleibt das Mikrofon aus.
     pub fn request(&mut self, required: bool) {
+        self.unsure = false;
+        self.start(required);
+    }
+
+    /// Vorgabe des Kontakts. Eine Pflicht gilt auch, wenn sie erst im
+    /// Gespräch bekannt wird; `Open` nimmt nur ein `Unknown` zurück.
+    pub fn rule(&mut self, rule: Rule) {
+        match rule {
+            Rule::Required => self.request(true),
+            Rule::Unknown => {
+                self.start(true);
+                self.unsure = true;
+            }
+            Rule::Open if self.unsure => {
+                self.unsure = false;
+                // Ein begonnener Austausch läuft weiter.
+                if match &self.state {
+                    State::Attempt(a) => matches!(a.step, Step::Hello),
+                    State::Failed => true,
+                    _ => false,
+                } {
+                    self.release();
+                }
+            }
+            Rule::Open => {}
+        }
+    }
+
+    fn start(&mut self, required: bool) {
         match self.state {
             State::Off | State::Failed => {
-                self.required |= required;
+                self.required = required || self.held();
+                self.asked = None;
+                self.tried = true;
                 self.state = Self::attempt().map_or(State::Failed, State::Attempt);
             }
             State::Attempt(_) => self.required |= required,
-            State::Secured(_) => {}
+            State::Secured(_) | State::Mismatch => {}
         }
     }
 
-    /// Der Nutzer spricht nach einem Fehlschlag unverschlüsselt weiter.
+    /// Der Nutzer spricht bewusst unverschlüsselt weiter, auch wenn noch
+    /// keine Antwort da ist. Einmal verschlüsselt, geht das nicht mehr.
     pub fn release(&mut self) {
-        if matches!(self.state, State::Failed) {
+        if matches!(self.state, State::Failed | State::Attempt(_)) {
             self.required = false;
+            self.unsure = false;
             self.state = State::Off;
+        }
+    }
+
+    /// Anfrage der Gegenseite ablehnen.
+    pub fn decline(&mut self) {
+        self.asked = None;
+        self.declined = true;
+    }
+
+    /// Ergebnis des Vergleichs. `code` ist der angezeigte: Eine Antwort auf
+    /// einen anderen zählt nicht.
+    pub fn compared(&mut self, code: &str, same: bool) {
+        if let State::Secured(s) = &mut self.state
+            && s.code == code
+        {
+            if same {
+                s.verified = true;
+            } else {
+                self.state = State::Mismatch;
+            }
         }
     }
 
@@ -403,19 +529,28 @@ impl Secure {
     /// Einmal je Takt, in dem gesendet wird. `load`: Ton des Mikrofons.
     /// `expect`: Die Gegenseite sendet zurzeit Ton.
     pub fn send(&mut self, codec: Codec, load: &[u8], expect: bool) -> Outgoing {
+        let held = self.held();
         match &mut self.state {
-            State::Off => Outgoing::Clear,
-            State::Failed if self.required => Outgoing::Silence,
-            State::Failed => Outgoing::Clear,
+            State::Off => {
+                // Eine Anfrage der Gegenseite lässt den Ton unverändert.
+                self.asked = self.asked.map(|t| t + 1).filter(|t| *t < ASKED_LIMIT);
+                Outgoing::Clear
+            }
+            State::Failed | State::Mismatch => Outgoing::Silence,
             State::Attempt(a) => {
                 let at = a.age;
                 a.age += 1;
-                if at >= GIVE_UP {
+                let (limit, every) = match a.step {
+                    Step::Hello if !held => (ASK_LIMIT, HELLO_CLEAR),
+                    Step::Hello => (ASK_LIMIT, HELLO_EVERY),
+                    _ => (GIVE_UP, HELLO_EVERY),
+                };
+                if at >= limit {
                     self.state = State::Failed;
                     return Outgoing::Silence;
                 }
                 let greet = matches!(a.step, Step::Hello | Step::Offer(_) | Step::Accept { .. });
-                if greet && at.is_multiple_of(HELLO_EVERY) {
+                if greet && at.is_multiple_of(every) {
                     return Outgoing::Packet(hello(codec, &a.id));
                 }
                 // Um einen Takt versetzt, damit Kennung und Teile sich nicht
@@ -423,10 +558,10 @@ impl Secure {
                 if let Some(p) = pick(&a.repeat, at) {
                     return Outgoing::Packet(p);
                 }
-                if matches!(a.step, Step::Hello) && !self.required {
-                    Outgoing::Clear
-                } else {
+                if held {
                     Outgoing::Silence
+                } else {
+                    Outgoing::Clear
                 }
             }
             State::Secured(s) => {
@@ -451,6 +586,9 @@ impl Secure {
     }
 
     pub fn receive(&mut self, codec: Codec, load: &[u8]) -> Received {
+        if matches!(self.state, State::Mismatch) {
+            return Received::Drop;
+        }
         if let State::Secured(s) = &mut self.state {
             return match s.opener.open(load) {
                 Some((n, pcm)) => {
@@ -472,25 +610,29 @@ impl Secure {
         match &self.state {
             // Die Gegenseite sendet jetzt Stille oder schon Verschlüsseltes.
             State::Attempt(a) if !matches!(a.step, Step::Hello) => Received::Drop,
+            // Hier abgebrochen, dort schon verschlüsselt: Das wäre lautes
+            // Rauschen. Gewöhnlicher Ton hat ganze Blöcke von 10 ms.
+            _ if self.tried && !load.len().is_multiple_of(FRAME / 2) => Received::Drop,
             _ => Received::Clear,
         }
     }
 
     /// Kennung der Gegenseite.
     fn greeted(&mut self, peer: Id) {
-        if matches!(self.state, State::Off | State::Failed) && self.last_peer != Some(peer) {
-            // Die Gegenseite fragt: ohne Rückfrage mitmachen, denn es wird nur
-            // sicherer.
-            self.state = Self::attempt().map_or(State::Failed, State::Attempt);
+        if matches!(self.state, State::Off) {
+            if !self.declined {
+                self.asked = Some(0);
+            }
+            return;
         }
         let State::Attempt(a) = &mut self.state else {
             return;
         };
-        // Die eigene Kennung kommt zurück (Echotest): keine Gegenseite.
+        // Die eigene Kennung kommt zurück (Echotest): keine Gegenseite. Die
+        // erste fremde gilt für den ganzen Versuch.
         if !matches!(a.step, Step::Hello) || peer == a.id {
             return;
         }
-        self.last_peer = Some(peer);
         a.age = 0;
         if a.id < peer {
             a.step = Step::Offer(Collect::new(2, peer));
@@ -602,6 +744,7 @@ fn code(own: Sas, theirs: Curve25519PublicKey, i: &Id, r: &Id, msgs: [&[u8]; 3])
 fn secured(code: String, sealer: Sealer, opener: Opener) -> Secured {
     Secured {
         code,
+        verified: false,
         sealer,
         opener,
         repeat: Vec::new(),
@@ -732,7 +875,7 @@ mod tests {
 
     fn code_of(s: &Secure) -> String {
         match s.state() {
-            E2e::Active { code } => code,
+            E2e::Active { code, .. } => code,
             s => panic!("nicht verschlüsselt: {s:?}"),
         }
     }
@@ -740,7 +883,8 @@ mod tests {
     fn pair() -> (Secure, Secure) {
         let (mut a, mut b) = (Secure::new(), Secure::new());
         a.request(false);
-        for _ in 0..60 {
+        b.request(false);
+        for _ in 0..120 {
             step(&mut a, &mut b, |_, p| Some(p));
         }
         (a, b)
@@ -763,7 +907,7 @@ mod tests {
         }
     }
 
-    /// Nur eine Seite fragt; beide haben danach denselben Code. Beide Rollen
+    /// Beide haben denselben Code. Beide Rollen
     /// kommen vor (zufällige Kennungen).
     #[test]
     fn beide_haben_denselben_code() {
@@ -792,6 +936,7 @@ mod tests {
         for seed in 0..20u32 {
             let (mut a, mut b) = (Secure::new(), Secure::new());
             a.request(true);
+            b.request(true);
             let mut n = seed;
             for _ in 0..350 {
                 step(&mut a, &mut b, |_, p| {
@@ -803,14 +948,16 @@ mod tests {
         }
     }
 
-    /// Gewöhnliches Telefon: kein Rauschen, danach klares Ergebnis.
+    /// Gewöhnliches Telefon: kein Rauschen, danach klares Ergebnis. Auch nach
+    /// einer freiwilligen Anfrage gibt es kein Ausweichen von selbst.
     #[test]
     fn gegenseite_kann_es_nicht() {
         for required in [false, true] {
             let mut a = Secure::new();
             a.request(required);
+            assert_eq!(a.state(), E2e::Pending { held: required });
             let v = voice();
-            for _ in 0..=GIVE_UP {
+            for _ in 0..=ASK_LIMIT {
                 match a.send(C, &v, true) {
                     Outgoing::Clear => assert!(!required, "Mikrofon trotz Pflicht"),
                     Outgoing::Silence => {}
@@ -820,13 +967,256 @@ mod tests {
                 }
                 assert_eq!(a.receive(C, &v), Received::Clear);
             }
-            assert_eq!(a.state(), E2e::Failed { waiting: required });
-            let after = a.send(C, &v, true);
-            assert_eq!(after == Outgoing::Silence, required);
+            for _ in 0..100 {
+                assert_eq!(a.state(), E2e::Failed);
+                assert_eq!(a.send(C, &v, true), Outgoing::Silence);
+            }
+            // Ein neuer Versuch schaltet das Mikrofon nicht wieder ein.
+            a.request(false);
+            assert_eq!(a.state(), E2e::Pending { held: true });
+            assert_ne!(a.send(C, &v, true), Outgoing::Clear);
             a.release();
             assert_eq!(a.state(), E2e::Off);
             assert_eq!(a.send(C, &v, true), Outgoing::Clear);
         }
+    }
+
+    /// Ein gestörter Austausch nach einer freiwilligen Anfrage: Stille, bis
+    /// der Nutzer entscheidet.
+    #[test]
+    fn gestoert_bleibt_still() {
+        let (mut failed, v) = (0, voice());
+        for kind in 2..=4u8 {
+            let (mut a, mut b) = (Secure::new(), Secure::new());
+            a.request(false);
+            b.request(false);
+            for _ in 0..2 * GIVE_UP {
+                step(&mut a, &mut b, |_, mut p| {
+                    if p.starts_with(&MAGIC) && p[8] == kind {
+                        p[HEAD + 40] ^= 1;
+                    }
+                    Some(p)
+                });
+            }
+            for s in [&mut a, &mut b] {
+                if s.state() == E2e::Failed {
+                    failed += 1;
+                    assert_eq!(s.send(C, &v, true), Outgoing::Silence);
+                    s.release();
+                    assert_eq!(s.send(C, &v, true), Outgoing::Clear);
+                } else {
+                    assert_ne!(s.send(C, &v, true), Outgoing::Clear);
+                }
+            }
+        }
+        assert!(failed >= 3, "{failed}");
+    }
+
+    /// Fremde Kennungen, auch ständig neue, ändern ohne Zustimmung nichts am
+    /// eigenen Ton und beginnen keinen Austausch.
+    #[test]
+    fn fremde_anfrage_aendert_nichts() {
+        let (mut s, v) = (Secure::new(), voice());
+        for n in 0..500u64 {
+            s.receive(C, &hello(C, &n.to_be_bytes()));
+            for p in split(2 + (n % 3) as u8, &n.to_be_bytes(), &[7; 96]) {
+                s.receive(C, &p);
+            }
+            assert_eq!(s.state(), E2e::Asked);
+            assert_eq!(s.send(C, &v, true), Outgoing::Clear);
+            assert_eq!(s.receive(C, &v), Received::Clear);
+        }
+        // Die Anfrage erlischt von selbst.
+        for _ in 0..ASKED_LIMIT {
+            assert_eq!(s.send(C, &v, true), Outgoing::Clear);
+        }
+        assert_eq!(s.state(), E2e::Off);
+        // Abgelehnt: keine weitere Rückfrage in diesem Gespräch.
+        s.receive(C, &hello(C, &[1; 8]));
+        s.decline();
+        s.receive(C, &hello(C, &[2; 8]));
+        assert_eq!(s.state(), E2e::Off);
+        // Je eigener Anfrage ein Versuch; danach beginnt keine Kennung einen
+        // neuen.
+        s.request(false);
+        s.receive(C, &hello(C, &[0xff; 8]));
+        for n in 0..=u64::from(GIVE_UP) {
+            s.receive(C, &hello(C, &n.to_be_bytes()));
+            s.send(C, &v, true);
+        }
+        assert_eq!(s.state(), E2e::Failed);
+        s.receive(C, &hello(C, &[3; 8]));
+        assert_eq!(s.state(), E2e::Failed);
+        assert_eq!(s.send(C, &v, true), Outgoing::Silence);
+    }
+
+    /// Zustimmen genügt: Die Gegenseite fragt noch.
+    #[test]
+    fn anfrage_und_zustimmung() {
+        let (mut a, mut b) = (Secure::new(), Secure::new());
+        a.request(false);
+        for _ in 0..200 {
+            step(&mut a, &mut b, |_, p| Some(p));
+        }
+        assert_eq!(a.state(), E2e::Pending { held: false });
+        assert_eq!(b.state(), E2e::Asked);
+        b.request(false);
+        for _ in 0..120 {
+            step(&mut a, &mut b, |_, p| Some(p));
+        }
+        assert_eq!(code_of(&a), code_of(&b));
+    }
+
+    /// Was für den Kontakt gilt: Unbekannt hält das Mikrofon an, eine spät
+    /// erkannte Pflicht wird nicht abgeschwächt.
+    #[test]
+    fn vorgabe_des_kontakts() {
+        let v = voice();
+        let silent = |s: &mut Secure| {
+            (0..50).all(|_| match s.send(C, &v, true) {
+                Outgoing::Clear => false,
+                Outgoing::Silence => true,
+                Outgoing::Packet(p) => read_hello(C, &p).is_some(),
+            })
+        };
+        // Unbekannt, dann frei: auch nach einem Fehlschlag wieder Ton.
+        for wait in [0, 2 * ASK_LIMIT] {
+            let mut s = Secure::new();
+            s.rule(Rule::Unknown);
+            assert!(silent(&mut s) && s.state().held());
+            for _ in 0..wait {
+                s.send(C, &v, true);
+            }
+            assert_eq!(s.state() == E2e::Failed, wait > 0);
+            s.rule(Rule::Open);
+            assert_eq!(s.state(), E2e::Off);
+            assert_eq!(s.send(C, &v, true), Outgoing::Clear);
+        }
+        // Unbekannt, dann Pflicht; `Open` nimmt sie nicht zurück.
+        let mut s = Secure::new();
+        s.rule(Rule::Unknown);
+        s.rule(Rule::Required);
+        s.rule(Rule::Open);
+        s.request(false);
+        assert!(silent(&mut s));
+        assert_eq!(s.state(), E2e::Pending { held: true });
+        // Gesperrt bewusst ohne gesprochen, danach Pflicht erkannt.
+        let mut s = Secure::new();
+        s.rule(Rule::Unknown);
+        s.release();
+        assert_eq!(s.send(C, &v, true), Outgoing::Clear);
+        s.rule(Rule::Required);
+        assert!(silent(&mut s));
+        // Eine Anfrage des Nutzers hebt `Open` nicht auf.
+        let mut s = Secure::new();
+        s.rule(Rule::Unknown);
+        s.request(false);
+        s.rule(Rule::Open);
+        assert!(silent(&mut s));
+    }
+
+    /// Erst die Bestätigung macht aus „verschlüsselt“ „geprüft“. Bis dahin
+    /// läuft der verschlüsselte Ton, auch bei Pflicht: Der Code wird
+    /// vorgelesen.
+    #[test]
+    fn code_bestaetigen() {
+        let (mut a, mut b) = (Secure::new(), Secure::new());
+        a.rule(Rule::Required);
+        b.rule(Rule::Required);
+        for _ in 0..120 {
+            step(&mut a, &mut b, |_, p| Some(p));
+        }
+        let code = code_of(&a);
+        let state = |verified| E2e::Active {
+            code: code.clone(),
+            verified,
+        };
+        assert_eq!(a.state(), state(false));
+        assert!(matches!(a.send(C, &voice(), true), Outgoing::Packet(_)));
+        // Eine Antwort auf einen anderen Code zählt nicht.
+        a.compared("1 2 3", true);
+        a.compared("1 2 3", false);
+        assert_eq!(a.state(), state(false));
+        a.compared(&code, true);
+        assert_eq!(a.state(), state(true));
+        assert_eq!(b.state(), state(false));
+    }
+
+    /// Abweichender Code: kein Ton mehr hinaus oder herein, endgültig.
+    #[test]
+    fn code_weicht_ab() {
+        let (mut a, mut b) = pair();
+        let code = code_of(&a);
+        a.compared(&code, false);
+        for _ in 0..3 {
+            assert_eq!(a.state(), E2e::Mismatch);
+            assert_eq!(a.send(C, &voice(), true), Outgoing::Silence);
+            let Outgoing::Packet(p) = b.send(C, &voice(), true) else {
+                panic!()
+            };
+            assert_eq!(a.receive(C, &p), Received::Drop);
+            assert_eq!(a.receive(C, &voice()), Received::Drop);
+            a.release();
+            a.request(false);
+            a.rule(Rule::Open);
+            a.compared(&code, true);
+        }
+    }
+
+    /// Bricht nur eine Seite ab, hört sie den verschlüsselten Ton der anderen
+    /// nicht als Rauschen.
+    #[test]
+    fn einseitiger_abbruch_ohne_rauschen() {
+        let (_, mut b) = pair();
+        let mut a = Secure::new();
+        a.request(false);
+        a.release();
+        for _ in 0..300 {
+            let Outgoing::Packet(p) = b.send(C, &voice(), true) else {
+                panic!()
+            };
+            assert_eq!(a.receive(C, &p), Received::Drop);
+        }
+        assert_eq!(a.receive(C, &voice()), Received::Clear);
+    }
+
+    /// Nur was [`split`] erzeugt, wird zusammengesetzt.
+    #[test]
+    fn teile_streng_geprueft() {
+        let from = [5; 8];
+        let body: Vec<u8> = (0..200u8).collect();
+        let good = split(3, &from, &body);
+        assert_eq!(good.len(), 2);
+        let feed = |parts: &[Vec<u8>]| {
+            let mut c = Collect::new(3, from);
+            parts.iter().fold(None, |done, p| c.add(p).or(done))
+        };
+        let with = |i: usize, f: &dyn Fn(&mut Vec<u8>)| {
+            let mut v = good.clone();
+            f(&mut v[i]);
+            v
+        };
+        assert_eq!(feed(&good), Some(body.clone()));
+        let bad: [(&str, Vec<Vec<u8>>); 11] = [
+            ("zu kurz", with(1, &|p| p.truncate(FRAME - 1))),
+            ("zu lang", with(1, &|p| p.push(0))),
+            ("len > PART", with(0, &|p| p[19] = PART as u8 + 1)),
+            ("len = 0", with(1, &|p| p[19] = 0)),
+            ("kurzes Teil in der Mitte", with(0, &|p| p[19] -= 1)),
+            ("Reste hinter dem Ende", with(1, &|p| p[FRAME - 1] = 1)),
+            ("andere Anzahl", with(1, &|p| p[18] = 3)),
+            ("zu viele Teile", with(1, &|p| p[18] = PARTS_MAX as u8 + 1)),
+            ("Nummer außerhalb", with(1, &|p| p[17] = 2)),
+            ("anderer Absender", with(1, &|p| p[9] ^= 1)),
+            ("andere Art", with(1, &|p| p[8] = 4)),
+        ];
+        for (what, parts) in bad {
+            assert_eq!(feed(&parts), None, "{what}");
+        }
+        // Ein abweichendes Duplikat ersetzt das erste nicht.
+        let mut twice = with(0, &|p| p[HEAD] ^= 1);
+        twice.insert(0, good[0].clone());
+        assert_eq!(feed(&twice), Some(body));
     }
 
     /// Echotest: Die eigene Kennung ist keine Gegenseite.
@@ -834,12 +1224,12 @@ mod tests {
     fn eigenes_echo() {
         let mut a = Secure::new();
         a.request(false);
-        for _ in 0..=GIVE_UP {
+        for _ in 0..=ASK_LIMIT {
             if let Outgoing::Packet(p) = a.send(C, &voice(), true) {
                 a.receive(C, &p);
             }
         }
-        assert_eq!(a.state(), E2e::Failed { waiting: false });
+        assert_eq!(a.state(), E2e::Failed);
     }
 
     /// Umgewandelter Ton (A-law → µ-law → A-law): Die leise Kennung übersteht
@@ -849,14 +1239,15 @@ mod tests {
     fn server_wandelt_um() {
         let (mut a, mut b) = (Secure::new(), Secure::new());
         a.request(false);
+        b.request(false);
         let u = Codec::Pcmu;
         for _ in 0..2 * GIVE_UP {
             step(&mut a, &mut b, |_, p| {
                 Some(C.encode(&u.decode(&u.encode(&C.decode(&p)))))
             });
         }
-        assert_eq!(a.state(), E2e::Failed { waiting: false });
-        assert_eq!(b.state(), E2e::Failed { waiting: false });
+        assert_eq!(a.state(), E2e::Failed);
+        assert_eq!(b.state(), E2e::Failed);
     }
 
     /// Ein Server, der mit beiden Seiten eigene Schlüssel aushandelt, fällt
@@ -865,9 +1256,10 @@ mod tests {
     fn server_schaltet_sich_dazwischen() {
         let (mut a, mut b) = (Secure::new(), Secure::new());
         let (mut to_a, mut to_b) = (Secure::new(), Secure::new());
-        a.request(false);
-        to_b.request(false);
-        for _ in 0..60 {
+        for s in [&mut a, &mut b, &mut to_a, &mut to_b] {
+            s.request(false);
+        }
+        for _ in 0..120 {
             step(&mut a, &mut to_a, |_, p| Some(p));
             step(&mut to_b, &mut b, |_, p| Some(p));
         }
@@ -882,7 +1274,8 @@ mod tests {
             for at in [0, 31, 32, 63, 64, 95, 120] {
                 let (mut a, mut b) = (Secure::new(), Secure::new());
                 a.request(false);
-                for _ in 0..60 {
+                b.request(false);
+                for _ in 0..120 {
                     step(&mut a, &mut b, |_, mut p| {
                         if p.starts_with(&MAGIC) && p[8] == kind && p[17] == 0 {
                             p[HEAD + at] ^= 1;
@@ -890,9 +1283,10 @@ mod tests {
                         Some(p)
                     });
                 }
-                if let (E2e::Active { code: x }, E2e::Active { code: y }) = (a.state(), b.state()) {
-                    // Gleich nur bei Füllbytes hinter der Nachricht.
-                    assert_eq!(x == y, kind == 2 && at >= 96, "{kind}/{at}");
+                if let (E2e::Active { code: x, .. }, E2e::Active { code: y, .. }) =
+                    (a.state(), b.state())
+                {
+                    assert_ne!(x, y, "{kind}/{at}");
                 }
             }
         }
@@ -938,34 +1332,64 @@ mod tests {
         assert_eq!(code_of(&b), code);
     }
 
-    /// Beliebige Pakete führen nie zu Absturz oder Verschlüsselung.
+    /// Begrenztes Fuzzing: Veränderte echte und beliebige Pakete in jedem
+    /// Schritt führen nie zu Absturz, lesbarem Ton nach einer Pflicht oder
+    /// einer Verschlüsselung mit gleichem Code trotz fremder Schlüssel.
     #[test]
     fn beliebige_eingaben() {
-        let mut n = 1u32;
+        let mut n = 1u64;
         let mut next = || {
-            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            (n >> 16) as u8
+            // xorshift64: wiederholbar.
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            (n >> 24) as usize
         };
-        for round in 0..300 {
-            let mut s = Secure::new();
-            s.request(false);
-            // Kennungen beider Ordnungen: beide Rollen.
-            let peer = if round % 2 == 0 { [0; 8] } else { [0xff; 8] };
-            s.receive(C, &hello(C, &peer));
-            for _ in 0..20 {
-                let len = usize::from(next()) * 2;
-                let mut p: Vec<u8> = (0..len).map(|_| next()).collect();
-                if p.len() > HEAD && next() % 4 != 0 {
-                    p[..8].copy_from_slice(&MAGIC);
-                    p[8] = 2 + next() % 3;
-                    p[9..17].copy_from_slice(&peer);
-                    p[17] = 0;
-                    p[18] = 1;
+        let v = voice();
+        for round in 0..400 {
+            let (mut a, mut b) = (Secure::new(), Secure::new());
+            a.request(true);
+            b.request(true);
+            let mut seen: Vec<Vec<u8>> = vec![hello(C, &[0; 8])];
+            for _ in 0..80 {
+                step(&mut a, &mut b, |_, p| {
+                    if p.starts_with(&MAGIC) || read_hello(C, &p).is_some() {
+                        seen.push(p.clone());
+                    }
+                    // Manche Runden ganz ohne echten Austausch.
+                    (round % 3 != 0).then_some(p)
+                });
+                for s in [&mut a, &mut b] {
+                    let mut p = match next() % 4 {
+                        0 => (0..next() % 400).map(|_| next() as u8).collect(),
+                        _ => seen[next() % seen.len()].clone(),
+                    };
+                    for _ in 0..next() % 4 {
+                        if !p.is_empty() {
+                            // Bevorzugt der Kopf.
+                            let end = if next() % 2 == 0 { HEAD } else { p.len() };
+                            let at = next() % end.min(p.len());
+                            p[at] = next() as u8;
+                        }
+                    }
+                    if next() % 8 == 0 {
+                        p.truncate(next() % (p.len() + 1));
+                    }
+                    s.receive(C, &p);
+                    assert_ne!(s.send(C, &v, true), Outgoing::Clear);
+                    if let State::Attempt(x) = &s.state
+                        && let Step::Offer(c)
+                        | Step::Accept { collect: c, .. }
+                        | Step::Reveal { collect: c, .. } = &x.step
+                    {
+                        assert!(c.parts.len() <= PARTS_MAX);
+                        assert!(c.parts.iter().flatten().all(|p| p.len() <= PART));
+                    }
                 }
-                s.receive(C, &p);
-                s.send(C, &voice(), true);
             }
-            assert!(!matches!(s.state(), E2e::Active { .. }));
+            if round % 3 == 0 {
+                assert!(!matches!(a.state(), E2e::Active { .. }));
+            }
         }
     }
 }

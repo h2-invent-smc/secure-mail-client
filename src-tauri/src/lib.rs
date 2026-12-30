@@ -780,6 +780,8 @@ pub fn run() {
             phone::phone_key,
             phone::phone_secure,
             phone::phone_unsecured,
+            phone::phone_e2e_decline,
+            phone::phone_e2e_compared,
             phone::phone_contact_e2e_get,
             phone::phone_contact_e2e_set,
             phone::phone_dial,
