@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-file-view"
+description = "Enables the chat_file_view command without any pre-configured scope."
+commands.allow = ["chat_file_view"]
+
+[[permission]]
+identifier = "deny-chat-file-view"
+description = "Denies the chat_file_view command without any pre-configured scope."
+commands.deny = ["chat_file_view"]

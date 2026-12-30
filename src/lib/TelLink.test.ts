@@ -22,7 +22,7 @@ vi.mock("./api", async (orig) => {
     onPhoneState: vi.fn(async () => () => {}),
     onPhoneEnded: vi.fn(async () => () => {}),
     onPhoneHistory: vi.fn(async () => () => {}),
-    phoneStatus: vi.fn(async () => ({ configured: true, account: true, registration: { state: "online" }, call: null })),
+    phoneStatus: vi.fn(async () => ({ enabled: true, configured: true, account: true, registration: { state: "online" }, call: null })),
     phoneContacts: vi.fn(async () => []),
     phoneHistory: vi.fn(async () => []),
     phoneDial: vi.fn(async () => {}),

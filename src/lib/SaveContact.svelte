@@ -1,8 +1,8 @@
 <script lang="ts">
-  // „Kontakt speichern“ aus dem Kopf einer Nachricht oder der Anrufliste:
+  // „Kontakt speichern“ aus dem Kopf einer Nachricht, der Anrufliste oder dem Chat:
   // vorausgefülltes Formular. Mit E-Mail-Adresse Prüfung auf vorhandene
   // Kontakte (Dublette) und Angebot, den vorhandenen zu aktualisieren; mit
-  // Rufnummer wahlweise zu einem vorhandenen Kontakt hinzufügen.
+  // Rufnummer oder Matrix-Adresse wahlweise zu einem vorhandenen Kontakt hinzufügen.
   // Name, Adresse und Nummer sind fremde Eingaben; geprüft und gespeichert
   // wird im Kern.
   import { onMount } from "svelte";
@@ -13,6 +13,7 @@
     name,
     email = "",
     number = "",
+    chat = "",
     onsaved = () => {},
     onclose,
   }: {
@@ -21,6 +22,8 @@
     email?: string;
     /** Rufnummer aus der Anrufliste. */
     number?: string;
+    /** Matrix-Adresse aus dem Chat. */
+    chat?: string;
     onsaved?: () => void;
     onclose: () => void;
   } = $props();
@@ -38,7 +41,7 @@
   let org = $state("");
   let phone = $state("");
   let phoneKind = $state<api.EntryKind>("cell");
-  /** Rufnummer: neuer Kontakt oder zu einem vorhandenen. */
+  /** Rufnummer oder Matrix-Adresse: neuer Kontakt oder zu einem vorhandenen. */
   let target = $state<"new" | "existing">("new");
   let contacts = $state<api.ContactRow[]>([]);
   let query = $state("");
@@ -70,7 +73,7 @@
       books = all.filter((c) => c.kind === "addressbook" && c.enabled && !c.readonly);
       bookId = books[0]?.id ?? null;
       if (email) matches = await api.davContactsWithEmail(email);
-      if (number) contacts = (await api.davContacts()).filter((c) => books.some((b) => b.id === c.collectionId));
+      if (number || chat) contacts = (await api.davContacts()).filter((c) => books.some((b) => b.id === c.collectionId));
     } catch (e) {
       error = api.errorText(e);
     } finally {
@@ -86,6 +89,7 @@
       emails: address.trim() ? [{ kind: "other", value: address.trim() }] : [],
       phones: phone.trim() ? [{ kind: phoneKind, value: phone.trim() }] : [],
       note: "",
+      ...(chat ? { chats: [chat] } : {}),
     };
   }
 
@@ -127,6 +131,7 @@
         emails: s.emails,
         phones: p && !s.phones.some((x) => plain(x.value) === plain(p)) ? [...s.phones, { kind: phoneKind, value: p }] : s.phones,
         note: s.note,
+        ...(chat && !s.chats?.includes(chat) ? { chats: [...(s.chats ?? []), chat] } : {}),
       };
       const r = await api.davSaveContact(m.collectionId, m.id, merged);
       done(`Kontakt „${m.name}“ aktualisiert.`, r.outcome);
@@ -144,6 +149,10 @@
     }
   }
 </script>
+
+{#snippet chatField()}
+  <label>Matrix-Adresse <input value={chat} readonly data-testid="kontakt-matrix" /></label>
+{/snippet}
 
 {#snippet phoneFields()}
   <div class="pair2">
@@ -184,21 +193,21 @@
           {/each}
         </div>
       {/if}
-      {#if number && contacts.length > 0}
-        <div class="target" role="radiogroup" aria-label="Nummer speichern">
+      {#if (number || chat) && contacts.length > 0}
+        <div class="target" role="radiogroup" aria-label={chat ? "Adresse speichern" : "Nummer speichern"}>
           <label><input type="radio" value="new" bind:group={target} data-testid="ziel-neu" /> Neuer Kontakt</label>
           <label><input type="radio" value="existing" bind:group={target} data-testid="ziel-vorhanden" /> Zu vorhandenem Kontakt hinzufügen</label>
         </div>
       {/if}
       {#if target === "existing"}
-        {@render phoneFields()}
+        {#if chat}{@render chatField()}{:else}{@render phoneFields()}{/if}
         <label>Kontakt suchen <input type="search" bind:value={query} data-testid="kontakt-suche" /></label>
         {#if found.length === 0}<p class="hint">Keine Treffer.</p>{/if}
         <ul class="found" aria-label="Vorhandene Kontakte">
           {#each found.slice(0, MAX_FOUND) as c (c.id)}
             <li>
               <span class="who"><strong>{c.name || "(ohne Namen)"}</strong> <span class="hint">{bookName(c.collectionId)}</span></span>
-              <button type="button" class="small secondary" disabled={busy || !phone.trim()} aria-label={`Nummer bei ${c.name || "Kontakt ohne Namen"} speichern`} onclick={() => update(c)} data-testid="nummer-hinzufuegen">Hinzufügen</button>
+              <button type="button" class="small secondary" disabled={busy || (!chat && !phone.trim())} aria-label={`${chat ? "Adresse" : "Nummer"} bei ${c.name || "Kontakt ohne Namen"} speichern`} onclick={() => update(c)} data-testid="nummer-hinzufuegen">Hinzufügen</button>
             </li>
           {/each}
         </ul>
@@ -212,6 +221,7 @@
             <label>Vorname <input bind:value={given} maxlength="200" autofocus data-testid="kontakt-vorname" /></label>
             <label>Nachname <input bind:value={family} maxlength="200" data-testid="kontakt-nachname" /></label>
           </div>
+          {#if chat}{@render chatField()}{/if}
           <label>E-Mail <input type="email" bind:value={address} maxlength="254" data-testid="kontakt-email" /></label>
           <label>Organisation <input bind:value={org} maxlength="200" /></label>
           {#if number}{@render phoneFields()}{:else}<label>Telefon <input bind:value={phone} maxlength="100" /></label>{/if}

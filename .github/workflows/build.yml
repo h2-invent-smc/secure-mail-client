@@ -20,7 +20,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -139,3 +139,42 @@ jobs:
             !${{ matrix.bundle_dir }}/macos/
           if-no-files-found: error
           retention-days: 14
+
+  # Chat gegen einen echten Matrix-Server: zwei Nutzer, mehrere Geräte. Diese
+  # Tests sind sonst ausgelassen, weil sie einen Server brauchen.
+  matrix:
+    name: Chat mit Matrix-Server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust installieren
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - name: Rust-Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Feste Fassungen mit Prüfsummen, nur fertige Pakete: Beim Installieren
+      # läuft kein fremder Code.
+      - name: Synapse installieren und starten
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3.12 -m venv "$RUNNER_TEMP/synapse"
+          "$RUNNER_TEMP/synapse/bin/pip" install --quiet --require-hashes --only-binary :all: -r .github/synapse/requirements.txt
+          .github/synapse/start.sh "$RUNNER_TEMP/synapse/bin/python" "$RUNNER_TEMP/synapse-data" 18008
+
+      - name: Tests mit Matrix-Server
+        env:
+          SMC_MATRIX_TEST: 127.0.0.1:18008
+        run: cargo test -p chatkern --locked -- --include-ignored
+
+      - name: Protokoll des Servers
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/synapse-data/server.log"

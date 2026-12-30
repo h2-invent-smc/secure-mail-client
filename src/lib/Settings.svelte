@@ -23,6 +23,7 @@
   import Accounts from "./Accounts.svelte";
   import Keys from "./Keys.svelte";
   import MeetlingSettings from "./MeetlingSettings.svelte";
+  import ChatSettings from "./ChatSettings.svelte";
   import PhoneSettings from "./PhoneSettings.svelte";
   import DavAccounts from "./DavAccounts.svelte";
   import Notifications from "./Notifications.svelte";
@@ -32,7 +33,7 @@
 
   let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
 
-  type Tab = "konten" | "kalender" | "kontakte" | "meetling" | "telefon" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
+  type Tab = "konten" | "kalender" | "kontakte" | "meetling" | "telefon" | "chat" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
     { id: "konten", label: "Konten", icon: "user" },
     // #157: eigene Reiter für Kalender und Kontakte. Die Kalender- und
@@ -41,6 +42,7 @@
     { id: "kontakte", label: "Kontakte", icon: "contacts" },
     { id: "meetling", label: "Meetling", icon: "video" },
     { id: "telefon", label: "Telefon", icon: "phone" },
+    { id: "chat", label: "Chat", icon: "chat" },
     { id: "schluessel", label: "Schlüssel", icon: "key" },
     { id: "mitteilungen", label: "Mitteilungen", icon: "bell" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
@@ -182,6 +184,8 @@
         </div>
       {:else if tab === "telefon"}
         <PhoneSettings />
+      {:else if tab === "chat"}
+        <ChatSettings />
       {:else if tab === "mitteilungen"}
         <Notifications />
       {:else if tab === "schluessel"}

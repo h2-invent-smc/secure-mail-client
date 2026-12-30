@@ -250,6 +250,9 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         if targets.meetling && meetling_ok {
             meetling_ok = d.run(|c| autoconfig::release_meetling(c)).is_ok();
         }
+        if targets.switches {
+            let _ = d.run(|c| autoconfig::release_switches(c));
+        }
     }
     // Ergebnis ersetzt den Eintrag „begonnen“ (Protokoll liegt außerhalb
     // des Tresors und überdauert auch einen Tresor-Reset).
@@ -276,9 +279,11 @@ async fn run(app: &AppHandle, state: &Arc<AppState>, order: WipeOrder) -> Outcom
         complete = complete && token_removed && vault_deleted;
         crate::notify::forget(app);
         crate::phone::forget(app).await;
+        crate::chat::forget(app).await;
     } else {
         crate::notify::refresh(app);
         crate::phone::refresh(app).await;
+        crate::chat::refresh(app).await;
     }
     let logged = log(
         app,

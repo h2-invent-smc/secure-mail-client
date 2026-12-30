@@ -1,23 +1,36 @@
 <script lang="ts">
-  // Umschalter Mail / Kalender / Kontakte / Telefon oben in der Seitenleiste.
-  // Tastatur: Pfeiltasten im Umschalter, global Strg/⌘ + 1 bis 4.
-  // Am Reiter Telefon zeigt ein Punkt den Zustand der SIP-Anmeldung.
+  // Umschalter Mail / Kalender / Kontakte / Telefon / Chat oben in der
+  // Seitenleiste. Tastatur: Pfeiltasten im Umschalter, global Strg/⌘ + 1 bis 5.
+  // An Telefon und Chat zeigt ein Punkt den Zustand der Verbindung.
+  import { chat, chatState } from "./chatStore.svelte";
   import Icon from "./Icon.svelte";
   import StatusDot from "./StatusDot.svelte";
   import { phone, registrationStatus } from "./telephony.svelte";
 
-  export type Mode = "mail" | "calendar" | "contacts" | "phone";
+  export type Mode = "mail" | "calendar" | "contacts" | "phone" | "chat";
 
   let { mode, onmode }: { mode: Mode; onmode: (m: Mode) => void } = $props();
 
-  const items: { id: Mode; label: string; icon: string }[] = [
+  const ALL: { id: Mode; label: string; icon: string }[] = [
     { id: "mail", label: "Mail", icon: "mail" },
     { id: "calendar", label: "Kalender", icon: "calendar" },
     { id: "contacts", label: "Kontakte", icon: "contacts" },
     { id: "phone", label: "Telefon", icon: "phone" },
+    { id: "chat", label: "Chat", icon: "chat" },
   ];
 
-  const sip = $derived(phone.view.account ? registrationStatus(phone.view) : null);
+  // Ausgeschaltete Bereiche fehlen (Einstellungen → Telefon, Chat). Die Ziffer
+  // des Kürzels bleibt dabei gleich.
+  const items = $derived(
+    ALL.map((x, i) => ({ ...x, key: i + 1 })).filter((x) => (x.id !== "phone" || phone.view.enabled) && (x.id !== "chat" || chat.view.enabled)),
+  );
+  // Fünf Beschriftungen passen nicht nebeneinander: dann nur die gewählte.
+  const compact = $derived(items.length > 4);
+
+  const states = $derived<Partial<Record<Mode, { tone: "ok" | "wait" | "bad" | "neutral"; text: string }>>>({
+    ...(phone.view.account ? { phone: registrationStatus(phone.view) } : {}),
+    ...(chat.view.account ? { chat: chatState(chat.view) } : {}),
+  });
 
   function key(e: KeyboardEvent) {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
@@ -31,21 +44,23 @@
 </script>
 
 <div class="modes" role="tablist" aria-label="Bereich" tabindex="-1" onkeydown={key}>
-  {#each items as it, i (it.id)}
+  {#each items as it (it.id)}
+    {@const state = states[it.id]}
     <button
       type="button"
       role="tab"
       aria-selected={mode === it.id}
       tabindex={mode === it.id ? 0 : -1}
       data-mode={it.id}
-      title={`${it.label} (Strg/⌘ + ${i + 1})${it.id === "phone" && sip ? ` · ${sip.text}` : ""}`}
+      aria-label={compact ? it.label : undefined}
+      title={`${it.label} (Strg/⌘ + ${it.key})${state ? ` · ${state.text}` : ""}`}
       onclick={() => onmode(it.id)}
     >
       <span class="icon">
         <Icon name={it.icon} size="s" />
-        {#if it.id === "phone" && sip}<span class="state" data-testid="sip-punkt"><StatusDot tone={sip.tone} /></span>{/if}
+        {#if state}<span class="state" data-testid={it.id === "phone" ? "sip-punkt" : "chat-punkt"}><StatusDot tone={state.tone} /></span>{/if}
       </span>
-      <span>{it.label}</span>
+      {#if !compact || mode === it.id}<span>{it.label}</span>{/if}
     </button>
   {/each}
 </div>

@@ -57,7 +57,8 @@
       const list = await api.meetlingServers();
       if (list.length === 0) return off("Dein Meetling-Konto hat keinen Server für Konferenzen.");
       servers = list;
-      server = list[0]!.id;
+      // Bei mehreren wählt der Mensch, nie die Reihenfolge der Liste.
+      server = list.length === 1 ? list[0]!.id : "";
     } catch (e) {
       off(api.errorText(e));
     }
@@ -78,7 +79,11 @@
     creating = true;
     try {
       await ready;
-      if (!on || !server) return false;
+      if (!on) return false;
+      if (!server) {
+        error = "Bitte einen Meetling-Server wählen. Der Termin ist noch nicht gespeichert.";
+        return false;
+      }
       if (description.length > MAX_NOTE) {
         error = "Die Notiz ist zu lang für die Konferenzdaten. Bitte zuerst kürzen.";
         return false;
@@ -123,9 +128,10 @@
     >
       <Icon name={on ? "check" : "video"} size="s" /> Meetling-Konferenz
     </button>
-    {#if on && servers.length > 1}
+    {#if on && servers.length}
       <label>Meetling-Server
         <select bind:value={server} disabled={disabled || creating} data-testid="meetling-server">
+          {#if servers.length > 1}<option value="" disabled>Bitte wählen</option>{/if}
           {#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
         </select>
       </label>

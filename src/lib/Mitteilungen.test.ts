@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const start = { mail: true, mailLocked: true, reminders: true, remindersLocked: true, defaultAlarm: null };
+const start = { mail: true, mailLocked: true, reminders: true, remindersLocked: true, chat: true, chatLocked: true, defaultAlarm: null };
 
 vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();

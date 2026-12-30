@@ -1,9 +1,9 @@
-//! Systembenachrichtigungen: neue E-Mails und Terminerinnerungen.
+//! Systembenachrichtigungen: neue E-Mails, Terminerinnerungen und Chat.
 //!
 //! Entsperrt: neue Mail mit Absender und Betreff, Erinnerung mit Titel.
 //! Gesperrt (Entscheidung des Inhabers, AGENTS.md Abschnitt 8): nur
 //! „Neue E-Mail im Konto …“ und „Termin im Kalender … findet in x Minuten
-//! statt“. Dafür liegen außerhalb des Tresors, in `sperr-hinweise.json` im
+//! statt“ sowie „Neue Chat-Nachricht“. Dafür liegen außerhalb des Tresors, in `sperr-hinweise.json` im
 //! Konfigurationsordner der App (nur vom Kern geschrieben):
 //! - Kontoname, IMAP-Server, Benutzername und Name des Posteingangs,
 //! - Zeitpunkte der Erinnerungen der nächsten 7 Tage mit Kalendername.
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chatkern::alerts::{Alert, What};
 use mailkern::account::{Security, Server};
 use mailkern::credentials::CredentialKey;
 use mailkern::dav::ical;
@@ -59,6 +60,10 @@ pub struct NotifyPrefs {
     pub reminders: bool,
     /// Terminerinnerungen im gesperrten Zustand (ohne Titel).
     pub reminders_locked: bool,
+    /// Neue Chat-Nachrichten (entsperrt: Name und Text).
+    pub chat: bool,
+    /// Neue Chat-Nachrichten im gesperrten Zustand („Neue Chat-Nachricht“).
+    pub chat_locked: bool,
     /// Erinnerung für Termine ohne eigene: keine, 15 oder 60 Minuten vorher.
     pub default_alarm: Option<u32>,
 }
@@ -70,6 +75,8 @@ impl Default for NotifyPrefs {
             mail_locked: true,
             reminders: true,
             reminders_locked: true,
+            chat: true,
+            chat_locked: true,
             default_alarm: None,
         }
     }
@@ -264,6 +271,28 @@ pub fn locked_mail_text(account: &str) -> (String, String) {
         "Neue E-Mail".into(),
         format!("Neue E-Mail im Konto {}", short(account, 60)),
     )
+}
+
+/// Text für eine Chat-Nachricht (entsperrt).
+fn chat_text(a: &Alert) -> (String, String) {
+    let sender = short(&a.sender, 60);
+    match &a.what {
+        What::Invitation => (
+            "Einladung zum Chat".into(),
+            format!("{sender} lädt dich ein"),
+        ),
+        what => {
+            let title = match &a.place {
+                Some(p) => format!("{sender} in {}", short(p, 60)),
+                None => sender,
+            };
+            let body = match what {
+                What::Text(t) => short(t, 160),
+                _ => "Neue Nachricht".into(),
+            };
+            (title, body)
+        }
+    }
 }
 
 /// Anzeigename aus „Name <adresse>“.
@@ -751,6 +780,29 @@ pub fn new_mail(
     show_in_session(app, session, &title, &body);
 }
 
+/// Neue Chat-Nachricht, entsperrt.
+pub(crate) fn new_chat(app: &AppHandle, session: u64, a: &Alert) {
+    let state = app.state::<Arc<AppState>>();
+    if !state.notify.lock().prefs.chat {
+        return;
+    }
+    let (title, body) = chat_text(a);
+    show_in_session(app, session, &title, &body);
+}
+
+/// Soll die gesperrte Verbindung nach neuen Nachrichten fragen?
+pub(crate) fn wants_locked_chat(state: &AppState) -> bool {
+    state.notify.lock().prefs.chat_locked
+}
+
+/// Neue Chat-Nachricht im gesperrten Zustand: ohne Raum, Absender und Text.
+pub(crate) fn chat_while_locked(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    if !unlocked(&state) && wants_locked_chat(&state) {
+        show(app, "Chat", "Neue Chat-Nachricht");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Befehle
 
@@ -795,6 +847,26 @@ mod tests {
                 .1
                 .ends_with("beginnt jetzt")
         );
+    }
+
+    #[test]
+    fn chat_texte() {
+        let mut a = Alert {
+            room: "!r:example.org".into(),
+            place: Some("Projekt".into()),
+            sender: "Erika".into(),
+            what: What::Text("Hallo".into()),
+        };
+        assert_eq!(chat_text(&a), ("Erika in Projekt".into(), "Hallo".into()));
+        a.place = None;
+        a.what = What::Unreadable;
+        assert_eq!(chat_text(&a), ("Erika".into(), "Neue Nachricht".into()));
+        a.sender = "@x:example.org".into();
+        a.what = What::Invitation;
+        assert_eq!(chat_text(&a).1, "@x:example.org lädt dich ein");
+        // Fehlt die Angabe in einer älteren Datei, gilt der Standard.
+        let p: NotifyPrefs = serde_json::from_str(r#"{"mail":false}"#).unwrap();
+        assert!(p.chat && p.chat_locked && !p.mail);
     }
 
     #[test]

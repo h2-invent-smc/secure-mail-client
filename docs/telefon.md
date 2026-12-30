@@ -17,6 +17,15 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 
    Die App prüft die Anmeldung mindestens jede Minute. Antwortet der Server nicht mehr, wird der Punkt nach höchstens etwa anderthalb Minuten rot, bei einem Netzwechsel nach etwa zehn Sekunden gelb.
 
+## Telefon ausblenden
+
+Einstellungen → Telefon → „Telefon anzeigen“. Standard ist an. Ausgeschaltet:
+
+- fehlen der Reiter Telefon und der Status, auch auf dem Sperrbildschirm,
+- meldet sich die App beim Anbieter ab; es kommen keine Anrufe an, auch nicht gesperrt,
+- wählen `tel:`-Links und Nummern in E-Mails nicht; ein Hinweis nennt den Grund,
+- bleiben Zugang, Passwort und Anrufliste gespeichert. In `telefon.json` steht dann kein Zugang mehr.
+
 ## Telefonieren
 
 - Nummer wählen oder einen Namen aus den Kontakten suchen. Auch in der Kontaktansicht lässt sich eine Nummer anrufen.
@@ -27,6 +36,51 @@ Die App ist ein SIP-Telefon für einen Zugang beim eigenen Anbieter oder an der 
 - Im Gespräch: stummschalten, Tasten senden, auflegen.
 - Es gibt ein Gespräch zur Zeit. Weitere Anrufer hören besetzt und stehen als verpasst in der Anrufliste.
 - Headset benutzen: Die App unterdrückt kein Echo.
+
+## Ende-zu-Ende verschlüsseln
+
+Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, dass weder Anbieter noch Anlage mithören. Server und Einstellungen müssen dafür nichts können.
+
+- **Im Gespräch:** „Ende-zu-Ende verschlüsseln“ drücken. Die Gegenseite sieht die Anfrage und stimmt zu; bis dahin ändert sich für beide nichts. Lehnt sie ab, fragt die App sie in diesem Gespräch nicht noch einmal.
+- **Bei einem Kontakt:** in der Kontaktansicht „Anrufe nur Ende-zu-Ende verschlüsselt“ einschalten. Das gilt für alle Nummern des Kontakts, ein- und ausgehend, ab dem nächsten Anruf. Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Haben beide den Schalter gesetzt, geht es ohne Rückfrage. Die Wahl liegt nur auf diesem Gerät im Tresor und gilt weiter, wenn das Adressbuch ausgeblendet oder abgeschaltet ist.
+- **Code vergleichen:** Steht die Verschlüsselung, zeigen beide Apps denselben Code aus drei Zahlen und den Hinweis „Code noch nicht verglichen“. Lest ihn euch vor.
+  - „Code ist gleich“: Erst jetzt steht „Code bestätigt“ da. Das gilt für dieses Gespräch.
+  - „Code weicht ab“: Jemand hat sich dazwischengeschaltet. Dein Mikrofon geht aus und bleibt es, von der Gegenseite ist nichts mehr zu hören. Auflegen.
+  - Vor dem Vergleich könnt ihr schon sprechen, auch bei Kontakten mit Schalter, denn anders lässt sich der Code nicht vorlesen. Sagt bis dahin nichts Vertrauliches: Der Schutz gilt dann nur gegen einen Server, der bloß mithört.
+- **Kein Ausweichen:** Kommt die Verschlüsselung nach einer Anfrage nicht zustande (30 s ohne Zustimmung, 8 s ohne Ergebnis oder ein gestörter Austausch), bleibt dein Mikrofon aus, bis du „Ohne Ende-zu-Ende sprechen“ drückst. Einmal verschlüsselt, wird das Gespräch nie wieder unverschlüsselt. Kommt kein gültiger Ton mehr an, steht „Verschlüsselung gestört“ da.
+- **Tasten** sind gesperrt, solange dein Ton nicht lesbar hinausgehen darf. Tastentöne sind für die Anlage bestimmt, der Anbieter könnte sie mitlesen. Eine Ausnahme gibt es nicht.
+- **Gesperrt angenommen:** Der Schalter am Kontakt liegt im Tresor, die App kann ihn gesperrt nicht lesen. Deshalb bleibt das Mikrofon bei jedem gesperrt angenommenen Anruf aus, bis du entsperrst oder „Ohne Ende-zu-Ende sprechen“ drückst. Dasselbe gilt nach einem Fehler beim Lesen. Zeigt sich beim Entsperren, dass der Kontakt den Schalter hat, geht das Mikrofon wieder aus, auch wenn du vorher ohne gesprochen hast.
+
+Grenzen:
+
+- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren. Seit dem Post-Quanten-Schutz ist es `SMC-E2E4`; mit Ständen davor kommt keine Verschlüsselung zustande. Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
+- Der Server darf den Ton nicht umwandeln. Beide Seiten müssen denselben Codec bekommen (G.711 A-law oder µ-law). Konferenzen, Ansagen und Haltemusik der Anlage sind nicht zu hören. Ob ein Anbieter den Ton unverändert weiterreicht, zeigt nur ein Versuch.
+- Wandelt der Server um, kommt die Anfrage bei der Gegenseite gar nicht erst an.
+- Wer wann mit wem wie lange telefoniert, sieht der Anbieter weiterhin.
+- Welcher Kontakt anruft, erkennt die App nur an der Nummer, und die kommt vom Anbieter. Bei unterdrückter oder gefälschter Nummer greift der Schalter nicht.
+
+Geprüft über Asterisk 20.6 mit zwei Telefonen (`cargo test -p telefon --test asterisk -- --ignored`; Mikrofon und Lautsprecher sind nachgebildet):
+
+| Fall | `direct_media=no` | `direct_media=yes` |
+|---|---|---|
+| UDP, Anfrage im Gespräch, Zustimmung, Ton, Tasten gesperrt, Code bestätigt und abweichend | in Ordnung | in Ordnung |
+| TLS mit SRTP, ebenso | in Ordnung | in Ordnung |
+| TLS mit SRTP, gesperrt angenommen, Anrufer verlangt Verschlüsselung, danach Pflicht erkannt | in Ordnung | in Ordnung |
+| TLS mit SRTP, gesperrt angenommen, Kontakt ohne Schalter: stumm bis zur Prüfung | in Ordnung | – |
+| TLS mit SRTP, Anlage wandelt A-law in µ-law um: Fehlschlag, Mikrofon aus bis zur Entscheidung | in Ordnung | – |
+
+Halten und Fortsetzen (re-INVITE) ist mit nachgebildeter Gegenstelle geprüft, weil die App selbst nicht halten kann. Offen: echte Geräte, easybell und eine unabhängige Prüfung des Schlüsselaustauschs.
+
+Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je ein zufälliges Geheimnis aus. Dazu kommt ein gemeinsames aus ML-KEM-768. Aus beidem entstehen die Schlüssel für den Ton; sie gelten nur für dieses Gespräch und werden nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über alle Schlüssel des Austauschs. Vorher legt sich eine Seite auf ihren Schlüssel fest, und danach fließt nichts mehr ein, was sie noch wählen könnte, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+
+### Schutz vor Quantencomputern
+
+Jeder Schlüsseltausch benutzt zwei Verfahren zugleich: X25519 über Olm und ML-KEM-768 (NIST FIPS 203). Der Tonschlüssel entsteht aus beiden (HKDF-SHA-256). Es gibt nichts einzuschalten, und ohne ML-KEM kommt keine Verschlüsselung zustande.
+
+- **Schützt vor:** Jemand zeichnet das Gespräch heute auf und entschlüsselt es später mit einem Quantencomputer.
+- **Schützt nicht vor:** einem Server, der sich während des Gesprächs dazwischenschaltet. Dagegen hilft weiterhin nur der Codevergleich.
+- **Gilt nur für das Gespräch zwischen zwei Secure Mail Clients:** nicht für TLS und SRTP bis zum Anbieter, E-Mails und Matrix-Chat.
+- Die Bibliothek (`libcrux-ml-kem`) ist in wesentlichen Teilen formal verifiziert, aber nicht unabhängig geprüft. Hat sie einen Fehler, bleibt der bisherige Schutz durch X25519.
 
 ## Nummern aus E-Mails und anderen Programmen
 
@@ -47,8 +101,9 @@ Schutz:
 
 ## Gesperrt
 
-- Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
+- Anrufe klingeln weiter und lassen sich annehmen. Dein Mikrofon ist danach zuerst aus: entsperren oder „Ohne Ende-zu-Ende sprechen“ drücken ([Grund](#ende-zu-ende-verschlüsseln)). Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
 - Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. Den Kreispfeil „Erneut versuchen“ gibt es nur entsperrt.
+- Darunter steht der Zustand des Relays, wenn einer eingeschaltet ist: verbunden, wird verbunden oder getrennt, ohne Adresse und ohne Grund. Ist ein Matrix-Konto angemeldet, folgt ebenso der Zustand des Chats.
 - Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
 - Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
 - Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab, und der Punkt ist gesperrt rot. Nach einem Neustart der App steht dort bis zum Entsperren nichts.
@@ -58,7 +113,7 @@ Schutz:
 - **Direkt:** Anmeldung und Gespräche laufen nie durch den Relay, auch wenn er eingeschaltet ist. Anbieter und Netz sehen die IP-Adresse des Geräts.
 - **TLS** verschlüsselt Anmeldung und Rufnummern bis zum Anbieter. Zertifikat und Servername werden immer geprüft ([tls-profil.md](tls-profil.md)). Schlägt die Prüfung fehl, geht nichts hinaus, und der Status nennt den Grund.
 - **SRTP** (RFC 3711, `AES_CM_128_HMAC_SHA1_80`) verschlüsselt das Gespräch bis zum Anbieter und schützt es vor Veränderung und Wiederholung. Jedes Gespräch hat einen neuen Schlüssel. Er steht im SIP (SDES, RFC 4568), deshalb gibt es SRTP nur mit TLS. Im Gespräch steht „bis zum Anbieter verschlüsselt“.
-- **Nicht bis zur Gegenstelle:** Der Anbieter kann mithören; ob der weitere Weg verschlüsselt ist, weiß die App nicht.
+- **Nicht bis zur Gegenstelle:** Mit TLS und SRTP allein kann der Anbieter mithören; ob der weitere Weg verschlüsselt ist, weiß die App nicht. Dagegen hilft nur die [Ende-zu-Ende-Verschlüsselung](#ende-zu-ende-verschlüsseln).
 - **Kein Ausweichen:** Die App wechselt nie von selbst auf eine unverschlüsselte Verbindung. Mit SRTP werden unverschlüsselte Anrufe abgelehnt; eingehende stehen als verpasst in der Anrufliste, ausgehende als fehlgeschlagen.
 - **Ohne TLS und SRTP nicht verschlüsselt:** Über UDP oder TCP lassen sich SIP und Ton auf dem Weg zum Anbieter mitlesen: wer mit wem telefoniert und das Gespräch selbst. Das Passwort wird nicht übertragen, nur eine MD5-Antwort (Digest). Wer sie mitliest, kann schwache Passwörter erraten; deshalb ein langes, eigenes Passwort verwenden.
 - **Reißt eine TCP- oder TLS-Verbindung ab**, baut die App sie neu auf. Ein laufendes Gespräch bleibt bestehen, denn der Ton läuft getrennt über UDP.
@@ -96,10 +151,19 @@ Der Betreiber des Relays kann den Zugang in der Client-Konfiguration mitliefern 
 - Nach dem Anwenden ist der Zugang schreibgeschützt; das setzt der Kern durch. Ein selbst eingetragener Zugang wird ersetzt. Tongeräte und das Verhalten bei Sperre bleiben wählbar.
 - Fehlt `sip` beim nächsten Anwenden, bleibt der Zugang erhalten und ist wieder bearbeitbar.
 - Remote-Wipe „bereitgestellte Konten“ entfernt auch diesen Zugang.
-- Ältere Clients lehnen Version 6 bzw. 7 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
+- Ob das Telefon angezeigt wird, lässt sich ab `smc-config.v8` vorgeben (Version 7 plus zwei Felder auf oberster Ebene), unabhängig von `sip`:
+
+  ```json
+  "phone": { "enabled": false },
+  "chat": { "enabled": true, "homeserver": "https://matrix.example.org" }
+  ```
+
+  - Der Schalter ist dann fest. Fehlt das Feld beim nächsten Anwenden oder werden die bereitgestellten Konten gelöscht, bleibt er, wie er ist, und ist wieder frei.
+  - `chat` gilt für den Matrix-Chat, siehe [chat.md](chat.md).
+- Ältere Clients lehnen Version 6, 7 bzw. 8 als Ganzes ab. Erst verteilen, wenn alle Clients aktuell sind.
 
 ## Grenzen
 
-Kein Schlüsselaustausch über DTLS oder ZRTP und damit keine Ende-zu-Ende-Verschlüsselung, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
+Kein Schlüsselaustausch über DTLS oder ZRTP, Ende-zu-Ende daher nur zwischen zwei Secure Mail Clients, keine Suche des Servers über DNS-SRV, kein STUN/ICE, kein Halten oder Vermitteln aus der App (Halten durch die Gegenseite geht), keine Notrufprüfung: Ob 110 und 112 gehen und welchen Standort sie melden, hängt vom Anbieter ab.
 
 Für signierte macOS-Builds mit Hardened Runtime wird zusätzlich das Recht `com.apple.security.device.audio-input` nötig.

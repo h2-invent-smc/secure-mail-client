@@ -9,6 +9,7 @@ const KONF = {
   url: "https://meet.example.org/join/a1",
   editUrl: null,
   text: "Meetling-Konferenz\nTeilnehmen: https://meet.example.org/join/a1",
+  invite: "Meetling-Konferenz\nTeilnehmen: https://meet.example.org/join/a1",
   location: "Meetling Konferenz",
 };
 const kalender = [{ id: 1, accountId: "d1", kind: "calendar", name: "Arbeit", color: "#0a64d8", enabled: true, count: 1, local: false, readonly: false }];
@@ -260,6 +261,26 @@ describe("Termin", () => {
     await waitFor(() => expect(api.davSaveEvent).toHaveBeenCalled());
     expect(gespeichert().location).toBe("Raum 2");
     expect(gespeichert().description).toBe(KONF.text);
+  });
+
+  it("ein Server: Die Option nennt ihn", async () => {
+    neu();
+    await einschalten();
+    const wahl = (await screen.findByTestId("meetling-server")) as HTMLSelectElement;
+    expect(wahl.selectedOptions[0]!.textContent).toBe("Haupt");
+  });
+
+  it("mehrere Server, keiner gewählt: weder Konferenz noch Termin", async () => {
+    vi.mocked(api.meetlingServers).mockResolvedValue([{ id: "1", name: "Haupt" }, { id: "2", name: "Zweit" }]);
+    neu();
+    await titel();
+    await einschalten();
+    const wahl = (await screen.findByTestId("meetling-server")) as HTMLSelectElement;
+    expect(wahl.selectedOptions[0]!.textContent).toBe("Bitte wählen");
+    await speichern();
+    expect(await screen.findByText(/Bitte einen Meetling-Server wählen/)).toBeTruthy();
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
+    expect(api.davSaveEvent).not.toHaveBeenCalled();
   });
 
   it("mehrere Server: Auswahl unter der Option", async () => {

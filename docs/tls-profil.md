@@ -1,6 +1,6 @@
 # TLS-Profil
 
-Gilt für alle Serververbindungen (IMAP, SMTP, DAV, SIP über TLS). Grundlage: Konzept Fassung 2.0, Kapitel 5; RFC 8314, RFC 9325, RFC 9525.
+Gilt für alle Serververbindungen (IMAP, SMTP, DAV, SIP über TLS, Matrix). Grundlage: Konzept Fassung 2.0, Kapitel 5; RFC 8314, RFC 9325, RFC 9525.
 
 | Punkt | Festlegung |
 | --- | --- |

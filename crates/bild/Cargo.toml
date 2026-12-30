@@ -1,0 +1,24 @@
+[package]
+name = "bild"
+description = "Fremde Bilder und PDF des Secure Mailclient: in einem eigenen Prozess in Bildpunkte umwandeln"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Bilddecoder in Rust (MIT/Apache-2.0), nur die vier angezeigten Formate.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# PDF-Seiten in Bildpunkte (MIT/Apache-2.0), reines Rust, ohne Skripte und Netz.
+# Eingebettete Schriften für PDF ohne eigene.
+hayro = "0.10"
+# Speichergrenze des eigenen Prozesses (MIT/Apache-2.0), auf allen Systemen
+# gleich: zählt Belegungen über dem Speicher des Systems und lehnt weitere ab.
+cap = "0.1"
+tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
+
+[dev-dependencies]
+# Stark gepackte PDF-Datei für die Speichergrenze.
+flate2 = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

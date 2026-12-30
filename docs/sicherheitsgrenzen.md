@@ -16,8 +16,8 @@ schützt, was nicht und warum.
   Verbindungs-Mutex des Tresors (`Vault::while_session`). Eine Sperre kann nicht zwischen Prüfung
   und Anzeige fallen.
 - Der Zugangsdaten-Zwischenspeicher ist an Entsperr-Epochen gebunden. Gesperrt liest er nicht aus
-  dem Schlüsselbund. Ausnahmen sind die gesperrte Mail-Benachrichtigung (AGENTS.md §8) und das
-  Telefon (siehe unten).
+  dem Schlüsselbund. Ausnahmen sind die gesperrte Mail-Benachrichtigung (AGENTS.md §8), das
+  Telefon und der Chat (siehe unten).
 
 ## Datenschlüssel und Kopfdatei (#176)
 
@@ -32,6 +32,8 @@ schützt, was nicht und warum.
   geschrieben. Dann wird neu verschlüsselt (atomar), die Generation in der Datenbank gesetzt und die
   Datei umbenannt. Das nächste Entsperren mit dem Master-Passwort vollendet oder verwirft einen
   unterbrochenen Vorgang. Klartext entsteht dabei nicht.
+- Der Chat liegt in einer eigenen Datenbank (`chat.db`). Ihr zufälliger Schlüssel steht nur in der
+  Hauptdatenbank und wird mit erneuert (`docs/chat.md`).
 - Kopfdatei Fassung 2: Generation und Faktor-Kennungen gehören zu den authentifizierten Daten. Eine
   Kopfdatei mit kleinerer Generation als die Datenbank wird abgelehnt.
 - Grenze: Ältere vollständige Sicherungen des Tresor-Ordners öffnen weiterhin ihren damaligen Stand
@@ -96,7 +98,7 @@ früh gesetzt werden.
 
 ## Zurücksetzen (#181)
 
-„Master-Passwort vergessen“ löscht Kopfdatei, Datenbank und Begleitdateien (WAL, SHM, Journal,
+„Master-Passwort vergessen“ löscht Kopfdatei, beide Datenbanken und Begleitdateien (WAL, SHM, Journal,
 Zwischenstände). Sicheres Überschreiben ist nicht garantiert. Auf SSDs (Wear-Leveling) und
 Dateisystemen, die beim Schreiben kopieren (APFS, Btrfs, ZFS), können verschlüsselte Reste bleiben.
 Diese lassen sich mit dem bisherigen Master-Passwort unter Umständen noch öffnen. Empfehlung:
@@ -118,7 +120,78 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Rufnummern aus E-Mails und `tel:`-Links sind fremde Eingaben: Der Kern prüft sie, verwirft
   Steuercodes (`*`, `#`), und die App zeigt immer die Nummer, die gewählt wird. Links aus anderen
   Programmen füllen nur das Wählfeld. Kostenpflichtige Nummern erkennt die App nicht.
+- Ende-zu-Ende geht nur zwischen zwei Secure Mail Clients und nur auf Wunsch (im Gespräch oder je
+  Kontakt). Gegen einen Server, der sich aktiv dazwischenschaltet, schützt erst der Vergleich des
+  Codes; bis dahin läuft der Ton verschlüsselt, aber sichtbar ungeprüft. Ein Server kann den Aufbau
+  verhindern; dann bleibt das Mikrofon aus, bis der Nutzer entscheidet. Verbindungsdaten sieht er
+  weiter.
+- Ob ein Anrufer den Schalter am Kontakt hat, erkennt die App an der Nummer vom Anbieter. Gesperrt
+  oder nach einem Fehler steht es nicht fest; dann bleibt das Mikrofon aus, bis es feststeht oder
+  der Nutzer ausdrücklich ohne Ende-zu-Ende spricht. Angaben außerhalb des Tresors ändern daran
+  nichts.
+- Der Schlüsseltausch der Telefonie verbindet X25519 mit ML-KEM-768. Das schützt aufgezeichnete
+  Gespräche vor späteren Quantencomputern. Der Vergleichscode selbst beruht weiter auf X25519, und
+  TLS, SRTP, OpenPGP und der Matrix-Chat haben diesen Schutz nicht.
+- Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
 - Einzelheiten: [telefon.md](telefon.md).
+
+## Chat (#215)
+
+- Der Chat verbindet sich im Standard direkt mit dem Homeserver, auch bei eingeschaltetem Relay (Entscheidung des
+  Inhabers). Der Homeserver sieht die IP-Adresse des Geräts. Auf Wunsch läuft er nur über den Relay;
+  fehlt dieser, verbindet er sich nicht, auch nicht direkt. Ausgenommen ist die Anmeldung im Browser.
+- Ein Termin aus einer Nachricht legt deren Text auf dem Kalenderserver ab, eine Meetling-Konferenz
+  Link und Einwahl im Raum. Beides geschieht erst nach einem weiteren Klick.
+- Eine Sperre beendet auch, was das Matrix-SDK nach der Anmeldung im Hintergrund einrichtet
+  (Geräteschlüssel, Sicherung). Nur eine schon abgeschickte Anfrage kommt beim Server noch an.
+- Gesperrt bleibt er verbunden (abschaltbar) und prüft jede Minute, ob die Sitzung noch gilt. Für
+  Mitteilungen fragt er dabei die letzten drei Einträge von `/notifications` ab (getrennt
+  abschaltbar). Die Antwort kann Text aus unverschlüsselten Räumen enthalten; ausgewertet werden nur
+  Zeit und Gelesen-Status, gespeichert und angezeigt wird davon nichts. Schlüssel ruft er nicht ab.
+  Dafür liest der Kern gesperrt das Token aus dem Schlüsselbund;
+  Homeserver, Matrix-Adresse und Gerätekennung liegen außerhalb des Tresors in `chat.json`.
+- Das Token ist im Schlüsselbund an Homeserver, Nutzer und Gerät gebunden. Eine geänderte `chat.json`
+  schickt es an keinen anderen Server.
+- Remote-Wipe und Zurücksetzen löschen Token und Daten nur auf dem Gerät. Die Sitzung beim Homeserver
+  endet erst, wenn sie dort beendet wird.
+- Profilbilder, Bilder und PDF sind fremde Dateien. Ein eigener Prozess ohne Schlüssel wandelt sie um und gibt nur
+  Bildpunkte zurück. Er läuft mit den Rechten des Nutzers: Eine Lücke im Bild- oder PDF-Decoder bliebe aus dem
+  Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems und eine Grenze für seinen
+  Arbeitsspeicher fehlen; nach Zeitablauf wird er beendet.
+- Bilder und PDF lädt die App ohne Nachfrage vom eigenen Homeserver, sobald sie sichtbar werden. Die
+  Größe nennt der Absender und zählt nicht: Der Kern bricht das Laden an seiner Grenze ab (von selbst
+  20 MB, große Ansicht 52 MB, Speichern 200 MB). Bis dahin liegt die Datei im Arbeitsspeicher; aus dem
+  Tresor liest er Größeres gar nicht erst.
+- Die Art einer Datei erkennt der Kern an den ersten 16 Bytes, nicht an Name oder Angaben des
+  Absenders. Er lädt sie, sobald die Nachricht sichtbar wird; der Homeserver sieht das. Bei
+  verschlüsselten Dateien ist die Prüfsumme dann noch ungeprüft. Sie zählt beim Laden der ganzen Datei.
+- Reaktionen gehen auch in verschlüsselten Räumen unverschlüsselt an den Homeserver; er sieht, wer wie
+  auf welche Nachricht reagiert. Auch das Tippen sieht er.
+- Name, Thema, Mitglieder, Rollen und angeheftete Kennungen eines Raums sieht der Homeserver immer,
+  auch in verschlüsselten Räumen. Stichwörter und Mitteilungen je Raum liegen unverschlüsselt im
+  Matrix-Konto.
+- Welche Räume zu einem Space gehören und welche Nachrichten einen Thread bilden, sieht der
+  Homeserver ebenfalls.
+- Suchbegriffe für öffentliche Räume gehen an den Homeserver, der sie auf Wunsch an einen anderen
+  Server weitergibt. Namen und Themen der Treffer sind fremder Text und werden nicht geprüft.
+- Rechte prüft der Homeserver. Die App blendet nur Knöpfe aus, die er ablehnen würde.
+- Bearbeiten und Löschen wirken auf dem Homeserver und in den Apps der anderen. Wer die alte Fassung
+  schon gespeichert hat, kann sie behalten.
+- Gesendete Fotos behalten ihre Metadaten, auch den Aufnahmeort.
+- Gespeicherte Dateien sind ungeprüft und liegen unverschlüsselt außerhalb des Tresors.
+- Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.
+- Entsperrt zeigt das System in Mitteilungen Absender, Raum und Textanfang auch aus verschlüsselten
+  Räumen. Der Text liegt dann in der Mitteilungszentrale des Systems, außerhalb des Tresors.
+- Die Sicherung der Nachrichtenschlüssel liegt verschlüsselt beim Homeserver. Wer sich am Konto
+  anmeldet und den Wiederherstellungsschlüssel hat, liest alle gesicherten Nachrichten.
+- Eine nicht bestätigte Person ist nur an ihrer ersten gesehenen Identität erkennbar. Ein Homeserver,
+  der von Anfang an täuscht, fällt erst beim Vergleich der Symbole auf.
+- Der Suchindex enthält den Klartext aller geladenen Nachrichten. Er liegt wie sie nur in `chat.db`
+  und folgt der Sperre. Suchbegriffe verlassen das Gerät nicht; beim Sprung zu einer Fundstelle
+  erfährt der Homeserver, welche Nachricht geöffnet wird.
+- Eine Meldung schickt die Begründung und die Kennung der Nachricht an den Homeserver, nicht den
+  entschlüsselten Text.
+- Einzelheiten: [chat.md](chat.md).
 
 ## Relay (#184, Relay #28/#29)
 

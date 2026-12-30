@@ -13,6 +13,7 @@
     creating,
     books,
     oncompose,
+    onchat = null,
     onchanged,
     ondeleted,
     oncancel,
@@ -22,6 +23,8 @@
     creating: boolean;
     books: api.DavCollection[];
     oncompose: (address: string) => void;
+    /** Direktchat mit dieser Matrix-Adresse; `null`: Chat nicht eingerichtet. */
+    onchat?: ((address: string) => void) | null;
     onchanged: (id: number | null) => void;
     /** Feature 46: Kontakt gelöscht (die Ansicht wählt das nächste Element);
      *  ohne Angabe wie `onchanged(null)`. */
@@ -53,6 +56,7 @@
   let note = $state("");
   let emails = $state<api.ContactEntry[]>([]);
   let phones = $state<api.ContactEntry[]>([]);
+  let chats = $state<string[]>([]);
   let bookId = $state<number | null>(null);
 
   // OpenPGP-Schlüssel (vCard KEY): Bearbeitungsliste und lokaler Schlüsselbund.
@@ -127,11 +131,30 @@
     note = v?.note ?? "";
     emails = v ? v.emails.map((e) => ({ ...e })) : [{ kind: "home", value: "" }];
     phones = v ? v.phones.map((e) => ({ ...e })) : [];
+    chats = [...(v?.chats ?? [])];
     const ke = (v?.keys ?? []).map((k) => ({ keep: k.index, label: keyLabel(k) }));
     keyEdits = ke;
     keyOrig = JSON.stringify(ke.map((k) => k.keep));
     addKey = "";
     void loadRing();
+  }
+
+  /** Mit dem Kontakt nur Ende-zu-Ende verschlüsselt telefonieren; null: unbekannt. */
+  let e2e = $state<boolean | null>(null);
+  async function setE2e(box: HTMLInputElement) {
+    if (itemId === null) return;
+    const id = itemId;
+    error = "";
+    try {
+      await api.phoneContactE2eSet(id, box.checked);
+    } catch (e) {
+      error = api.errorText(e);
+    }
+    const now = await api.phoneContactE2eGet(id).catch(() => null);
+    if (itemId !== id) return;
+    e2e = now;
+    // Schlug es fehl, zeigt das Kästchen wieder den gespeicherten Stand.
+    box.checked = now === true;
   }
 
   async function load(id: number) {
@@ -140,6 +163,7 @@
       const v = await api.davItem(id);
       if (v.kind === "contact") {
         item = v;
+        e2e = await api.phoneContactE2eGet(id).catch(() => null);
         if (v.server?.keys?.length) void loadRing();
       }
     } catch (e) {
@@ -189,6 +213,7 @@
         note,
         emails: emails.filter((e) => e.value.trim()),
         phones: phones.filter((p) => p.value.trim()),
+        chats: chats.filter((c) => c.trim()),
         keys:
           JSON.stringify(keyEdits.map((k) => k.keep ?? k.fingerprint)) === keyOrig
             ? null
@@ -339,6 +364,16 @@
           {/each}
           <button type="button" class="link" onclick={() => (phones = [...phones, { kind: "cell", value: "" }])}>Telefon hinzufügen</button>
         </fieldset>
+        <fieldset>
+          <legend>Matrix</legend>
+          {#each chats as _, i (i)}
+            <div class="entry">
+              <input bind:value={chats[i]} maxlength="255" placeholder="@name:example.org" aria-label="Matrix-Adresse" />
+              <button type="button" class="iconbtn" aria-label="Entfernen" onclick={() => (chats = chats.filter((_, j) => j !== i))}><Icon name="minus" /></button>
+            </div>
+          {/each}
+          <button type="button" class="link" onclick={() => (chats = [...chats, ""])}>Matrix-Adresse hinzufügen</button>
+        </fieldset>
         <label>Notiz <textarea bind:value={note} rows="4" maxlength="10000"></textarea></label>
         <fieldset data-testid="kontakt-schluessel-bearbeiten">
           <legend>OpenPGP-Schlüssel</legend>
@@ -385,6 +420,7 @@
                 <p class="v-title">{item.server.fullName}</p>
                 {#each item.server.emails as e (e.value)}<p class="v-meta">{e.value}</p>{/each}
                 {#each item.server.phones as p (p.value)}<p class="v-meta">{p.value}</p>{/each}
+                {#each item.server.chats ?? [] as c (c)}<p class="v-meta">{c}</p>{/each}
               {:else}<p class="hint">Auf dem Server gelöscht.</p>{/if}
             </section>
             <section>
@@ -392,6 +428,7 @@
               <p class="v-title">{item.mine.fullName}</p>
               {#each item.mine.emails as e (e.value)}<p class="v-meta">{e.value}</p>{/each}
               {#each item.mine.phones as p (p.value)}<p class="v-meta">{p.value}</p>{/each}
+              {#each item.mine.chats ?? [] as c (c)}<p class="v-meta">{c}</p>{/each}
             </section>
           </div>
           <div class="actions">
@@ -439,6 +476,30 @@
               </dd>
             {/each}
           </dl>
+          {#if phone.view.configured && e2e !== null}
+            <label class="e2e">
+              <input type="checkbox" checked={e2e} onchange={(ev) => void setE2e(ev.currentTarget)} data-testid="kontakt-e2e" />
+              <span>
+                Anrufe nur Ende-zu-Ende verschlüsselt
+                <span class="hint">Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Der Kontakt braucht ebenfalls den Secure Mail Client.</span>
+              </span>
+            </label>
+          {/if}
+        {/if}
+        {#if v.chats?.length}
+          <dl>
+            {#each v.chats as c (c)}
+              <dt>Matrix</dt>
+              <dd>
+                <span class="val">{c}</span>
+                {#if onchat}
+                  <button type="button" class="iconbtn" aria-label={`${c} direkt schreiben`} title="Direkt schreiben. Gibt es noch keinen Chat, wird die Person eingeladen." onclick={() => onchat(c)} data-testid="kontakt-chat">
+                    <Icon name="chat" />
+                  </button>
+                {/if}
+              </dd>
+            {/each}
+          </dl>
         {/if}
         {#if v.keys?.length}
           <h2 class="keyhead">OpenPGP-Schlüssel</h2>
@@ -469,6 +530,14 @@
 </section>
 
 <style>
+  .e2e {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+  }
+  .e2e .hint {
+    display: block;
+  }
   .keyhead {
     font-size: var(--fs-s);
     font-weight: 600;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-compare-start"
+description = "Enables the chat_compare_start command without any pre-configured scope."
+commands.allow = ["chat_compare_start"]
+
+[[permission]]
+identifier = "deny-chat-compare-start"
+description = "Denies the chat_compare_start command without any pre-configured scope."
+commands.deny = ["chat_compare_start"]

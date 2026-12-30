@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-draft"
+description = "Enables the chat_draft command without any pre-configured scope."
+commands.allow = ["chat_draft"]
+
+[[permission]]
+identifier = "deny-chat-draft"
+description = "Denies the chat_draft command without any pre-configured scope."
+commands.deny = ["chat_draft"]

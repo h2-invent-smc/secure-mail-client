@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-keywords"
+description = "Enables the chat_keywords command without any pre-configured scope."
+commands.allow = ["chat_keywords"]
+
+[[permission]]
+identifier = "deny-chat-keywords"
+description = "Denies the chat_keywords command without any pre-configured scope."
+commands.deny = ["chat_keywords"]

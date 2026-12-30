@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-forward"
+description = "Enables the chat_forward command without any pre-configured scope."
+commands.allow = ["chat_forward"]
+
+[[permission]]
+identifier = "deny-chat-forward"
+description = "Denies the chat_forward command without any pre-configured scope."
+commands.deny = ["chat_forward"]

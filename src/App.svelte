@@ -5,9 +5,15 @@
   import Mailbox from "./lib/Mailbox.svelte";
   import Calendar from "./lib/Calendar.svelte";
   import Contacts from "./lib/Contacts.svelte";
+  import Chat from "./lib/Chat.svelte";
+  import ChatStatus from "./lib/ChatStatus.svelte";
+  import { chat } from "./lib/chatStore.svelte";
+  import ChatCompare from "./lib/ChatCompare.svelte";
+  import { trust } from "./lib/trustStore.svelte";
   import Phone from "./lib/Phone.svelte";
   import CallOverlay from "./lib/CallOverlay.svelte";
   import PhoneStatus from "./lib/PhoneStatus.svelte";
+  import RelayStatus from "./lib/RelayStatus.svelte";
   import { phone } from "./lib/telephony.svelte";
   import type { Mode } from "./lib/ModeSwitch.svelte";
   import Settings from "./lib/Settings.svelte";
@@ -22,21 +28,36 @@
 
   let view = $state<View>("loading");
   let settingsOpen = $state(false);
-  let settingsTab = $state<"telefon" | undefined>(undefined);
-  // Bereich: Mail, Kalender, Kontakte oder Telefon (nur für diese Sitzung).
+  let settingsTab = $state<"telefon" | "chat" | undefined>(undefined);
+  // Bereich: Mail, Kalender, Kontakte, Telefon oder Chat (nur für diese Sitzung).
   let mode = $state<Mode>("mail");
   let composeTo = $state<{ address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null>(null);
 
   // Nummer aus einem tel-Link für das Wählfeld (jedes neue Objekt gilt einmal).
   let dialTo = $state<{ number: string } | null>(null);
 
-  function setMode(m: Mode) {
-    composeTo = null;
-    dialTo = null;
-    mode = m;
-  }
+  // Direktchat aus einem Kontakt und Termin aus einer Nachricht.
+  let chatWith = $state<{ address: string } | null>(null);
+  let eventDraft = $state<{ title: string; note: string } | null>(null);
 
-  // Strg/⌘ + 1 bis 4 wechselt den Bereich.
+  function drop() {
+    composeTo = dialTo = chatWith = eventDraft = null;
+  }
+  function setMode(m: Mode) {
+    drop();
+    mode = shown(m) ? m : "mail";
+  }
+  // Telefon und Chat lassen sich in den Einstellungen und vom Relay abschalten.
+  // Der Stand gilt nur entsperrt und mit Konto.
+  $effect(() => {
+    return view === "unlocked" && chat.view.account ? trust.follow() : undefined;
+  });
+  const shown = (m: Mode) => (m === "phone" ? phone.view.enabled : m === "chat" ? chat.view.enabled : true);
+  $effect(() => {
+    if (!shown(mode)) mode = "mail";
+  });
+
+  // Strg/⌘ + 1 bis 5 wechselt den Bereich.
   function modeKey(e: KeyboardEvent) {
     if (view !== "unlocked" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
     // Strg/⌘ + Komma: Einstellungen.
@@ -45,8 +66,8 @@
       settingsOpen = true;
       return;
     }
-    const m = ({ "1": "mail", "2": "calendar", "3": "contacts", "4": "phone" } as const)[e.key as "1" | "2" | "3" | "4"];
-    if (m) {
+    const m = ({ "1": "mail", "2": "calendar", "3": "contacts", "4": "phone", "5": "chat" } as const)[e.key as "1" | "2" | "3" | "4" | "5"];
+    if (m && shown(m)) {
       e.preventDefault();
       setMode(m);
     }
@@ -164,6 +185,10 @@
     if (view !== "unlocked") return;
     const number = await api.telTake().catch(() => null);
     if (!number) return;
+    if (!phone.view.enabled) {
+      showToast("Das Telefon ist ausgeschaltet. Einschalten lässt es sich unter Einstellungen → Telefon.", 6000);
+      return;
+    }
     settingsOpen = false;
     setMode("phone");
     dialTo = { number };
@@ -177,6 +202,7 @@
 
   onMount(() => {
     const stopPhone = phone.follow();
+    const stopChat = chat.follow();
     const stopMailto = api.onMailto(() => void takeMailto()).catch(() => null);
     const stopTel = api.onTel(() => void takeTel()).catch(() => null);
     // Erscheinungsbild: gespeicherte Wahl laden, „System“ folgt live.
@@ -191,8 +217,7 @@
       resetWord = "";
       settingsOpen = false;
       mode = "mail";
-      composeTo = null;
-      dialTo = null;
+      drop();
       error = "";
       info = api.lockReasonText[reason];
     });
@@ -200,7 +225,7 @@
       .onRelayWipe((w) => {
         settingsOpen = false;
         mode = "mail";
-        composeTo = null;
+        drop();
         if (w.scope === "all" && w.complete === false) {
           // #184: Nicht alles gelöscht: nie „vollständig gelöscht“ melden.
           wipeNotice = null;
@@ -246,6 +271,7 @@
       void stopTel.then((f) => f?.());
       stopTheme();
       stopPhone();
+      stopChat();
       void unlisten.then((f) => f());
     };
   });
@@ -253,16 +279,31 @@
 
 <svelte:window onkeydown={(e) => { activity(); modeKey(e); }} onpointerdown={activity} onpointermove={activity} onwheel={activity} />
 
+{#if view === "unlocked" && trust.view.compare}<ChatCompare compare={trust.view.compare} />{/if}
 {#if view === "unlocked"}
   <div class="app">
     {#key viewGen}
       {#if mode === "mail"}
         <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
       {:else if mode === "calendar"}
-        <Calendar onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
+        <Calendar draft={eventDraft} onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
       {:else if mode === "phone"}
         <Phone
           {dialTo}
+          onsettings={(tab) => {
+            settingsTab = tab;
+            settingsOpen = true;
+          }}
+          onlock={doLock}
+          onmode={setMode}
+        />
+      {:else if mode === "chat"}
+        <Chat
+          direct={chatWith}
+          onevent={(d) => {
+            setMode("calendar");
+            eventDraft = d;
+          }}
           onsettings={(tab) => {
             settingsTab = tab;
             settingsOpen = true;
@@ -279,6 +320,12 @@
             mode = "mail";
             composeTo = { address };
           }}
+          onchat={chat.view.account
+            ? (address) => {
+                setMode("chat");
+                chatWith = { address };
+              }
+            : null}
         />
       {/if}
     {/key}
@@ -382,8 +429,13 @@
 
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if info}<p class="info" role="status">{info}</p>{/if}
-      {#if view === "locked" && phone.view.account}
-        <div class="sip"><PhoneStatus locked /></div>
+      {#if view === "locked"}
+        <!-- Eingeschaltete Funktionen und ob sie verbunden sind, ohne Adressen und Konten. -->
+        <div class="functions" data-testid="sperre-status">
+          {#if phone.view.account}<PhoneStatus locked />{/if}
+          <RelayStatus locked />
+          {#if chat.view.account}<ChatStatus locked />{/if}
+        </div>
       {/if}
     </main>
   </div>
@@ -441,12 +493,18 @@
   .link:hover {
     text-decoration: underline;
   }
-  .sip {
+  .functions {
     display: grid;
     justify-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-s);
+    color: var(--text-2);
     margin-top: var(--sp-2);
     padding-top: var(--sp-3);
     border-top: 1px solid var(--line);
+  }
+  .functions:not(:has(*)) {
+    display: none;
   }
   .token {
     margin-top: var(--sp-3);

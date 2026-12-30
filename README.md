@@ -65,22 +65,81 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ![E-Mail mit zwei Telefonnummern in der Signatur, darüber je ein Knopf zum Anrufen](docs/bilder/nummer-in-mail.png)
 
-![Einstellungen, Reiter Telefon: SIP-Zugang über TLS mit verschlüsselten Gesprächen und grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
+![Verschlüsseltes Gespräch mit Vergleichscode und den Knöpfen „Code ist gleich“ und „Code weicht ab“, dahinter ein Kontakt mit dem Schalter „Anrufe nur Ende-zu-Ende verschlüsselt“](docs/bilder/telefon-ende-zu-ende.png)
+
+![Einstellungen, Reiter Telefon: Schalter „Telefon anzeigen“, darunter der SIP-Zugang über TLS mit verschlüsselten Gesprächen und grünem Punkt „SIP verbunden“](docs/bilder/telefon-einstellungen.png)
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
 - **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
 - **Nummern speichern:** Unbekannte Nummern aus der Anrufliste, gewählte wie eingegangene, lassen sich als neuer Kontakt oder bei einem vorhandenen Kontakt speichern.
 - **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
 - **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
-- **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht nur dort, wo der Relay genutzt wird: bei Mail, Kalender und Kontakten.
+- **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht nur dort, wo der Relay genutzt wird: bei Mail, Kalender und Kontakten sowie auf dem Sperrbildschirm.
+- **Telefon ausblenden:** Wer es nicht braucht, schaltet es in den Einstellungen ab. Dann fehlt der Reiter, und die App meldet sich nicht beim Anbieter an. Auch der Relay kann das vorgeben.
 - **Verschlüsselt, wenn der Anbieter es kann:** Verbindung über TLS (Standard), wahlweise TCP oder UDP, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
+- **Ende-zu-Ende verschlüsselt sprechen:** zwischen zwei Secure Mail Clients, unabhängig vom Anbieter. Im Gespräch per Knopf oder für einen Kontakt dauerhaft einschalten. Beide vergleichen einen kurzen Code und bestätigen ihn; weicht er ab, geht das Mikrofon aus. Kommt die Verschlüsselung nicht zustande, wird nie von selbst unverschlüsselt weitergesprochen. Der Schlüsseltausch ist zusätzlich mit ML-KEM-768 gegen spätere Quantencomputer geschützt.
 - **Direkt zum Anbieter**, nicht durch den Relay. Mikrofon, Lautsprecher und Klingelton sind wählbar. Der Relay kann den Zugang samt Verschlüsselung vorgeben ([docs/telefon.md](docs/telefon.md)).
+
+### Chat (im Aufbau)
+
+![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Reaktionen und den Knöpfen neben einer Nachricht](docs/bilder/chat.png)
+
+<table>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-emojis.png" alt="Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen"></td>
+<td width="50%"><img src="docs/bilder/chat-einstellungen.png" alt="Einstellungen, Reiter Chat: Sicherheit des Geräts, Schalter „Über den Relay verbinden“ und „Verbunden bleiben“ für den gesperrten Zustand"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-markdown.png" alt="Formatierte Chat-Nachrichten mit Codeblock, Aufzählung und einem Link, dessen Adresse vor dem Öffnen bestätigt wird"></td>
+<td width="50%"><img src="docs/bilder/chat-weiterleiten.png" alt="Dialog „Nachricht weiterleiten“ mit Chats, Kontakten und dem Hinweis auf ein nicht verschlüsseltes Ziel"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-erwaehnung.png" alt="Liste der Mitglieder nach dem Tippen von „@“ im Eingabefeld, oben der Knopf „5 ungelesene Nachrichten“"></td>
+<td width="50%"><img src="docs/bilder/chat-suche.png" alt="Suche nach „mailclient“: Treffer mit Absender, Raum und markierter Fundstelle, rechts der Verlauf an der gefundenen Stelle"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-vergleich.png" alt="Dialog „Gerät bestätigen“ mit sieben Symbolen und den Antworten „Ja, sie sind gleich“ und „Nein, sie sind anders“"></td>
+<td width="50%"><img src="docs/bilder/chat-sicherheit.png" alt="Einstellungen, Reiter Chat, Karte „Sicherheit“: Gerät noch nicht bestätigt, Vergleich, Schlüssel eingeben und Liste der Geräte"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-dateien.png" alt="Verlauf mit Bild, erster Seite eines PDF und einer Datei zum Speichern, darunter zwei ausgewählte Dateien vor dem Senden"></td>
+<td width="50%"><img src="docs/bilder/chat-pdf.png" alt="Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-antworten.png" alt="Verlauf mit Reaktionen und der schnellen Auswahl von Emojis, darunter eine angefangene Antwort"></td>
+<td width="50%"><img src="docs/bilder/chat-details.png" alt="Raum „Team Matrix“ mit geöffnetem Detailbereich: Thema, Mitteilungen, Sprung zu einem Datum, angeheftete Nachricht und Mitglieder mit Rollen"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-neu.png" alt="Dialog „Neuer Chat“, Reiter „Neuer Raum“: Name, Thema, Einladungen und Schalter für „Öffentlich“ und „Ende-zu-Ende verschlüsselt“"></td>
+<td width="50%"><img src="docs/bilder/chat-spaces.png" alt="Space „Mailclient“ mit seinen Räumen und zwei weiteren zum Beitreten, rechts der Verlauf mit „2 Antworten“ unter der ersten Nachricht eines Threads"></td>
+</tr>
+</table>
+
+- **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter.
+- **Räume und Direktnachrichten:** lesen, schreiben, Einladungen annehmen oder ablehnen, mit Profilbildern und Emojis (deutsche Suche). Eine Nachricht, die nicht hinausging, lässt sich erneut senden oder verwerfen.
+- **Markdown:** Texte mit Markdown erscheinen formatiert. Ganze Nachrichten lassen sich als Markdown kopieren, Codeblöcke einzeln.
+- **Weiterleiten und Kontakte:** Nachrichten gehen an andere Chats oder an Kontakte mit Matrix-Adresse. Personen aus dem Chat lassen sich im Adressbuch speichern.
+- **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.
+- **Ungelesen und Entwürfe:** Ein Knopf springt zur ersten ungelesenen Nachricht. Angefangene Texte bleiben je Raum verschlüsselt gespeichert.
+- **Alle Nachrichten durchsuchen:** auch verschlüsselte, nur auf dem Gerät, für 6 Monate, 12 Monate oder alles. Ein Klick springt zur Fundstelle.
+- **Speichergrenze:** 1, 2, 5, 10 GB oder unbegrenzt. Älteres lädt beim Hochscrollen vom Server nach.
+- **Melden und blockieren:** Nachrichten lassen sich an den Homeserver melden, Personen blockieren.
+- **Links wie bei E-Mails:** Der Browser öffnet sich erst, nachdem die vollständige Adresse bestätigt ist.
+- **Geräte und Personen bestätigen:** mit sieben Symbolen oder dem Wiederherstellungsschlüssel. Die App warnt, wenn sich die Identität einer Person ändert.
+- **Bilder, PDF und Dateien:** Bilder und PDF erscheinen direkt im Verlauf und groß auf Klick, andere Dateien lassen sich speichern. Senden per Knopf, Ziehen oder Einfügen, bis zu zehn auf einmal.
+- **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Die App zeigt, wer gerade schreibt.
+- **Räume verwalten:** Räume anlegen, öffentliche finden, Mitglieder einladen und Rollen vergeben, Nachrichten anheften, zu einem Datum springen. Mitteilungen lassen sich je Raum einstellen, Strg/⌘ + K wechselt den Raum.
+- **Spaces und Threads:** Spaces fassen Räume zusammen und filtern die Liste. Antworten lassen sich in einem Thread bündeln und stehen trotzdem im Raum.
+- **Mit Meetling, Kalender und Kontakten verbunden:** eine Konferenz starten und den Raum einladen, aus einer Nachricht einen Termin machen, Kontakten mit Matrix-Adresse direkt schreiben.
+- **Direkt oder über den Relay:** Der Chat verbindet sich direkt mit dem Matrix-Server, auf Wunsch nur über den Relay.
+- **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
+- **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 
 ### Tresor, Sperre und Schlüssel
 
 <table>
 <tr>
-<td width="50%"><img src="docs/bilder/entsperren.png" alt="Sperrbildschirm mit Master-Passwort, Hardware-Token und grünem Punkt „SIP verbunden“"></td>
+<td width="50%"><img src="docs/bilder/entsperren.png" alt="Sperrbildschirm mit Master-Passwort, Hardware-Token und den grünen Punkten „SIP verbunden“, „Relay verbunden“ und „Chat verbunden“"></td>
 <td width="50%"><img src="docs/bilder/schluessel.png" alt="Einstellungen, Reiter Schlüssel: eigene Schlüssel je Konto und Schlüssel von Kontakten"></td>
 </tr>
 <tr>
@@ -118,7 +177,8 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 | Schlüsselableitung | Argon2id |
 | OpenPGP | Sequoia |
 | HTML-Bereinigung | ammonia |
-| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), cpal (Ton) |
+| Telefon | rsipstack (SIP), webrtc-srtp (SRTP), sframe, vodozemac und libcrux-ml-kem (Ende-zu-Ende, Post-Quanten), cpal (Ton) |
+| Chat (im Aufbau) | matrix-sdk (Matrix, Ende-zu-Ende-Verschlüsselung) |
 
 ## Aufbau
 
@@ -128,6 +188,9 @@ crates/mailkern/ Mail-, Kalender- und Kontaktkern: IMAP/SMTP, DAV, OpenPGP, Such
 crates/testserver/  Nachgestellte Mail- und DAV-Server für Tests (eigene Test-CA je Lauf)
 crates/hwtoken/  Hardware-Token (FIDO2 hmac-secret mit PIN) als Entsperr-Faktor; USB/HID bzw. Windows-WebAuthn-API
 crates/telefon/  SIP-Telefon: Anmeldung, Anrufe, RTP, Ton
+crates/chatkern/ Matrix-Chat (im Aufbau): Verbindung, Räume und Verlauf, siehe docs/chat.md
+crates/chatspeicher/  Speicher des Matrix-SDK im Tresor
+crates/bild/     Wandelt fremde Bilder in einem eigenen Prozess um
 crates/systemsperre/  Erkennung der Systemsperre (Linux, macOS, Windows)
 src-tauri/       Tauri-App (Rust)
 src/             Oberfläche (Svelte, TypeScript)

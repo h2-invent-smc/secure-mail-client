@@ -14,6 +14,7 @@ use crate::store::{get_setting, set_setting};
 
 const KEY: &str = "sip.account";
 const HISTORY_KEY: &str = "sip.history";
+const E2E_KEY: &str = "phone.e2e";
 /// Höchstzahl der Einträge in der Anrufliste.
 pub const HISTORY_MAX: usize = 200;
 /// Standardport für SIP über UDP und TCP.
@@ -221,21 +222,36 @@ pub struct PhoneContact {
     pub id: i64,
     pub name: String,
     pub phones: Vec<ical::Entry>,
+    /// Kennung aus der vCard; bleibt beim Abgleich gleich.
+    #[serde(skip)]
+    uid: String,
 }
 
-fn load(conn: &Connection, enabled_only: bool) -> Result<Vec<PhoneContact>> {
+/// Welche Adressbücher zählen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Books {
+    /// Eingeblendete.
+    Shown,
+    /// Auch ausgeblendete, aber nicht die abgeschalteter Konten.
+    Active,
+    All,
+}
+
+fn load(conn: &Connection, books: Books) -> Result<Vec<PhoneContact>> {
     // Wie die Kontaktliste; vorgemerkt gelöschte zählen nicht.
     let mut st = conn.prepare(
         "SELECT i.id, i.raw
          FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
               JOIN dav_accounts a ON a.id = c.account_id
-         WHERE c.kind = 'addressbook' AND a.active = 1 AND (c.enabled = 1 OR ?1 = 0)
+         WHERE c.kind = 'addressbook' AND (a.active = 1 OR ?2) AND (c.enabled = 1 OR ?1)
            AND (i.pending IS NULL OR i.pending <> 'delete')
            AND instr(upper(i.raw), 'TEL') > 0
          ORDER BY i.title COLLATE NOCASE, i.id",
     )?;
     let rows: Vec<(i64, String)> = st
-        .query_map([enabled_only], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([books != Books::Shown, books == Books::All], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows
         .into_iter()
@@ -250,6 +266,7 @@ fn load(conn: &Connection, enabled_only: bool) -> Result<Vec<PhoneContact>> {
                 id,
                 name: c.full_name,
                 phones,
+                uid: c.uid,
             })
         })
         .collect())
@@ -257,7 +274,7 @@ fn load(conn: &Connection, enabled_only: bool) -> Result<Vec<PhoneContact>> {
 
 /// Kontakte mit Telefonnummer aus den eingeblendeten Adressbüchern.
 pub fn contacts(conn: &Connection) -> Result<Vec<PhoneContact>> {
-    load(conn, true)
+    load(conn, Books::Shown)
 }
 
 /// Namen zu Rufnummern (alle Adressbücher), in der Reihenfolge der Anfrage.
@@ -265,7 +282,7 @@ pub fn names(conn: &Connection, numbers: &[String]) -> Result<Vec<Option<String>
     if numbers.iter().all(String::is_empty) {
         return Ok(vec![None; numbers.len()]);
     }
-    let all = load(conn, false)?;
+    let all = load(conn, Books::Active)?;
     Ok(numbers
         .iter()
         .map(|n| {
@@ -276,6 +293,61 @@ pub fn names(conn: &Connection, numbers: &[String]) -> Result<Vec<Option<String>
                 .map(|c| c.name.clone())
         })
         .collect())
+}
+
+// ---------------------------------------------------- Ende-zu-Ende je Kontakt
+
+/// UIDs der Kontakte, mit denen nur Ende-zu-Ende verschlüsselt gesprochen
+/// wird. Nur lokal: Der Adressbuchserver erfährt davon nichts.
+fn e2e_uids(conn: &Connection) -> Result<Vec<String>> {
+    match get_setting(conn, E2E_KEY)? {
+        None => Ok(Vec::new()),
+        // Unlesbar ist ein Fehler: Sonst fiele der Schutz unbemerkt weg.
+        Some(v) => serde_json::from_str(&v).map_err(|_| Error::Protocol),
+    }
+}
+
+fn uid(conn: &Connection, item: i64) -> Result<String> {
+    let raw: String = conn.query_row(
+        "SELECT i.raw FROM dav_items i JOIN dav_collections c ON c.id = i.collection_id
+         WHERE i.id = ?1 AND c.kind = 'addressbook'",
+        [item],
+        |r| r.get(0),
+    )?;
+    let u = ical::contact(&raw)?.uid;
+    if u.is_empty() {
+        return Err(Error::InvalidInput("Der Kontakt hat keine Kennung"));
+    }
+    Ok(u)
+}
+
+/// Verlangt der Kontakt Ende-zu-Ende-Verschlüsselung?
+pub fn contact_e2e(conn: &Connection, item: i64) -> Result<bool> {
+    let all = e2e_uids(conn)?;
+    // Ohne Kennung lässt sie sich nicht einschalten.
+    Ok(!all.is_empty() && uid(conn, item).is_ok_and(|u| all.contains(&u)))
+}
+
+pub fn set_contact_e2e(conn: &Connection, item: i64, on: bool) -> Result<()> {
+    let (mut all, u) = (e2e_uids(conn)?, uid(conn, item)?);
+    all.retain(|x| *x != u);
+    if on {
+        all.push(u);
+    }
+    let v = serde_json::to_string(&all).map_err(|_| Error::Protocol)?;
+    set_setting(conn, E2E_KEY, &v)
+}
+
+/// Gehört die Rufnummer zu einem Kontakt, der Ende-zu-Ende verlangt?
+pub fn wants_e2e(conn: &Connection, number: &str) -> Result<bool> {
+    let all = e2e_uids(conn)?;
+    if all.is_empty() || number.is_empty() {
+        return Ok(false);
+    }
+    // Ein abgeschaltetes Adressbuch hebt den Schutz nicht auf.
+    Ok(load(conn, Books::All)?
+        .iter()
+        .any(|c| all.contains(&c.uid) && c.phones.iter().any(|p| same_number(&p.value, number))))
 }
 
 // -------------------------------------------------------------- Anrufliste
@@ -439,5 +511,72 @@ mod tests {
         assert_eq!(account(&c).unwrap().unwrap().username, "+4930123");
         set_account(&c, None).unwrap();
         assert!(account(&c).unwrap().is_none());
+    }
+
+    /// Der Schalter hängt am Kontakt, nicht an Nummer oder Zeile, und gilt
+    /// für jede Schreibweise seiner Nummern.
+    #[test]
+    fn ende_zu_ende_je_kontakt() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE dav_accounts (id INTEGER PRIMARY KEY, active INTEGER);
+             CREATE TABLE dav_collections (id INTEGER PRIMARY KEY, account_id INTEGER, kind TEXT, enabled INTEGER);
+             CREATE TABLE dav_items (id INTEGER PRIMARY KEY, collection_id INTEGER, raw TEXT, title TEXT, pending TEXT);
+             INSERT INTO dav_accounts VALUES (1, 1);
+             INSERT INTO dav_collections VALUES (1, 1, 'addressbook', 1), (2, 1, 'calendar', 1);",
+        )
+        .unwrap();
+        let add = |id: i64, book: i64, uid: &str, tel: &str| {
+            let raw = format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\n{uid}FN:Test {id}\r\nTEL;TYPE=CELL:{tel}\r\nEND:VCARD\r\n"
+            );
+            c.execute(
+                "INSERT INTO dav_items VALUES (?1, ?2, ?3, 'Test', NULL)",
+                rusqlite::params![id, book, raw],
+            )
+            .unwrap();
+        };
+        add(1, 1, "UID:eins\r\n", "030 123456");
+        add(2, 1, "UID:zwei\r\n", "030 777");
+        add(3, 1, "", "030 888");
+        assert!(!wants_e2e(&c, "+4930123456").unwrap());
+        set_contact_e2e(&c, 1, true).unwrap();
+        set_contact_e2e(&c, 1, true).unwrap();
+        assert!(contact_e2e(&c, 1).unwrap() && !contact_e2e(&c, 2).unwrap());
+        assert!(wants_e2e(&c, "+4930123456").unwrap());
+        // Adressbuch ausgeblendet oder abgeschaltet: Der Schalter gilt weiter.
+        for (off, on) in [
+            (
+                "UPDATE dav_collections SET enabled = 0",
+                "UPDATE dav_collections SET enabled = 1",
+            ),
+            (
+                "UPDATE dav_accounts SET active = 0",
+                "UPDATE dav_accounts SET active = 1",
+            ),
+        ] {
+            c.execute(off, []).unwrap();
+            assert!(wants_e2e(&c, "+4930123456").unwrap(), "{off}");
+            c.execute(on, []).unwrap();
+        }
+        for n in ["030777", "", "123456"] {
+            assert!(!wants_e2e(&c, n).unwrap(), "{n:?}");
+        }
+        // Neu abgeglichen: andere Zeile und Nummer, gleiche Kennung.
+        c.execute("DELETE FROM dav_items WHERE id = 1", []).unwrap();
+        add(9, 1, "UID:eins\r\n", "0171 5550000");
+        assert!(contact_e2e(&c, 9).unwrap());
+        assert!(wants_e2e(&c, "+491715550000").unwrap());
+        assert!(!wants_e2e(&c, "030123456").unwrap());
+        set_contact_e2e(&c, 9, false).unwrap();
+        assert!(!wants_e2e(&c, "+491715550000").unwrap());
+        // Ohne Kennung und unbekannt: Fehler statt stiller Wirkungslosigkeit.
+        assert!(set_contact_e2e(&c, 3, true).is_err());
+        assert!(set_contact_e2e(&c, 77, true).is_err());
+        assert!(!contact_e2e(&c, 3).unwrap());
+        // Beschädigte Angabe: nicht als „aus“ behandeln.
+        set_setting(&c, E2E_KEY, "kaputt").unwrap();
+        assert!(wants_e2e(&c, "030777").is_err());
     }
 }

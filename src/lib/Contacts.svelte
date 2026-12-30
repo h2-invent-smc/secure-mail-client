@@ -17,12 +17,15 @@
     onsettings = () => {},
     onlock = () => {},
     oncompose = () => {},
+    onchat = null,
   }: {
     onmode: (m: Mode) => void;
     onsettings?: () => void;
     onlock?: () => void;
     /** Neue Mail an diese Adresse. */
     oncompose?: (address: string) => void;
+    /** Direktchat mit dieser Matrix-Adresse; `null`: Chat nicht eingerichtet. */
+    onchat?: ((address: string) => void) | null;
   } = $props();
 
   let accounts = $state<api.DavAccount[]>([]);
@@ -341,6 +344,7 @@
     creating={selected?.kind === "new"}
     {books}
     {oncompose}
+    {onchat}
     onnotice={(m) => (notice = m)}
     onchanged={(id) => {
       notice = "";

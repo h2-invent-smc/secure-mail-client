@@ -7,6 +7,12 @@ mod accounts;
 mod attachments;
 mod autoconfig;
 mod backup;
+mod chat;
+mod chat_files;
+mod chat_manage;
+mod chat_rooms;
+mod chat_search;
+mod chat_trust;
 mod crypto;
 mod dav;
 mod drafts;
@@ -16,6 +22,7 @@ mod invite;
 mod keys;
 /// Linux-Umgebung für WebKitGTK (#161); öffentlich für `main`.
 pub mod linux_env;
+pub use bild::{ARG as IMAGE_ARG, worker as image_worker};
 mod mail;
 mod mailto;
 mod meetling;
@@ -75,6 +82,8 @@ pub(crate) struct AppState {
     pub(crate) notify: notify::Notifier,
     /// Telefon (SIP).
     pub(crate) phone: phone::PhoneState,
+    /// Matrix-Chat.
+    pub(crate) chat: chat::ChatState,
     /// Abgeschottete HTML-Ansichten (nur Arbeitsspeicher, bis zur Sperre).
     pub(crate) html_views: html::Views,
     /// Ordner für im Standardprogramm geöffnete Anhänge (#153); wird beim
@@ -320,6 +329,7 @@ pub(crate) fn after_unlock(app: AppHandle, state: &Arc<AppState>, session: u64) 
         }
         notify::refresh(&app);
         phone::refresh(&app).await;
+        chat::refresh(&app).await;
         mail::sync_all(&app, &st).await;
         dav::sync_all(&app, &st).await;
         notify::refresh(&app);
@@ -550,6 +560,13 @@ pub fn run() {
     // #188: App-Ordner des alten Bezeichners übernehmen, bevor Tauri oder ein
     // Plugin einen neuen Ordner anlegt.
     appdirs::migrate(APP_IDENTIFIER);
+    // Das Matrix-SDK braucht für fremde Nachrichten mehr Stapel als üblich.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(chatkern::format::STACK)
+        .build()
+        .expect("Laufzeit für Hintergrundaufgaben");
+    tauri::async_runtime::set(runtime.handle().clone());
     tauri::Builder::default()
         // Zuerst: nur eine Instanz. Ein zweiter Start (z. B. über einen
         // mailto-Link) gibt Link und Fokus an die laufende App weiter.
@@ -619,6 +636,7 @@ pub fn run() {
                 compose_drop: Default::default(),
                 notify: Default::default(),
                 phone: Default::default(),
+                chat: Default::default(),
                 html_views: Default::default(),
                 open_dir,
             });
@@ -638,6 +656,7 @@ pub fn run() {
             mailto::init(app.handle());
             notify::init(app.handle());
             phone::init(app.handle());
+            chat::init(app.handle());
             tray::init(app.handle());
             // Autostart: ausgeblendet starten (nur mit Tray, sonst sichtbar).
             if tray::active()
@@ -665,6 +684,7 @@ pub fn run() {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 let app = window.app_handle();
                 if let Some(state) = app.try_state::<Arc<AppState>>()
+                    && !chat_files::dropped(app, &state, paths)
                     && !drafts::attach_dropped(app, &state, paths)
                 {
                     keys::import_dropped(app, &state, paths);
@@ -763,17 +783,104 @@ pub fn run() {
             phone::phone_hangup,
             phone::phone_mute,
             phone::phone_key,
+            phone::phone_secure,
+            phone::phone_unsecured,
+            phone::phone_e2e_decline,
+            phone::phone_e2e_compared,
+            phone::phone_contact_e2e_get,
+            phone::phone_contact_e2e_set,
             phone::phone_dial,
             phone::phone_retry,
             phone::phone_settings_get,
             phone::phone_account_save,
             phone::phone_account_remove,
+            phone::phone_enabled_set,
             phone::phone_local_set,
             phone::phone_devices,
             phone::phone_test_sound,
             phone::phone_contacts,
             phone::phone_history,
             phone::phone_history_clear,
+            chat::chat_status,
+            chat::chat_retry,
+            chat::chat_settings_get,
+            chat::chat_enabled_set,
+            chat::chat_locked_set,
+            chat::chat_relay_set,
+            chat::chat_find,
+            chat::chat_login,
+            chat::chat_login_cancel,
+            chat::chat_logout,
+            chat_rooms::chat_rooms,
+            chat_rooms::chat_room_open,
+            chat_rooms::chat_room_close,
+            chat_rooms::chat_room_older,
+            chat_rooms::chat_room_read,
+            chat_rooms::chat_send,
+            chat_rooms::chat_send_retry,
+            chat_rooms::chat_edit,
+            chat_rooms::chat_delete,
+            chat_rooms::chat_react,
+            chat_rooms::chat_typing,
+            chat_rooms::chat_send_discard,
+            chat_rooms::chat_invite_accept,
+            chat_rooms::chat_invite_decline,
+            chat_rooms::chat_avatar,
+            chat_rooms::chat_forward,
+            chat_rooms::chat_open_link,
+            chat_rooms::chat_contacts,
+            chat_rooms::chat_members,
+            chat_rooms::chat_draft,
+            chat_rooms::chat_draft_set,
+            chat_rooms::chat_room_newer,
+            chat_search::chat_search,
+            chat_search::chat_search_set,
+            chat_search::chat_search_state,
+            chat_files::chat_file_kind,
+            chat_files::chat_file_view,
+            chat_files::chat_file_save,
+            chat_files::chat_pick,
+            chat_files::chat_paste,
+            chat_files::chat_pick_view,
+            chat_files::chat_pick_remove,
+            chat_files::chat_drop,
+            chat_files::chat_send_files,
+            chat_manage::chat_create,
+            chat_manage::chat_join,
+            chat_manage::chat_public,
+            chat_manage::chat_details,
+            chat_manage::chat_mode,
+            chat_manage::chat_keywords,
+            chat_manage::chat_keyword_set,
+            chat_manage::chat_pin,
+            chat_manage::chat_name,
+            chat_manage::chat_topic,
+            chat_manage::chat_invite,
+            chat_manage::chat_kick,
+            chat_manage::chat_ban,
+            chat_manage::chat_role,
+            chat_manage::chat_leave,
+            chat_manage::chat_at_time,
+            chat_manage::chat_direct,
+            chat_manage::chat_space_rooms,
+            chat_manage::chat_space_put,
+            chat_rooms::chat_spaces,
+            chat_trust::chat_trust,
+            chat_trust::chat_devices,
+            chat_trust::chat_compare_start,
+            chat_trust::chat_compare_accept,
+            chat_trust::chat_compare_answer,
+            chat_trust::chat_compare_close,
+            chat_trust::chat_recovery_create,
+            chat_trust::chat_recover,
+            chat_trust::chat_reset,
+            chat_trust::chat_reset_finish,
+            chat_trust::chat_reset_cancel,
+            chat_trust::chat_known,
+            chat_trust::chat_known_accept,
+            chat_rooms::chat_report,
+            chat_rooms::chat_blocked,
+            chat_rooms::chat_block,
             ui::flag_color_get,
             ui::flag_color_set,
             ui::work_hours_get,
@@ -896,6 +1003,7 @@ pub fn run() {
             {
                 let _ = mailkern::viewer::clear(&state.open_dir);
                 phone::shutdown(&state);
+                chat::shutdown(&state);
             }
         });
 }

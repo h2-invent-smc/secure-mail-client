@@ -1057,6 +1057,7 @@ impl From<&String> for ContactInputOf {
             org: c.org,
             emails: c.emails,
             phones: c.phones,
+            chats: None,
             note: c.note,
             keys: None,
         })

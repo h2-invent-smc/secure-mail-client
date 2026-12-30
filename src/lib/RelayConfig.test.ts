@@ -39,6 +39,14 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
 describe("Konfiguration vom Relay", () => {
+  it("Schalter für Telefon und Chat in der Vorschau", async () => {
+    vi.mocked(api.relayConfigFetch).mockResolvedValueOnce({ accounts: [], dav: [], phone: false, chat: { enabled: true, homeserver: "https://matrix.example.org/" }, released: 0 });
+    render(RelaySettings);
+    await fireEvent.click(await screen.findByTestId("relay-config-laden"));
+    expect((await screen.findByTestId("relay-config-telefon")).textContent).toContain("ausgeblendet");
+    expect(screen.getByTestId("relay-config-chat").textContent).toMatch(/eingeschaltet, Homeserver https:\/\/matrix\.example\.org\//);
+  });
+
   it("laden, Vorschau ohne Passwörter, anwenden und neu starten", async () => {
     render(RelaySettings);
     await fireEvent.click(await screen.findByTestId("relay-config-laden"));

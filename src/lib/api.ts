@@ -1,5 +1,5 @@
 // Schnittstelle zum Rust-Kern. Passwörter werden nur übergeben, nie gespeichert.
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface Status {
@@ -662,6 +662,8 @@ export interface MeetlingConference {
   url: string;
   editUrl: string | null;
   text: string;
+  /** Wie `text`, aber ohne Bearbeitungslink. */
+  invite: string;
   location: string;
 }
 export const meetlingGet = () => invoke<MeetlingStatus>("meetling_get");
@@ -697,11 +699,30 @@ export interface PhoneCall {
   muted: boolean;
   /** Ton bis zum Anbieter verschlüsselt (SRTP). */
   encrypted: boolean;
+  /** Ton bis zur Gegenstelle verschlüsselt. */
+  e2e: CallE2e;
+  /** Es steht nicht fest, ob der Kontakt Verschlüsselung verlangt (gesperrt oder Fehler). */
+  unchecked: boolean;
 }
+/**
+ * `asked`: Die Gegenseite möchte verschlüsseln. `held`: Das Mikrofon ist solange aus.
+ * `code`: Vergleichscode, den sich beide vorlesen; `verified`: vom Nutzer bestätigt.
+ * `failed` und `mismatch` (abweichender Code): Das Mikrofon ist aus.
+ */
+export type CallE2e =
+  | { state: "off" }
+  | { state: "asked" }
+  | { state: "pending"; held: boolean }
+  | { state: "active"; code: string; verified: boolean }
+  | { state: "failed" }
+  | { state: "broken"; code: string }
+  | { state: "mismatch" };
 export interface PhoneView {
+  /** Eingeschaltet; sonst fehlt das Telefon überall. */
+  enabled: boolean;
   /** Das Telefon läuft (Zugang und Passwort vorhanden). */
   configured: boolean;
-  /** Ein Zugang ist eingerichtet (auch gesperrt bekannt, ohne Angaben dazu). */
+  /** Eingeschaltet, und ein Zugang ist eingerichtet (auch gesperrt bekannt, ohne Angaben dazu). */
   account: boolean;
   registration: PhoneRegistration;
   call: PhoneCall | null;
@@ -730,6 +751,9 @@ export interface PhoneDeviceList {
   outputs: { id: string; name: string }[];
 }
 export interface PhoneSettings {
+  enabled: boolean;
+  /** Ein- und Ausschalten gibt der Relay vor. */
+  enabledManaged: boolean;
   account: SipAccount | null;
   /** Vom Relay vorgegeben: nicht änderbar. */
   managed: boolean;
@@ -752,11 +776,442 @@ export interface PhoneHistoryRow {
   seconds: number;
   outcome: CallOutcome;
 }
+// Matrix-Chat
+export type ChatReason = "certificate" | "signedOut" | "relay" | "start";
+export type ChatConnection = { state: "connecting" } | { state: "online" } | { state: "failed"; reason: ChatReason };
+export interface ChatView {
+  /** Eingeschaltet; sonst fehlt der Bereich überall. */
+  enabled: boolean;
+  /** Eingeschaltet, und ein Konto ist angemeldet. */
+  account: boolean;
+  connection: ChatConnection;
+}
+export interface ChatSettings {
+  enabled: boolean;
+  /** Ein- und Ausschalten gibt der Relay vor. */
+  enabledManaged: boolean;
+  /** Vom Relay vorgegebener Homeserver. */
+  homeserver: string | null;
+  account: { homeserver: string; userId: string; deviceId: string } | null;
+  locked: boolean;
+  lockedAvailable: boolean;
+  /** Über den Relay statt direkt. */
+  relay: boolean;
+  /** Ein Relay ist eingeschaltet. */
+  relayAvailable: boolean;
+}
+export interface ChatServer {
+  homeserver: string;
+  user: string | null;
+  /** Anmeldung im Browser, sonst mit Passwort. */
+  browser: boolean;
+}
+export const chatStatus = () => invoke<ChatView>("chat_status");
+export const chatRetry = () => invoke<void>("chat_retry");
+export const chatSettingsGet = () => invoke<ChatSettings>("chat_settings_get");
+export const chatEnabledSet = (on: boolean) => invoke<ChatSettings>("chat_enabled_set", { on });
+export const chatLockedSet = (on: boolean) => invoke<ChatSettings>("chat_locked_set", { on });
+export const chatRelaySet = (on: boolean) => invoke<ChatSettings>("chat_relay_set", { on });
+export const chatFind = (input: string) => invoke<ChatServer>("chat_find", { input });
+export const chatLogin = (homeserver: string, user: string | null, password: string | null) =>
+  invoke<ChatSettings>("chat_login", { homeserver, user, password });
+export const chatLoginCancel = () => invoke<void>("chat_login_cancel");
+/** `confirmed`: Der Server hat die Sitzung beendet. */
+export const chatLogout = () => invoke<{ settings: ChatSettings; confirmed: boolean }>("chat_logout");
+export const onChatState = (cb: (v: ChatView) => void): Promise<UnlistenFn> =>
+  listen<ChatView>("chat-status", (e) => cb(e.payload));
+
+/** Der Name ist frei wählbar; eindeutig ist nur `id`. */
+export interface ChatPerson {
+  id: string;
+  name: string;
+  avatar: string | null;
+}
+export interface ChatRoom {
+  id: string;
+  name: string;
+  direct: boolean;
+  encrypted: boolean;
+  avatar: string | null;
+  invited: boolean;
+  /** Einladung in einen Space statt in einen Raum. */
+  space: boolean;
+  inviter: ChatPerson | null;
+  unread: number;
+  mentioned: boolean;
+  muted: boolean;
+  last: { sender: string; own: boolean; text: string; unsent: boolean } | null;
+  /** Millisekunden seit 1970. */
+  time: number | null;
+}
+/** Element einer formatierten Nachricht, vom Kern aus fremdem HTML übersetzt. */
+export interface ChatElement {
+  t:
+    | "p" | "strong" | "em" | "s" | "u" | "code" | "sub" | "sup" | "a" | "mention" | "br" | "hr" | "pre" | "blockquote"
+    | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+    | "table" | "thead" | "tbody" | "tr" | "th" | "td";
+  c?: ChatNode[];
+  /** Codeblock. */
+  code?: string;
+  lang?: string;
+  /** Erwähnung: Matrix-Adresse der Person. */
+  id?: string;
+  /** Link: geprüfte Web-Adresse und Nummer für `chatOpenLink`. */
+  href?: string;
+  n?: number;
+  start?: number;
+}
+export type ChatNode = string | ChatElement;
+export interface ChatReaction {
+  /** Unterscheidet auch gleich aussehende; nicht anzeigen. */
+  id: string;
+  key: string;
+  count: number;
+  own: boolean;
+  /** Matrix-Adressen, nicht unbedingt alle. */
+  people: string[];
+}
+/** Angaben des Absenders zu einer Datei; ungeprüft. */
+export interface ChatFile {
+  kind: "image" | "pdf" | "video" | "audio" | "other";
+  name: string;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+}
+export interface ChatMessage {
+  kind: "message";
+  key: string;
+  /** Kennung beim Server; `null`, solange sie noch nicht dort ist. */
+  event: string | null;
+  sender: ChatPerson;
+  own: boolean;
+  time: number;
+  text: string;
+  /** Formatierter Inhalt; `null`: einfacher Text. */
+  content: ChatNode[] | null;
+  /** Datei; `text` ist dann die Bildunterschrift. */
+  file: ChatFile | null;
+  style: "text" | "emote" | "notice" | "placeholder";
+  /** Nur bis zu drei Emojis. */
+  big: boolean;
+  edited: boolean;
+  /** Beantwortete Nachricht; Name und Text fehlen, solange sie nicht geladen ist. */
+  reply: { event: string; name: string | null; text: string | null } | null;
+  /** Erste Nachricht des Threads, zu dem sie gehört. */
+  thread: string | null;
+  /** Antworten im Thread, der mit ihr beginnt. */
+  replies: number | null;
+  reactions: ChatReaction[];
+  /** Ich kann sie bearbeiten. */
+  editable: boolean;
+  delivery: "sent" | "sending" | "failed";
+  error: string | null;
+  seen: boolean;
+  /** Erwähnt mich. */
+  mentioned: boolean;
+  warning: string | null;
+}
+export type ChatItem =
+  | ChatMessage
+  | { kind: "info"; key: string; time: number; text: string }
+  | { kind: "day"; key: string; time: number }
+  | { kind: "unread" | "start" | "hidden"; key: string };
+export type ChatChange =
+  | { op: "reset"; items: ChatItem[] }
+  | { op: "splice"; at: number; remove: number; items: ChatItem[] };
+
+export const chatRooms = () => invoke<ChatRoom[]>("chat_rooms");
+export const onChatRooms = (cb: (l: ChatRoom[]) => void): Promise<UnlistenFn> =>
+  listen<ChatRoom[]>("chat-rooms", (e) => cb(e.payload));
+/** Öffnet einen Raum statt des bisherigen; `cb` erhält Verlauf und Änderungen.
+ * `at`: Fundstelle, bei der er beginnt; sonst das Ende. */
+export function chatRoomOpen(room: string, at: string | null, cb: (c: ChatChange[]) => void): Promise<void> {
+  const changes = new Channel<ChatChange[]>();
+  changes.onmessage = cb;
+  return invoke<void>("chat_room_open", { room, at, changes });
+}
+/** Öffnet nur den Thread, der mit der Nachricht `root` beginnt. */
+export function chatThreadOpen(room: string, root: string, cb: (c: ChatChange[]) => void): Promise<void> {
+  const changes = new Channel<ChatChange[]>();
+  changes.onmessage = cb;
+  return invoke<void>("chat_room_open", { room, at: null, thread: root, changes });
+}
+/** Ein Space, in dem ich Mitglied bin. */
+export interface ChatSpace {
+  id: string;
+  name: string;
+  avatar: string | null;
+  /** 0: ganz oben, 1: in einem anderen Space, … */
+  depth: number;
+  /** Direkt enthaltene Räume und Spaces. */
+  children: string[];
+  /** Alles darin, auch über enthaltene Spaces. */
+  rooms: string[];
+  /** Ich darf Räume aufnehmen und entfernen. */
+  edit: boolean;
+}
+/** Raum oder Space in einem Space; alle Angaben sind fremd. */
+export interface ChatSpaceRoom {
+  id: string;
+  address: string;
+  name: string;
+  topic: string;
+  members: number;
+  joined: boolean;
+  space: boolean;
+}
+export const chatSpaces = () => invoke<ChatSpace[]>("chat_spaces");
+export const onChatSpaces = (cb: (l: ChatSpace[]) => void): Promise<UnlistenFn> => listen<ChatSpace[]>("chat-spaces", (e) => cb(e.payload));
+export const chatSpaceRooms = (space: string) => invoke<ChatSpaceRoom[]>("chat_space_rooms", { space });
+export const chatSpacePut = (space: string, room: string, on: boolean) => invoke<void>("chat_space_put", { space, room, on });
+export const chatRoomClose = (room: string) => invoke<void>("chat_room_close", { room });
+/** `true`: Es gibt keine älteren Nachrichten. */
+export const chatRoomOlder = (room: string) => invoke<boolean>("chat_room_older", { room });
+/** Neuere Nachrichten nach einer Fundstelle. `true`: Das Ende ist erreicht. */
+export const chatRoomNewer = (room: string) => invoke<boolean>("chat_room_newer", { room });
+export const chatRoomRead = (room: string) => invoke<void>("chat_room_read", { room });
+/** `reply`: Kennung der beantworteten Nachricht. */
+export const chatSend = (room: string, text: string, reply: string | null = null) => invoke<void>("chat_send", { room, text, reply });
+export const chatEdit = (room: string, key: string, text: string) => invoke<void>("chat_edit", { room, key, text });
+export const chatDelete = (room: string, key: string) => invoke<void>("chat_delete", { room, key });
+/** Setzt die eigene Reaktion oder nimmt sie zurück. */
+export const chatReact = (room: string, key: string, reaction: string) => invoke<void>("chat_react", { room, key, reaction });
+export const chatTyping = (room: string, on: boolean) => invoke<void>("chat_typing", { room, on });
+export interface ChatWriters {
+  room: string;
+  people: ChatPerson[];
+}
+export const onChatTyping = (cb: (v: ChatWriters) => void): Promise<UnlistenFn> => listen<ChatWriters>("chat-typing", (e) => cb(e.payload));
+export const chatSendRetry = (room: string, key: string) => invoke<void>("chat_send_retry", { room, key });
+export const chatSendDiscard = (room: string, key: string) => invoke<void>("chat_send_discard", { room, key });
+export const chatInviteAccept = (room: string) => invoke<void>("chat_invite_accept", { room });
+export const chatInviteDecline = (room: string) => invoke<void>("chat_invite_decline", { room });
+/** Leitet eine Textnachricht weiter: an einen Raum (`!…`) oder eine Person (`@…`). */
+export const chatForward = (room: string, key: string, to: string) => invoke<void>("chat_forward", { room, key, to });
+/** Nur nach Rückfrage aufrufen. */
+export const chatOpenLink = (room: string, key: string, link: number) => invoke<void>("chat_open_link", { room, key, link });
+/** Wen eine Nachricht erwähnen kann; `everyone`: auch `@room`. */
+export interface ChatMembers {
+  /** Eigene Matrix-Adresse. */
+  me: string;
+  /** Alle anderen. */
+  people: ChatPerson[];
+  everyone: boolean;
+  /** Ich darf fremde Nachrichten löschen. */
+  redact: boolean;
+  /** Ich darf Nachrichten anheften. */
+  pin: boolean;
+}
+export const chatMembers = (room: string) => invoke<ChatMembers>("chat_members", { room });
+export const chatDraft = (room: string) => invoke<string>("chat_draft", { room });
+export const chatDraftSet = (room: string, text: string) => invoke<void>("chat_draft_set", { room, text });
+export const chatReport = (room: string, key: string, reason: string) => invoke<void>("chat_report", { room, key, reason });
+/** Matrix-Adressen der blockierten Personen. */
+export const chatBlocked = () => invoke<string[]>("chat_blocked");
+export const chatBlock = (person: string, on: boolean) => invoke<void>("chat_block", { person, on });
+export type ChatSearchRange = "6" | "12" | "all";
+export type ChatStorageLimit = "1" | "2" | "5" | "10" | "all";
+export interface ChatSearchSettings {
+  /** Zeitraum in Monaten. */
+  range: ChatSearchRange;
+  /** Größter Speicherplatz in GB. */
+  limit: ChatStorageLimit;
+  paused: boolean;
+}
+export interface ChatSearchView {
+  settings: ChatSearchSettings;
+  progress: {
+    /** Alle Räume sind ab hier vollständig (Millisekunden). */
+    since: number | null;
+    complete: boolean;
+    /** Die Speichergrenze lässt nicht mehr zu. */
+    full: boolean;
+    /** Der Chat belegt mehr als die Grenze. */
+    over: boolean;
+    /** Das Aufräumen kam nicht bis zum Ziel. */
+    tight: boolean;
+    used: number;
+    /** Nachrichten im Zeitraum ohne Schlüssel. */
+    unreadable: number;
+  };
+}
+export interface ChatHit {
+  event: string;
+  room: string;
+  sender: ChatPerson;
+  time: number;
+  /** Ausschnitt in Stücken; `true`: Fundstelle. */
+  parts: [string, boolean][];
+}
+export const chatSearchState = () => invoke<ChatSearchView>("chat_search_state");
+export const chatSearchSet = (settings: ChatSearchSettings) => invoke<ChatSearchView>("chat_search_set", { settings });
+export const onChatSearch = (cb: (v: ChatSearchView) => void): Promise<UnlistenFn> =>
+  listen<ChatSearchView>("chat-search", (e) => cb(e.payload));
+/** Sucht in den Nachrichten auf dem Gerät. */
+export const chatSearch = (text: string, room: string | null, sender: string | null) =>
+  invoke<ChatHit[]>("chat_search", { text, room, sender });
+/** Kontakte mit Matrix-Adresse aus dem Adressbuch. */
+/** Bild oder PDF-Seite: Breite, Höhe, Seiten (je vier Bytes), dann RGBA. */
+export const chatFileView = (room: string, key: string, page: number, width: number, height: number, auto: boolean) =>
+  invoke<ArrayBuffer>("chat_file_view", { room, key, page, width, height, auto });
+/** Art nach dem Inhalt; lädt nur die ersten Bytes. */
+export const chatFileKind = (room: string, key: string) => invoke<ChatFile["kind"]>("chat_file_kind", { room, key });
+export const chatFileSave = (room: string, key: string) => invoke<{ saved: boolean; path: string | null }>("chat_file_save", { room, key });
+/** Zum Senden ausgewählte Datei; der Inhalt bleibt im Kern. */
+export interface ChatPick {
+  id: number;
+  name: string;
+  size: number;
+  picture: boolean;
+}
+export const chatPick = (room: string) => invoke<ChatPick[]>("chat_pick", { room });
+export const chatPaste = (room: string, data: Uint8Array) => invoke<ChatPick[]>("chat_paste", data, { headers: { room } });
+export const chatPickView = (id: number) => invoke<ArrayBuffer>("chat_pick_view", { id });
+export const chatPickRemove = (id: number) => invoke<void>("chat_pick_remove", { id });
+/** Raum, der abgelegte Dateien annimmt; `null` verwirft die Auswahl. */
+export const chatDrop = (room: string | null) => invoke<void>("chat_drop", { room });
+export const chatSendFiles = (room: string, ids: number[], text: string, reply: string | null = null) =>
+  invoke<void>("chat_send_files", { room, ids, text, reply });
+export interface ChatDropped {
+  room: string;
+  picks: ChatPick[];
+  error: string | null;
+}
+export const onChatFiles = (cb: (v: ChatDropped) => void): Promise<UnlistenFn> => listen<ChatDropped>("chat-files", (e) => cb(e.payload));
+
+export interface ChatNew {
+  name: string;
+  topic: string;
+  encrypted: boolean;
+  /** Fasst Räume zusammen und hat selbst keine Nachrichten. */
+  space: boolean;
+  /** Steht im Verzeichnis des Servers, jeder kann beitreten. */
+  public: boolean;
+  invite: string[];
+}
+export type ChatRole = "creator" | "admin" | "moderator" | "user";
+export interface ChatMember extends ChatPerson {
+  role: ChatRole;
+  invited: boolean;
+  banned: boolean;
+  own: boolean;
+  kick: boolean;
+  ban: boolean;
+  promote: boolean;
+}
+export type ChatMode = "default" | "all" | "mentions" | "mute";
+export interface ChatPinned {
+  event: string;
+  sender: string;
+  text: string;
+}
+export interface ChatDetails {
+  id: string;
+  topic: string;
+  address: string | null;
+  public: boolean;
+  count: number;
+  members: ChatMember[];
+  can: { invite: boolean; name: boolean; topic: boolean; pin: boolean };
+  mode: ChatMode;
+  pinned: ChatPinned[];
+}
+/** Treffer im Verzeichnis öffentlicher Räume; alle Angaben sind fremd. */
+export interface ChatFound {
+  address: string;
+  name: string;
+  topic: string;
+  members: number;
+  joined: string | null;
+}
+export const chatCreate = (room: ChatNew) => invoke<string>("chat_create", { new: room });
+/** Adresse, Kennung oder Link; liefert die Kennung des Raums. */
+export const chatJoin = (address: string) => invoke<string>("chat_join", { address });
+/** Direktchat mit einer Person, bei Bedarf neu und verschlüsselt. */
+export const chatDirect = (person: string) => invoke<string>("chat_direct", { person });
+export const chatPublic = (query: string, server: string) => invoke<ChatFound[]>("chat_public", { query, server });
+export const chatDetails = (room: string) => invoke<ChatDetails>("chat_details", { room });
+export const chatMode = (room: string, mode: ChatMode) => invoke<void>("chat_mode", { room, mode });
+export const chatKeywords = () => invoke<string[]>("chat_keywords");
+export const chatKeywordSet = (word: string, on: boolean) => invoke<void>("chat_keyword_set", { word, on });
+export const chatPin = (room: string, event: string, on: boolean) => invoke<void>("chat_pin", { room, event, on });
+export const chatName = (room: string, name: string) => invoke<void>("chat_name", { room, name });
+export const chatTopic = (room: string, topic: string) => invoke<void>("chat_topic", { room, topic });
+export const chatInvite = (room: string, person: string) => invoke<void>("chat_invite", { room, person });
+export const chatKick = (room: string, person: string) => invoke<void>("chat_kick", { room, person });
+export const chatBan = (room: string, person: string, on: boolean) => invoke<void>("chat_ban", { room, person, on });
+export const chatRole = (room: string, person: string, role: ChatRole) => invoke<void>("chat_role", { room, person, role });
+export const chatLeave = (room: string) => invoke<void>("chat_leave", { room });
+/** Kennung der ersten Nachricht ab einem Zeitpunkt (Millisekunden seit 1970). */
+export const chatAtTime = (room: string, time: number) => invoke<string>("chat_at_time", { room, time });
+
+/** Stand der Geräte und Schlüssel des eigenen Kontos. */
+export interface ChatTrust {
+  device: "unknown" | "confirmed" | "unconfirmed";
+  recovery: "unknown" | "off" | "on" | "incomplete";
+  /** Nachrichtenschlüssel liegen verschlüsselt auf dem Server. */
+  backup: boolean;
+  /** Es gibt ein anderes bestätigtes Gerät zum Vergleichen. */
+  others: boolean;
+  compare: ChatCompare | null;
+}
+export type ChatCancelled = "here" | "there" | "timeout" | "mismatch" | "elsewhere" | "unproven" | "other";
+/** Ein Vergleich mit einem eigenen Gerät (`own`) oder einer Person. */
+export type ChatCompare = { person: ChatPerson; own: boolean; incoming: boolean } & (
+  | { stage: "asked" | "waiting" | "matched" | "done" }
+  | { stage: "compare"; with: [string, string][] }
+  | { stage: "cancelled"; with: ChatCancelled }
+);
+export interface ChatDevice {
+  id: string;
+  name: string | null;
+  this: boolean;
+  confirmed: boolean;
+  /** Millisekunden; `null`: Der Server nennt keinen Zeitpunkt. */
+  seen: number | null;
+}
+/** `changed`: neue Identität; `broken`: dasselbe bei einer bestätigten Person. */
+export type ChatKnown = "none" | "seen" | "confirmed" | "changed" | "broken";
+export const chatTrust = () => invoke<ChatTrust>("chat_trust");
+export const onChatTrust = (cb: (v: ChatTrust) => void): Promise<UnlistenFn> => listen<ChatTrust>("chat-trust", (e) => cb(e.payload));
+export const chatDevices = () => invoke<ChatDevice[]>("chat_devices");
+/** `null`: mit den eigenen anderen Geräten. */
+export const chatCompareStart = (person: string | null) => invoke<void>("chat_compare_start", { person });
+export const chatCompareAccept = () => invoke<void>("chat_compare_accept");
+export const chatCompareAnswer = (same: boolean) => invoke<void>("chat_compare_answer", { same });
+export const chatCompareClose = () => invoke<void>("chat_compare_close");
+/** Antwort: der Wiederherstellungsschlüssel, nur dieses eine Mal. */
+export const chatRecoveryCreate = (replace: boolean) => invoke<string>("chat_recovery_create", { replace });
+export const chatRecover = (key: string) => invoke<void>("chat_recover", { key });
+export const chatReset = () => invoke<"done" | "password" | "browser">("chat_reset");
+export const chatResetFinish = (password: string | null) => invoke<void>("chat_reset_finish", { password });
+export const chatResetCancel = () => invoke<void>("chat_reset_cancel");
+export const chatKnown = (person: string) => invoke<ChatKnown>("chat_known", { person });
+export const chatKnownAccept = (person: string) => invoke<void>("chat_known_accept", { person });
+export interface ChatChanged {
+  room: string;
+  people: [ChatPerson, "changed" | "broken"][];
+}
+export const onChatChanged = (cb: (v: ChatChanged) => void): Promise<UnlistenFn> => listen<ChatChanged>("chat-changed", (e) => cb(e.payload));
+
+export const chatContacts = () => invoke<{ id: string; name: string }[]>("chat_contacts");
+/** Profilbild als Bildpunkte: 96 × 96, RGBA. */
+export const chatAvatar = (uri: string) => invoke<ArrayBuffer>("chat_avatar", { uri });
+
 export const phoneStatus = () => invoke<PhoneView>("phone_status");
 export const phoneAnswer = (id: number) => invoke<void>("phone_answer", { id });
 export const phoneHangup = (id: number) => invoke<void>("phone_hangup", { id });
 export const phoneMute = (id: number, on: boolean) => invoke<void>("phone_mute", { id, on });
 export const phoneKey = (id: number, key: string) => invoke<void>("phone_key", { id, key });
+export const phoneSecure = (id: number) => invoke<void>("phone_secure", { id });
+export const phoneUnsecured = (id: number) => invoke<void>("phone_unsecured", { id });
+export const phoneE2eDecline = (id: number) => invoke<void>("phone_e2e_decline", { id });
+/** Ergebnis des Vergleichs für den angezeigten Code; `same: false` schaltet das Mikrofon endgültig ab. */
+export const phoneE2eCompared = (id: number, code: string, same: boolean) => invoke<void>("phone_e2e_compared", { id, code, same });
+/** Mit diesem Kontakt nur Ende-zu-Ende verschlüsselt sprechen. */
+export const phoneContactE2eGet = (id: number) => invoke<boolean>("phone_contact_e2e_get", { id });
+export const phoneContactE2eSet = (id: number, on: boolean) => invoke<void>("phone_contact_e2e_set", { id, on });
 export const phoneDial = (number: string) => invoke<void>("phone_dial", { number });
 export const phoneRetry = () => invoke<void>("phone_retry");
 export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get");
@@ -764,6 +1219,7 @@ export const phoneSettingsGet = () => invoke<PhoneSettings>("phone_settings_get"
 export const phoneAccountSave = (account: SipAccount, password: string | null) =>
   invoke<PhoneSettings>("phone_account_save", { account, password });
 export const phoneAccountRemove = () => invoke<PhoneSettings>("phone_account_remove");
+export const phoneEnabledSet = (on: boolean) => invoke<PhoneSettings>("phone_enabled_set", { on });
 export const phoneLocalSet = (locked: boolean, devices: PhoneDeviceChoice) =>
   invoke<PhoneSettings>("phone_local_set", { locked, devices });
 export const phoneDevices = () => invoke<PhoneDeviceList>("phone_devices");
@@ -1177,6 +1633,8 @@ export interface ContactView {
   org: string;
   emails: ContactEntry[];
   phones: ContactEntry[];
+  /** Matrix-Adressen. */
+  chats?: string[];
   note: string;
   keys: ContactKeyView[];
 }
@@ -1353,6 +1811,8 @@ export interface ContactInput {
   emails: ContactEntry[];
   phones: ContactEntry[];
   note: string;
+  /** Matrix-Adressen: null = unverändert. */
+  chats?: string[] | null;
   /** Schlüssel: null = unverändert; sonst vorhandene behalten (`keep`) oder
    *  aus dem Schlüsselbund (`fingerprint`). */
   keys?: { keep?: number; fingerprint?: string }[] | null;
@@ -1426,6 +1886,10 @@ export interface NotifyPrefs {
   reminders: boolean;
   /** Gesperrt: „Termin im Kalender … findet in x Minuten statt“. */
   remindersLocked: boolean;
+  /** Neue Chat-Nachrichten (entsperrt mit Name und Text). */
+  chat: boolean;
+  /** Gesperrt: „Neue Chat-Nachricht“. */
+  chatLocked: boolean;
   /** Standard-Erinnerung in Minuten oder null (keine). */
   defaultAlarm: number | null;
 }
@@ -1509,10 +1973,13 @@ export interface RelayConfigPreview {
   sip?: { server: string; transport: SipTransport; srtp: boolean; username: string; exists: boolean } | null;
   /** Vorgegebene Meetling-Adresse (ab smc-config.v5). */
   meetling?: string | null;
+  /** Telefon anzeigen, Chat anzeigen und Homeserver (ab smc-config.v8). */
+  phone?: boolean | null;
+  chat?: { enabled: boolean; homeserver?: string } | null;
   released: number;
 }
 export interface RelayConfigReport {
-  entries: { kind: "account" | "dav" | "meetling" | "sip"; id: string; name: string; ok: boolean; error: string | null }[];
+  entries: { kind: "account" | "dav" | "meetling" | "sip" | "phone" | "chat"; id: string; name: string; ok: boolean; error: string | null }[];
   released: number;
 }
 export const relayConfigFetch = () => invoke<RelayConfigPreview>("relay_config_fetch");

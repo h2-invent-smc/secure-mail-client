@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chat-avatar"
+description = "Enables the chat_avatar command without any pre-configured scope."
+commands.allow = ["chat_avatar"]
+
+[[permission]]
+identifier = "deny-chat-avatar"
+description = "Denies the chat_avatar command without any pre-configured scope."
+commands.deny = ["chat_avatar"]

@@ -280,6 +280,28 @@ pub async fn relay_config_apply(
         });
     }
 
+    // Schalter für Telefon und Chat: gelten sofort, bei Freigabe bleiben sie,
+    // wie sie sind.
+    let switches_released = usize::from(m.phone.is_some() && cfg.phone.is_none())
+        + usize::from(m.chat.is_some() && cfg.chat.is_none());
+    m.phone = cfg.phone;
+    m.chat = cfg.chat;
+    for (kind, on) in [
+        ("phone", m.phone),
+        ("chat", m.chat.as_ref().map(|c| c.enabled)),
+    ] {
+        if let Some(on) = on {
+            let what = if kind == "phone" { "Telefon" } else { "Chat" };
+            entries.push(ApplyEntry {
+                kind,
+                id: kind.into(),
+                name: format!("{what} {}", if on { "ein" } else { "aus" }),
+                ok: true,
+                error: None,
+            });
+        }
+    }
+
     // Einträge, die der Relay nicht mehr liefert, werden freigegeben (nichts
     // wird gelöscht).
     let keep_acc: Vec<&String> = entries
@@ -302,9 +324,11 @@ pub async fn relay_config_apply(
     m.dav.retain(|k, _| keep_dav.contains(&k));
     let released = before - m.accounts.len() - m.dav.len()
         + usize::from(sip_before && !m.sip)
-        + usize::from(meetling_released);
+        + usize::from(meetling_released)
+        + switches_released;
     db.run(|c| autoconfig::save_managed(c, &m)).map_err(kern)?;
     crate::phone::refresh(&app).await;
+    crate::chat::refresh(&app).await;
     // #142: Mit angewendeter Konfiguration ist der Relay festgelegt
     // (eingeschaltet, nicht mehr abschaltbar). Gilt ab dem Neustart.
     if entries.iter().any(|e| e.ok) {

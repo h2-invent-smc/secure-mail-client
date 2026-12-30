@@ -211,6 +211,8 @@ pub struct Conference {
     pub edit_url: Option<String>,
     /// Text für die Notiz: Teilnahmelink, Einwahl, Bearbeitungslink.
     pub text: String,
+    /// Wie `text`, aber ohne Bearbeitungslink: für andere Teilnehmer.
+    pub invite: String,
     pub location: &'static str,
 }
 
@@ -276,6 +278,7 @@ pub fn parse_conference(base: &Url, body: &[u8]) -> Result<Conference> {
     if let Some(p) = &pin {
         text.push_str(&format!("\nEinwahl-PIN: {p}\n"));
     }
+    let invite = text.trim_end().to_owned();
     if let Some(e) = &edit_url {
         text.push_str(&format!(
             "\nKonferenz in Meetling bearbeiten (nur für Moderatoren):\n{e}\n"
@@ -285,6 +288,7 @@ pub fn parse_conference(base: &Url, body: &[u8]) -> Result<Conference> {
         url,
         edit_url,
         text: text.trim_end().to_owned(),
+        invite,
         location: LOCATION,
     })
 }
