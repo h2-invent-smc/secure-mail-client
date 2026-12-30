@@ -804,6 +804,7 @@ pub fn run() {
             chat::chat_settings_get,
             chat::chat_enabled_set,
             chat::chat_locked_set,
+            chat::chat_relay_set,
             chat::chat_find,
             chat::chat_login,
             chat::chat_login_cancel,

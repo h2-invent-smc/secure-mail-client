@@ -5,6 +5,7 @@ import * as api from "./api";
 const REASON: Record<api.ChatReason, string> = {
   certificate: "Das Zertifikat des Matrix-Servers ist ungültig oder nicht vertrauenswürdig.",
   signedOut: "Der Matrix-Server hat die Sitzung beendet. Bitte melde dich neu an.",
+  relay: "Der Chat soll über den Relay laufen, der Relay ist aber nicht nutzbar. Eine direkte Verbindung baut die App dann nicht auf.",
 };
 
 class ChatStore {

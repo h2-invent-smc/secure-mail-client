@@ -13,6 +13,7 @@
     creating,
     books,
     oncompose,
+    onchat = null,
     onchanged,
     ondeleted,
     oncancel,
@@ -22,6 +23,8 @@
     creating: boolean;
     books: api.DavCollection[];
     oncompose: (address: string) => void;
+    /** Direktchat mit dieser Matrix-Adresse; `null`: Chat nicht eingerichtet. */
+    onchat?: ((address: string) => void) | null;
     onchanged: (id: number | null) => void;
     /** Feature 46: Kontakt gelöscht (die Ansicht wählt das nächste Element);
      *  ohne Angabe wie `onchanged(null)`. */
@@ -487,7 +490,14 @@
           <dl>
             {#each v.chats as c (c)}
               <dt>Matrix</dt>
-              <dd><span class="val">{c}</span></dd>
+              <dd>
+                <span class="val">{c}</span>
+                {#if onchat}
+                  <button type="button" class="iconbtn" aria-label={`${c} direkt schreiben`} title="Direkt schreiben. Gibt es noch keinen Chat, wird die Person eingeladen." onclick={() => onchat(c)} data-testid="kontakt-chat">
+                    <Icon name="chat" />
+                  </button>
+                {/if}
+              </dd>
             {/each}
           </dl>
         {/if}

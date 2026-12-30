@@ -83,6 +83,8 @@
   const setEnabled = (on: boolean) => run(async () => apply(await api.chatEnabledSet(on)));
   const setLocked = (on: boolean) => run(async () => apply(await api.chatLockedSet(on)));
 
+  const setRelay = (on: boolean) => run(async () => apply(await api.chatRelaySet(on)));
+
   async function login(s: api.ChatServer, pw: string | null) {
     signingIn = true;
     try {
@@ -205,10 +207,34 @@
           {/if}
         </div>
       {/if}
-      <p class="hint">Der Chat verbindet sich direkt mit dem Matrix-Server, nie durch den Relay. Je nach Server geschieht die Anmeldung im Browser oder mit Passwort; das Passwort wird nicht gespeichert.</p>
+      <p class="hint">Je nach Server geschieht die Anmeldung im Browser oder mit Passwort; das Passwort wird nicht gespeichert.</p>
     </section>
 
     {#if account && !expired}<ChatTrust />{/if}
+
+    <section class="card" aria-labelledby="chat-weg-titel">
+      <h2 id="chat-weg-titel">Verbindung</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={settings.relay}
+          disabled={busy || (!settings.relayAvailable && !settings.relay)}
+          onchange={(e) => setRelay(e.currentTarget.checked)}
+          aria-describedby="chat-weg-hinweis"
+          data-testid="chat-relay"
+        />
+        Über den Relay verbinden
+      </label>
+      <p class="hint" id="chat-weg-hinweis">
+        {#if settings.relay}
+          Der Chat verbindet sich nur über den Relay. Ist er aus oder nicht erreichbar, gibt es keine Verbindung, auch keine direkte. Der Relay muss den Matrix-Server erlauben. Eine Anmeldung im Browser läuft nicht über den Relay.
+        {:else if settings.relayAvailable}
+          Der Chat verbindet sich direkt mit dem Matrix-Server. Dieser sieht dabei die IP-Adresse deines Geräts.
+        {:else}
+          Der Chat verbindet sich direkt mit dem Matrix-Server. Für den Weg über den Relay muss unter Einstellungen → Relay einer eingeschaltet sein.
+        {/if}
+      </p>
+    </section>
 
     <section class="card" aria-labelledby="chat-sperre-titel">
       <h2 id="chat-sperre-titel">Im gesperrten Zustand</h2>

@@ -19,6 +19,7 @@ vi.mock("./api", async (orig) => {
     chatStatus: vi.fn(),
     chatRetry: vi.fn(async () => {}),
     chatSettingsGet: vi.fn(),
+    chatRelaySet: vi.fn(),
     chatEnabledSet: vi.fn(),
     chatLockedSet: vi.fn(),
     chatFind: vi.fn(),
@@ -53,7 +54,7 @@ const AN: api.ChatView = { enabled: true, account: true, connection: { state: "o
 const AUS: api.ChatView = { enabled: false, account: false, connection: { state: "connecting" } };
 const SERVER = "https://matrix.example.org/";
 const KONTO = { homeserver: SERVER, userId: "@erika:example.org", deviceId: "GERAET1" };
-const EINST: api.ChatSettings = { enabled: true, enabledManaged: false, homeserver: null, account: null, locked: true, lockedAvailable: true };
+const EINST: api.ChatSettings = { enabled: true, enabledManaged: false, homeserver: null, account: null, locked: true, lockedAvailable: true, relay: false, relayAvailable: false };
 
 const SUCHE: api.ChatSearchView = {
   settings: { range: "6", limit: "2", paused: false },
@@ -252,5 +253,27 @@ describe("Einstellungen", () => {
     expect(api.chatSearchSet).toHaveBeenLastCalledWith({ range: "12", limit: "1", paused: true });
     expect((await screen.findByTestId("chat-suche-stand")).textContent).toBe("Noch nicht vollständig. Laden angehalten.");
     expect(screen.getByTestId("chat-laden-pause").textContent).toBe("Laden fortsetzen");
+  });
+});
+
+describe("Chat über den Relay", () => {
+  it("geht nur mit Relay und nennt die Folge", async () => {
+    vi.mocked(api.chatSettingsGet).mockResolvedValue({ ...EINST, account: KONTO });
+    const { unmount } = render(ChatSettings);
+    expect(((await screen.findByTestId("chat-relay")) as HTMLInputElement).disabled).toBe(true);
+    unmount();
+    vi.mocked(api.chatSettingsGet).mockResolvedValue({ ...EINST, account: KONTO, relayAvailable: true });
+    vi.mocked(api.chatRelaySet).mockResolvedValue({ ...EINST, account: KONTO, relayAvailable: true, relay: true });
+    render(ChatSettings);
+    await waitFor(() => expect((screen.getByTestId("chat-relay") as HTMLInputElement).disabled).toBe(false));
+    await fireEvent.click(screen.getByTestId("chat-relay"));
+    expect(api.chatRelaySet).toHaveBeenCalledWith(true);
+    expect(await screen.findByText(/auch keine direkte/)).toBeTruthy();
+  });
+
+  it("lässt sich auch ohne nutzbaren Relay wieder ausschalten", async () => {
+    vi.mocked(api.chatSettingsGet).mockResolvedValue({ ...EINST, account: KONTO, relay: true });
+    render(ChatSettings);
+    await waitFor(() => expect((screen.getByTestId("chat-relay") as HTMLInputElement).disabled).toBe(false));
   });
 });

@@ -103,6 +103,7 @@ const COMMANDS: &[&str] = &[
     "chat_settings_get",
     "chat_enabled_set",
     "chat_locked_set",
+    "chat_relay_set",
     "chat_find",
     "chat_login",
     "chat_login_cancel",

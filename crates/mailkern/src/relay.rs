@@ -17,7 +17,7 @@
 //!   hat einen eigenen, kurzlebigen Proxy ([`BrowserProxy`]).
 
 use std::fmt;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -25,6 +25,7 @@ use futures::{SinkExt, StreamExt};
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::Message;
@@ -187,6 +188,14 @@ pub enum Mode {
     Blocked(&'static str),
 }
 
+/// Zählt jede Änderung der Einstellung.
+static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Meldet jede Änderung der Einstellung.
+pub fn changes() -> watch::Receiver<u64> {
+    CHANGES.subscribe()
+}
+
 static MODE: RwLock<Mode> = RwLock::new(Mode::Direct);
 
 /// Setzt die Einstellung. Ein laufender Proxy wird beendet; der nächste
@@ -200,6 +209,8 @@ pub fn set_mode(m: Mode) {
         Mode::Relay(_) => RelayStatus::unknown(),
         Mode::Blocked(why) => RelayStatus::down((*why).to_owned()),
     };
+    drop(st);
+    CHANGES.send_modify(|n| *n += 1);
 }
 
 pub fn mode() -> Mode {
@@ -959,14 +970,17 @@ pub fn proxy_address() -> Option<String> {
 pub fn http_builder(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
     match active()? {
         None => Ok(builder),
-        Some(cfg) => {
-            let (url, user, pass) = proxy_for(cfg)?;
-            let p = reqwest::Proxy::all(&url)
-                .map_err(|_| Error::Connect)?
-                .basic_auth(&user, pass.as_str());
-            Ok(builder.no_proxy().proxy(p))
-        }
+        Some(cfg) => Ok(builder.no_proxy().proxy(http_proxy(cfg)?)),
     }
+}
+
+/// Lokaler Proxy, der alles durch den Relay `cfg` schickt. Er gilt, bis die
+/// Einstellung wechselt ([`changes`]).
+pub fn http_proxy(cfg: Arc<RelayConfig>) -> Result<reqwest::Proxy> {
+    let (url, user, pass) = proxy_for(cfg)?;
+    Ok(reqwest::Proxy::all(&url)
+        .map_err(|_| Error::Connect)?
+        .basic_auth(&user, pass.as_str()))
 }
 
 #[cfg(test)]

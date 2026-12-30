@@ -1,10 +1,8 @@
 # Matrix-Chat
 
-Stand: Räume, Nachrichten, bestätigte Geräte, Dateien, Antworten und Reaktionen (Schritte 3 bis 6 von #215). Räume anlegen, Spaces und Threads folgen.
+![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Reaktionen und den Knöpfen neben einer Nachricht](bilder/chat.png)
 
-![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
-
-![Einstellungen, Reiter Chat: Schalter „Chat anzeigen“, angemeldetes Matrix-Konto mit grünem Punkt „Chat verbunden“ und Schalter „Verbunden bleiben“ für den gesperrten Zustand](bilder/chat-einstellungen.png)
+![Einstellungen, Reiter Chat: Sicherheit des Geräts, Schalter „Über den Relay verbinden“ und „Verbunden bleiben“ für den gesperrten Zustand](bilder/chat-einstellungen.png)
 
 ## Einrichten
 
@@ -75,7 +73,7 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
 
 ## Antworten, reagieren, bearbeiten
-![Verlauf mit zitierten Antworten, Reaktionen und der schnellen Auswahl von Emojis, darunter „Carla Neumann schreibt …“ und eine angefangene Antwort](bilder/chat-antworten.png)
+![Verlauf mit Reaktionen und der schnellen Auswahl von Emojis, darunter eine angefangene Antwort](bilder/chat-antworten.png)
 
 Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder sie den Fokus hat.
 
@@ -98,6 +96,13 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 - Bis zum Senden liegt die Auswahl nur im Arbeitsspeicher; beim Wechsel des Raums und beim Sperren verfällt sie.
 - **Fotos gehen unverändert hinaus**, auch mit Aufnahmeort und Kameradaten, falls die Datei sie enthält.
 - Lässt sich ein Bild nicht lesen, geht es als Datei hinaus.
+
+## Meetling, Termine und Kontakte
+![Dialog „Meetling-Konferenz starten“ über dem Raum „Team Matrix“ mit den Knöpfen „Abbrechen“ und „Anlegen und einladen“](bilder/chat-konferenz.png)
+
+- **Meetling-Konferenz:** Das Kamerasymbol im Kopf des Raums legt nach Rückfrage eine Konferenz an und schickt Link und Einwahl in den Raum. Der Bearbeitungslink für Moderatoren geht nie hinaus. Das Symbol erscheint nur mit einer Anmeldung bei [Meetling](meetling.md).
+- **Termin aus einer Nachricht:** Das Kalendersymbol neben einer Nachricht öffnet einen neuen Termin. Titel ist die erste Zeile; Text, Absender und Raum stehen in der Notiz. Gespeichert wird erst auf Klick. Dann liegt der Text auf dem Kalenderserver, auch wenn der Raum verschlüsselt ist.
+- **Direkt schreiben:** In Kontakten mit Matrix-Adresse öffnet das Chatsymbol den Direktchat. Gibt es keinen, legt die App einen verschlüsselten an und lädt die Person ein.
 
 ## Geräte bestätigen und wiederherstellen
 
@@ -156,6 +161,15 @@ Punkt am Reiter, links unten im Chat, in den Einstellungen und auf dem Sperrbild
 - Für Mitteilungen fragt sie im selben Takt die letzten drei Einträge von `/notifications` ab. Daraus wertet sie nur Zeit und Gelesen-Status aus und zeigt „Neue Chat-Nachricht“ ohne Absender, Raum und Text. Die Antwort kann Nachrichten aus unverschlüsselten Räumen enthalten; die App speichert davon nichts. Schlüssel ruft sie nicht ab.
 - Ist die Mitteilung für den gesperrten Zustand aus, entfällt diese Abfrage.
 
+## Verbindung über den Relay
+
+Standard ist die direkte Verbindung. Unter Einstellungen → Chat → „Über den Relay verbinden“ läuft der Chat durch den eingeschalteten Relay:
+
+- Alles geht darüber: Serversuche, Anmeldung mit Passwort, Nachrichten, Dateien und die Prüfung im gesperrten Zustand. Der Homeserver sieht die IP-Adresse des Relays.
+- Ist der Relay aus, gesperrt oder nicht erreichbar, gibt es keine Verbindung, auch keine direkte.
+- Der Betreiber des Relays muss den Homeserver erlauben, bei abweichender Domain auch die der Matrix-Adresse.
+- Die Anmeldung im Browser läuft nicht darüber: Der Browser verbindet sich direkt.
+
 ## Vorgabe durch den Relay
 
 Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-relay/blob/main/PROTOCOL.md)):
@@ -177,7 +191,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 - **Anmeldung im Browser:** Der Rückweg läuft über `127.0.0.1` mit PKCE und zufälligem `state` und wartet höchstens fünf Minuten. Die App sieht das Passwort nicht. Bei der Anmeldung mit Passwort geht es nur an den Homeserver und wird nicht gespeichert.
 - **Token:** nur im Schlüsselbund, gebunden an Homeserver, Nutzer und Gerät.
 - **Löschen:** Abmelden und Remote-Wipe löschen zuerst den Schlüssel, dann die Dateien. „Master-Passwort vergessen“ entfernt beide Datenbanken.
-- **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen, direkt zum Homeserver und nicht über den Relay. Der Homeserver sieht die IP-Adresse des Geräts.
+- **Verbindung:** nur HTTPS nach `docs/tls-profil.md`, ohne Weiterleitungen (bei der Serversuche höchstens drei), direkt zum Homeserver oder auf Wunsch nur über den Relay. Direkt sieht der Homeserver die IP-Adresse des Geräts.
 - **Verschlüsselung:** `matrix-sdk-crypto`. Nur Geräte, die ihr Besitzer bestätigt hat, erhalten Nachrichtenschlüssel.
 - **Wiederherstellungsschlüssel:** Er öffnet die Sicherung und die Identität. Die App hält ihn nur bis zum Bestätigen in der Anzeige und schreibt ihn weder in den Tresor noch in Protokolle. Kopiert liegt er in der Zwischenablage des Systems.
 - **Vergleich:** Die Symbole entstehen aus einem Schlüsselaustausch beider Geräte (SAS). Der Homeserver kann sich nicht unbemerkt dazwischensetzen, wenn beide Seiten wirklich vergleichen.

@@ -662,6 +662,8 @@ export interface MeetlingConference {
   url: string;
   editUrl: string | null;
   text: string;
+  /** Wie `text`, aber ohne Bearbeitungslink. */
+  invite: string;
   location: string;
 }
 export const meetlingGet = () => invoke<MeetlingStatus>("meetling_get");
@@ -767,7 +769,7 @@ export interface PhoneHistoryRow {
   outcome: CallOutcome;
 }
 // Matrix-Chat
-export type ChatReason = "certificate" | "signedOut";
+export type ChatReason = "certificate" | "signedOut" | "relay";
 export type ChatConnection = { state: "connecting" } | { state: "online" } | { state: "failed"; reason: ChatReason };
 export interface ChatView {
   /** Eingeschaltet; sonst fehlt der Bereich überall. */
@@ -785,6 +787,10 @@ export interface ChatSettings {
   account: { homeserver: string; userId: string; deviceId: string } | null;
   locked: boolean;
   lockedAvailable: boolean;
+  /** Über den Relay statt direkt. */
+  relay: boolean;
+  /** Ein Relay ist eingeschaltet. */
+  relayAvailable: boolean;
 }
 export interface ChatServer {
   homeserver: string;
@@ -797,6 +803,7 @@ export const chatRetry = () => invoke<void>("chat_retry");
 export const chatSettingsGet = () => invoke<ChatSettings>("chat_settings_get");
 export const chatEnabledSet = (on: boolean) => invoke<ChatSettings>("chat_enabled_set", { on });
 export const chatLockedSet = (on: boolean) => invoke<ChatSettings>("chat_locked_set", { on });
+export const chatRelaySet = (on: boolean) => invoke<ChatSettings>("chat_relay_set", { on });
 export const chatFind = (input: string) => invoke<ChatServer>("chat_find", { input });
 export const chatLogin = (homeserver: string, user: string | null, password: string | null) =>
   invoke<ChatSettings>("chat_login", { homeserver, user, password });

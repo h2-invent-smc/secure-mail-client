@@ -18,6 +18,7 @@
     occurrence = null,
     day,
     slot = null,
+    prefill,
     calendars,
     onclose,
     onchanged,
@@ -30,6 +31,8 @@
     day: Date | null;
     /** Neuer Termin: vorgegebener Zeitraum (Klick/Ziehen im Kalender). */
     slot?: { start: Date; end: Date } | null;
+    /** Neuer Termin: vorgegebener Titel und Notiz. */
+    prefill?: { title: string; note: string };
     calendars: api.DavCollection[];
     onclose: () => void;
     /** Nach Speichern/Löschen: neue ID oder null (gelöscht). */
@@ -260,6 +263,8 @@
       item = null;
       editing = true;
       fill(null);
+      summary = prefill?.title ?? "";
+      description = prefill?.note ?? "";
       if (slot) {
         sDate = isoDate(slot.start);
         sTime = isoTime(slot.start);

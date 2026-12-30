@@ -19,7 +19,7 @@ vi.mock("./api", async (orig) => {
     davItem: vi.fn(async (id: number) => {
       const v = (n: string) => ({
         fullName: n, given: n.split(" ")[0], family: n.split(" ")[1], org: "",
-        emails: [{ kind: "work", value: "bob@example.org" }], phones: [{ kind: "cell", value: "+49 170 0000000" }], note: "",
+        emails: [{ kind: "work", value: "bob@example.org" }], phones: [{ kind: "cell", value: "+49 170 0000000" }], chats: ["@bob:example.org"], note: "",
       });
       return id === 6
         ? { kind: "contact", id, collectionId: 2, server: v("Carol Muster"), mine: v("Carol Neu") }
@@ -61,6 +61,19 @@ describe("Kontakte", () => {
     expect(screen.getByText("Arbeit")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "E-Mail an bob@example.org schreiben" }));
     expect(oncompose).toHaveBeenCalledWith("bob@example.org");
+  });
+
+  it("schreibt einem Kontakt mit Matrix-Adresse nur bei eingerichtetem Chat", async () => {
+    const { unmount } = render(Contacts, { onmode: () => {} });
+    await fireEvent.click(await screen.findByText("Bob Beispiel"));
+    expect(await screen.findByText("@bob:example.org")).toBeTruthy();
+    expect(screen.queryByTestId("kontakt-chat")).toBeNull();
+    unmount();
+    const onchat = vi.fn();
+    render(Contacts, { onmode: () => {}, onchat });
+    await fireEvent.click(await screen.findByText("Bob Beispiel"));
+    await fireEvent.click(await screen.findByTestId("kontakt-chat"));
+    expect(onchat).toHaveBeenCalledWith("@bob:example.org");
   });
 
   it("Ende-zu-Ende je Kontakt: nur mit Telefon; ein Fehler lässt den alten Stand stehen", async () => {
