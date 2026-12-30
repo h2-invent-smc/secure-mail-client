@@ -154,7 +154,7 @@ describe("Einstellungen", () => {
 
   it("mit Passwort anmelden; das Passwort bleibt nicht im Feld", async () => {
     const pw = crypto.randomUUID();
-    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: KONTO.userId, browser: false });
+    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: KONTO.userId, browser: false, password: true });
     vi.mocked(api.chatLogin).mockRejectedValueOnce("Benutzername oder Passwort ist falsch, oder das Konto ist gesperrt.").mockResolvedValue({ ...EINST, account: KONTO });
     render(ChatSettings);
     await screen.findByTestId("chat-adresse");
@@ -175,7 +175,7 @@ describe("Einstellungen", () => {
   });
 
   it("im Browser anmelden, abbrechen möglich", async () => {
-    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: null, browser: true });
+    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: null, browser: true, password: false });
     let fail!: (e: string) => void;
     vi.mocked(api.chatLogin).mockReturnValue(new Promise((_, r) => (fail = r)));
     render(ChatSettings);
@@ -191,8 +191,31 @@ describe("Einstellungen", () => {
     expect(screen.getByTestId("chat-adresse")).toBeTruthy();
   });
 
+  it("bietet der Server beides an, wählt der Nutzer; nach einem Abbruch wieder", async () => {
+    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: KONTO.userId, browser: true, password: true });
+    let fail!: (e: string) => void;
+    vi.mocked(api.chatLogin).mockReturnValueOnce(new Promise((_, r) => (fail = r)));
+    render(ChatSettings);
+    await screen.findByTestId("chat-adresse");
+    await typ("chat-adresse", KONTO.userId);
+    await abgabe("chat-adresse");
+    await screen.findByTestId("chat-passwort");
+    expect(api.chatLogin).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByTestId("chat-browser"));
+    expect(await screen.findByTestId("chat-im-browser")).toBeTruthy();
+    expect(api.chatLogin).toHaveBeenCalledWith(SERVER, KONTO.userId, null);
+    fail("Die Anmeldung wurde abgebrochen.");
+    expect((await screen.findByRole("alert")).textContent).toContain("abgebrochen");
+    // Mit Passwort geht es danach ohne neue Suche weiter.
+    const pw = crypto.randomUUID();
+    vi.mocked(api.chatLogin).mockResolvedValue({ ...EINST, account: KONTO });
+    await typ("chat-passwort", pw);
+    await abgabe("chat-passwort");
+    expect(api.chatLogin).toHaveBeenLastCalledWith(SERVER, KONTO.userId, pw);
+  });
+
   it("Schließen während der Anmeldung im Browser bricht sie ab", async () => {
-    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: null, browser: true });
+    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: null, browser: true, password: false });
     vi.mocked(api.chatLogin).mockReturnValue(new Promise(() => {}));
     const r = render(ChatSettings);
     await screen.findByTestId("chat-adresse");
@@ -229,7 +252,7 @@ describe("Einstellungen", () => {
   it("beendete Sitzung: neu anmelden, ohne die Adresse erneut einzugeben", async () => {
     chat.view = { ...AN, connection: { state: "failed", reason: "signedOut" } };
     vi.mocked(api.chatSettingsGet).mockResolvedValue({ ...EINST, account: KONTO });
-    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: null, browser: false });
+    vi.mocked(api.chatFind).mockResolvedValue({ homeserver: SERVER, user: null, browser: false, password: true });
     render(ChatSettings);
     expect((await screen.findByTestId("chat-weiter")).textContent).toBe("Neu anmelden");
     await abgabe("chat-weiter");

@@ -47,6 +47,8 @@ struct World {
     base: Mutex<String>,
     password: String,
     oauth: bool,
+    /// Älteres SSO; das Einmal-Token steht in `code`.
+    sso: bool,
     /// Kontoname, den der Server nach der Anmeldung nennt.
     other: AtomicBool,
     /// Gültiges Token; alle anderen gelten als unbekannt.
@@ -95,11 +97,34 @@ impl World {
                 ));
             }
             "/_matrix/client/v3/login" if method == "GET" => {
-                return ok(r#"{"flows":[{"type":"m.login.password"}]}"#.into());
+                let sso = if self.sso {
+                    r#"{"type":"m.login.sso"},{"type":"m.login.token"}"#
+                } else {
+                    ""
+                };
+                let pw = if self.sso && self.password.is_empty() {
+                    ""
+                } else {
+                    r#"{"type":"m.login.password"}"#
+                };
+                let sep = if sso.is_empty() || pw.is_empty() {
+                    ""
+                } else {
+                    ","
+                };
+                return ok(format!(r#"{{"flows":[{sso}{sep}{pw}]}}"#));
             }
             "/_matrix/client/v3/login" => {
                 let v: serde_json::Value = serde_json::from_str(body).unwrap();
-                if v["password"] != self.password.as_str() {
+                let good = match v["type"].as_str() {
+                    Some("m.login.token") => {
+                        // Gilt nur einmal.
+                        let code = std::mem::replace(&mut *self.code.lock().unwrap(), random());
+                        self.sso && v["token"] == code.as_str()
+                    }
+                    _ => v["password"] == self.password.as_str(),
+                };
+                if !good {
                     return (403, r#"{"errcode":"M_FORBIDDEN","error":"x"}"#.into());
                 }
                 let device = v["device_id"].as_str().unwrap_or("GERAET1").to_owned();
@@ -453,6 +478,84 @@ async fn erneut_anmelden_nur_mit_demselben_konto() {
     w.other.store(true, Ordering::SeqCst);
     let chat = open().await.unwrap();
     let r = login::with_password(&chat, "fremd", &password, known(&s)).await;
+    assert!(r.is_err());
+}
+
+/// Spielt Browser und Homeserver beim älteren SSO: hängt das Einmal-Token an
+/// die Rückkehradresse.
+fn sso_browser(world: &Arc<World>, url: &Url) {
+    assert_eq!(url.path(), "/_matrix/client/v3/login/sso/redirect");
+    let back = url.query_pairs().find(|(k, _)| k == "redirectUrl").unwrap();
+    let back = Url::parse(&back.1).unwrap();
+    assert_eq!(back.host_str(), Some("127.0.0.1"));
+    let code = random();
+    *world.code.lock().unwrap() = code.clone();
+    tokio::spawn(async move {
+        let port = back.port().unwrap();
+        // Erst fremde Anfragen: ohne und mit falschem `state`.
+        let own = back.query().unwrap().to_owned();
+        for q in ["x=1".to_owned(), "state=fremd".to_owned(), own] {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let r = format!("GET /?{q}&loginToken={code} HTTP/1.1\r\nHost: x\r\n\r\n");
+            c.write_all(r.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).await.unwrap();
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn aelteres_sso_im_browser() {
+    let ca = TestCa::new("Test-CA");
+    let both = World {
+        sso: true,
+        password: random(),
+        ..World::default()
+    };
+    let (_w, url) = start(&ca, both).await;
+    let s = login::discover(url.as_str(), tls(&ca)).await.unwrap();
+    assert_eq!(s.method, Method::Choice);
+
+    let world = World {
+        sso: true,
+        ..World::default()
+    };
+    let (w, url) = start(&ca, world).await;
+    let s = login::discover(url.as_str(), tls(&ca)).await.unwrap();
+    assert_eq!(s.method, Method::Browser);
+
+    let (_d, v, _) = vault();
+    let open = || Chat::open(v.clone(), &url, tls(&ca), Limit::None);
+    let chat = open().await.unwrap();
+    let r = login::with_browser(&chat, None, None, |_| false).await;
+    assert!(matches!(r, Err(Error::Browser)));
+    let s = login::with_browser(&chat, None, None, |u| {
+        sso_browser(&w, u);
+        true
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.user_id, USER);
+    assert!(s.client_id.is_none());
+    drop(chat);
+
+    // Erneut anmelden behält das Gerät; ein anderes Konto wird abgelehnt.
+    let chat = open().await.unwrap();
+    let again = login::with_browser(&chat, None, known(&s), |u| {
+        sso_browser(&w, u);
+        true
+    })
+    .await
+    .unwrap();
+    assert_eq!(again.device_id, s.device_id);
+    drop(chat);
+    w.other.store(true, Ordering::SeqCst);
+    let chat = open().await.unwrap();
+    let r = login::with_browser(&chat, None, known(&s), |u| {
+        sso_browser(&w, u);
+        true
+    })
+    .await;
     assert!(r.is_err());
 }
 

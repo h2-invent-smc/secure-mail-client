@@ -16,6 +16,8 @@
   let busy = $state(false);
   /** Eine Anmeldung läuft und lässt sich abbrechen. */
   let signingIn = $state(false);
+  /** Anmeldung im Browser, obwohl der Server auch Passwörter annimmt. */
+  let inBrowser = $state(false);
   let searching = $state(false);
   let askLogout = $state(false);
   let error = $state("");
@@ -88,7 +90,7 @@
   async function login(s: api.ChatServer, pw: string | null) {
     signingIn = true;
     try {
-      apply(await api.chatLogin(s.homeserver, (s.browser ? s.user : user) || null, pw));
+      apply(await api.chatLogin(s.homeserver, (pw === null ? s.user : user) || null, pw));
       server = null;
       user = "";
       info = "Angemeldet.";
@@ -97,15 +99,22 @@
     }
   }
 
-  // Schritt 1: Server finden. Bietet er die Anmeldung im Browser an, geht es
-  // dort gleich weiter.
+  // Schritt 1: Server finden. Bietet er nur die Anmeldung im Browser an, geht
+  // es dort gleich weiter.
   const find = () =>
     run(async () => {
       searching = true;
       const s = await api.chatFind(input).finally(() => (searching = false));
       server = s;
       user = s.user ?? account?.userId ?? "";
-      if (s.browser) await login(s, null);
+      if (!s.password) await login(s, null);
+    });
+
+  const viaBrowser = () =>
+    run(async () => {
+      password = "";
+      inBrowser = true;
+      if (server) await login(server, null).finally(() => (inBrowser = false));
     });
 
   const signIn = () =>
@@ -165,12 +174,16 @@
         </dl>
       {/if}
       {#if showLogin}
-        {#if signingIn && server?.browser}
+        {#if signingIn && server && (inBrowser || !server.password)}
           <p class="hint" role="status" data-testid="chat-im-browser">Bitte melde dich im Browser an. Danach geht es hier weiter.</p>
           <div class="actions"><button type="button" class="secondary" onclick={() => api.chatLoginCancel()} data-testid="chat-abbrechen">Abbrechen</button></div>
-        {:else if server && !server.browser}
+        {:else if server?.password}
           <form onsubmit={(e) => { e.preventDefault(); void signIn(); }}>
             <p class="hint">Anmeldung bei <b>{server.homeserver}</b></p>
+            {#if server.browser}
+              <div class="actions"><button type="button" disabled={busy} onclick={viaBrowser} data-testid="chat-browser">Im Browser anmelden</button></div>
+              <p class="hint">Oder mit Benutzername und Passwort des Matrix-Kontos:</p>
+            {/if}
             <label>Benutzername oder Matrix-Adresse
               <input type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="255" bind:value={user} required data-testid="chat-benutzer" />
             </label>

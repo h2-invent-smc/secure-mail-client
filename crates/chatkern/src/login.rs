@@ -1,7 +1,8 @@
 //! Homeserver finden, anmelden und abmelden.
 //!
 //! - Anmeldung im Systembrowser (OAuth 2.0 mit PKCE), wenn der Homeserver sie
-//!   anbietet, sonst mit Benutzername und Passwort.
+//!   anbietet, sonst über das ältere SSO im Browser oder mit Benutzername und
+//!   Passwort.
 //! - Den Rückweg aus dem Browser nimmt ein Anschluss nur auf 127.0.0.1
 //!   entgegen, nur für diese eine Anmeldung und höchstens fünf Minuten.
 //! - Das Passwort bleibt nicht gespeichert, nur die Token der Sitzung.
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::{Chat, Error, Net, Result, Session, Tokens, http};
 
@@ -34,8 +36,10 @@ const MAX_INPUT: usize = 500;
 /// Art der Anmeldung, die der Homeserver anbietet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
-    /// Im Systembrowser (OAuth 2.0).
+    /// Im Systembrowser (OAuth 2.0 oder das ältere SSO).
     Browser,
+    /// Im Systembrowser (SSO) oder mit Benutzername und Passwort.
+    Choice,
     /// Benutzername und Passwort.
     Password,
 }
@@ -157,10 +161,13 @@ async fn method(c: &reqwest::Client, homeserver: &Url) -> Result<Method> {
     }
     let f: Option<Flows> =
         http::get_json(c, http::endpoint(homeserver, "/_matrix/client/v3/login")?).await?;
-    match f {
-        Some(f) if f.flows.iter().any(|f| f.kind == "m.login.password") => Ok(Method::Password),
-        Some(_) => Err(Error::NoLogin),
-        None => Err(Error::NoServer),
+    let flows = f.ok_or(Error::NoServer)?.flows;
+    let offers = |kind: &str| flows.iter().any(|f| f.kind == kind);
+    match (offers("m.login.sso"), offers("m.login.password")) {
+        (true, true) => Ok(Method::Choice),
+        (true, false) => Ok(Method::Browser),
+        (false, true) => Ok(Method::Password),
+        (false, false) => Err(Error::NoLogin),
     }
 }
 
@@ -216,7 +223,8 @@ pub async fn with_password(
     finish(chat, known).await
 }
 
-/// Meldet im Systembrowser an. `open` öffnet dort die Adresse.
+/// Meldet im Systembrowser an: mit OAuth 2.0, sonst über das ältere SSO.
+/// `open` öffnet dort die Adresse.
 pub async fn with_browser(
     chat: &Chat,
     user: Option<&str>,
@@ -228,6 +236,9 @@ pub async fn with_browser(
         .map_err(|_| Error::Browser)?;
     let port = listener.local_addr().map_err(|_| Error::Browser)?.port();
     let back = Url::parse(&format!("http://127.0.0.1:{port}/")).map_err(|_| Error::Browser)?;
+    if auth_metadata(&chat.http, &chat.homeserver).await?.is_none() {
+        return with_sso(chat, &listener, back, known, open).await;
+    }
 
     let mut meta = ClientMetadata::new(
         ApplicationType::Native,
@@ -273,6 +284,54 @@ pub async fn with_browser(
     let done: crate::Boxed<'_, _> = Box::pin(oauth.finish_login(UrlOrQuery::Query(query)));
     chat.begin(done).await?.map_err(|e| login_error(&e))?;
     finish(chat, known).await
+}
+
+/// Älteres SSO (`m.login.sso`): Der Homeserver leitet den Browser mit einem
+/// Einmal-Token zurück. Einen eigenen `state` kennt das Verfahren nicht; er
+/// steht deshalb in der Rückkehradresse.
+async fn with_sso(
+    chat: &Chat,
+    listener: &TcpListener,
+    mut back: Url,
+    known: Option<Known<'_>>,
+    open: impl FnOnce(&Url) -> bool,
+) -> Result<Session> {
+    let state = random_state()?;
+    back.query_pairs_mut().append_pair("state", &state);
+    let auth = chat.client()?.matrix_auth();
+    let url: crate::Boxed<'_, _> = Box::pin(auth.get_sso_login_url(back.as_str(), None));
+    let url = url.await.map_err(|e| login_error(&e))?;
+    let url = Url::parse(&url).map_err(|_| Error::Browser)?;
+    if url.scheme() != "https" || !open(&url) {
+        return Err(Error::Browser);
+    }
+    let query = tokio::time::timeout(BROWSER_TIMEOUT, callback(listener, &state))
+        .await
+        .map_err(|_| Error::BrowserTimeout)?;
+    let query = Zeroizing::new(query);
+    let token = login_token(&query).ok_or(Error::LoginFailed)?;
+    let mut b = auth
+        .login_token(&token)
+        .initial_device_display_name(APP_NAME);
+    if let Some(k) = known {
+        b = b.device_id(k.device_id);
+    }
+    let login: crate::Boxed<'_, _> = Box::pin(async move { b.send().await });
+    chat.begin(login).await?.map_err(|e| login_error(&e))?;
+    finish(chat, known).await
+}
+
+fn random_state() -> Result<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|_| Error::Browser)?;
+    Ok(b.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Genau ein Einmal-Token aus der Rückkehradresse.
+fn login_token(query: &str) -> Option<Zeroizing<String>> {
+    let mut all = url::form_urlencoded::parse(query.as_bytes()).filter(|(k, _)| k == "loginToken");
+    let (_, t) = all.next()?;
+    (!t.is_empty() && all.next().is_none()).then(|| Zeroizing::new(t.into_owned()))
 }
 
 /// Wartet auf die Rückkehr aus dem Browser mit dem erwarteten `state`.
@@ -416,6 +475,16 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn genau_ein_einmal_token() {
+        let t = |q: &str| login_token(q).map(|t| t.to_string());
+        assert_eq!(t("state=a&loginToken=x%2By"), Some("x+y".into()));
+        for q in ["", "state=a", "loginToken=", "loginToken=a&loginToken=b"] {
+            assert_eq!(t(q), None, "{q}");
+        }
+        assert_ne!(random_state().unwrap(), random_state().unwrap());
+    }
 
     #[test]
     fn eingabe() {

@@ -20,6 +20,7 @@ matrix-sdk-ui = { version = "=0.21.0", default-features = false }
 eyeball-im = { version = "0.9", default-features = false }
 # Markdown eigener Nachrichten; dieselbe Bibliothek wie im Matrix-SDK.
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+getrandom = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # TLS baut der Aufrufer, mit derselben Prüfung wie für Mail.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
@@ -35,7 +36,6 @@ zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 testserver = { path = "../testserver" }
-getrandom = "0.3"
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["net", "time", "io-util", "rt-multi-thread", "macros"] }

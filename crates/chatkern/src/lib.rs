@@ -87,11 +87,11 @@ pub enum Error {
     Connect,
     #[error("Das Zertifikat des Matrix-Servers ist ungültig oder nicht vertrauenswürdig.")]
     Certificate,
-    #[error("Unter dieser Adresse gibt es keinen Matrix-Server. Bitte die Schreibweise prüfen.")]
-    NoServer,
     #[error(
-        "Dieser Matrix-Server bietet weder die Anmeldung im Browser (OAuth 2.0) noch mit Passwort an."
+        "Unter dieser Adresse ist kein Matrix-Server zu finden. Bitte die Schreibweise prüfen oder die Adresse des Homeservers eingeben, z. B. matrix.example.org."
     )]
+    NoServer,
+    #[error("Dieser Matrix-Server bietet weder die Anmeldung im Browser noch mit Passwort an.")]
     NoLogin,
     #[error("Benutzername oder Passwort ist falsch, oder das Konto ist gesperrt.")]
     BadLogin,

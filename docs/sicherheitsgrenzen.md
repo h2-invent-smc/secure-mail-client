@@ -144,6 +144,9 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Link und Einwahl im Raum. Beides geschieht erst nach einem weiteren Klick.
 - Eine Sperre beendet auch, was das Matrix-SDK nach der Anmeldung im Hintergrund einrichtet
   (Geräteschlüssel, Sicherung). Nur eine schon abgeschickte Anfrage kommt beim Server noch an.
+- Beim älteren SSO kommt ein Einmal-Token über `http://127.0.0.1` zurück. Anders als bei OAuth 2.0 (PKCE)
+  schützt es kein zweites Geheimnis: Ein Programm desselben Nutzers, das die Rückkehr im Browser mitliest,
+  könnte es zuerst einlösen. Die App nimmt es nur mit ihrem zufälligen `state` an und löst es sofort ein.
 - Gesperrt bleibt er verbunden (abschaltbar) und prüft jede Minute, ob die Sitzung noch gilt. Für
   Mitteilungen fragt er dabei die letzten drei Einträge von `/notifications` ab (getrennt
   abschaltbar). Die Antwort kann Text aus unverschlüsselten Räumen enthalten; ausgewertet werden nur

@@ -803,8 +803,10 @@ export interface ChatSettings {
 export interface ChatServer {
   homeserver: string;
   user: string | null;
-  /** Anmeldung im Browser, sonst mit Passwort. */
+  /** Anmeldung im Browser möglich. */
   browser: boolean;
+  /** Anmeldung mit Passwort möglich. */
+  password: boolean;
 }
 export const chatStatus = () => invoke<ChatView>("chat_status");
 export const chatRetry = () => invoke<void>("chat_retry");
