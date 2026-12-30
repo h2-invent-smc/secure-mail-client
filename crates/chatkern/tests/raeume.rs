@@ -77,6 +77,46 @@ async fn tls_front(ca: &TestCa, up: tokio::sync::watch::Receiver<bool>) -> Url {
     Url::parse(&format!("https://localhost:{port}")).unwrap()
 }
 
+/// Wie [`tls_front`]. Mit `held` bleiben die Antworten des Servers liegen.
+async fn slow_front(ca: &TestCa, held: tokio::sync::watch::Receiver<bool>) -> Url {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let upstream = std::env::var("SMC_MATRIX_TEST").unwrap();
+    let acceptor = TlsAcceptor::from(ca.server_config(&["localhost"]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let (acceptor, upstream) = (acceptor.clone(), upstream.clone());
+            let mut held = held.clone();
+            tokio::spawn(async move {
+                let Ok(a) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let (mut ar, mut aw) = tokio::io::split(a);
+                let b = TcpStream::connect(upstream).await.unwrap();
+                let (mut br, mut bw) = b.into_split();
+                let answers = async {
+                    let mut buf = vec![0; 16_384];
+                    loop {
+                        let n = br.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 || held.wait_for(|h| !h).await.is_err() {
+                            return;
+                        }
+                        if aw.write_all(&buf[..n]).await.is_err() {
+                            return;
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = answers => {}
+                    _ = tokio::io::copy(&mut ar, &mut bw) => {}
+                }
+            });
+        }
+    });
+    Url::parse(&format!("https://localhost:{port}")).unwrap()
+}
+
 /// Ein Nutzer mit laufender Verbindung.
 struct User {
     _dir: tempfile::TempDir,
@@ -747,12 +787,12 @@ async fn geraete_bestaetigen_und_wiederherstellen() {
     let a = one.asked().await;
     assert!(a.c.own && a.c.incoming && !b.c.incoming);
     a.end(Stage::Asked).await;
-    a.c.accept().await.unwrap();
+    a.c.accept(&one.chat).await.unwrap();
     let emojis = b.emojis().await;
     assert_eq!((emojis.len(), &emojis), (7, &a.emojis().await));
-    b.c.answer(true).await.unwrap();
+    b.c.answer(&two.chat, true).await.unwrap();
     b.end(Stage::Matched).await;
-    a.c.answer(true).await.unwrap();
+    a.c.answer(&one.chat, true).await.unwrap();
     a.end(Stage::Done).await;
     b.end(Stage::Done).await;
     two.device_is(Device::Confirmed).await;
@@ -811,25 +851,25 @@ async fn personen_bestaetigen_und_neue_identitaet() {
     let y = bernd.asked().await;
     assert!(!y.c.own);
     assert_eq!(y.c.who.name, "Anna");
-    y.c.accept().await.unwrap();
+    y.c.accept(&bernd.chat).await.unwrap();
     x.emojis().await;
     y.emojis().await;
-    y.c.answer(false).await.unwrap();
+    y.c.answer(&bernd.chat, false).await.unwrap();
     x.end(Stage::Cancelled(Cancelled::Mismatch)).await;
     y.end(Stage::Cancelled(Cancelled::Mismatch)).await;
     assert_eq!(known().await, Known::Seen);
 
     // Abbruch durch die andere Seite.
     let x = anna.ask(With::Person(&bernd.id)).await;
-    bernd.asked().await.c.cancel().await;
+    bernd.asked().await.c.cancel(&bernd.chat).await;
     x.end(Stage::Cancelled(Cancelled::There)).await;
 
     let x = anna.ask(With::Person(&bernd.id)).await;
     let y = bernd.asked().await;
-    y.c.accept().await.unwrap();
+    y.c.accept(&bernd.chat).await.unwrap();
     assert_eq!(x.emojis().await, y.emojis().await);
-    x.c.answer(true).await.unwrap();
-    y.c.answer(true).await.unwrap();
+    x.c.answer(&anna.chat, true).await.unwrap();
+    y.c.answer(&bernd.chat, true).await.unwrap();
     x.end(Stage::Done).await;
     y.end(Stage::Done).await;
     assert_eq!(known().await, Known::Confirmed);
@@ -872,6 +912,47 @@ async fn personen_bestaetigen_und_neue_identitaet() {
     a.t.retry(&anna.chat, &m.key).await.unwrap();
     b.message("danach", |m| m.text == "angehalten").await;
     task.abort();
+}
+
+/// Während die Bestätigung auf das Netz wartet, sperrt der Tresor. Danach geht
+/// kein weiterer Schritt hinaus, auch wenn das Netz wieder antwortet.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn sperre_beendet_einen_laufenden_vergleich() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let one = User::new(&ca, &front, "Anna").await;
+    one.device_is(Device::Confirmed).await;
+    let (hold, held) = tokio::sync::watch::channel(false);
+    let slow = slow_front(&ca, held).await;
+    let two = one.device(&ca, &slow).await;
+    two.device_is(Device::Unconfirmed).await;
+    let a = one.ask(With::Own).await;
+    let b = two.asked().await;
+    b.c.accept(&two.chat).await.unwrap();
+    assert_eq!(a.emojis().await, b.emojis().await);
+    // Anna ist fertig; auf dem zweiten Gerät fehlen Prüfsumme und Abschluss.
+    a.c.answer(&one.chat, true).await.unwrap();
+    a.end(Stage::Matched).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    hold.send(true).unwrap();
+    let (c, chat) = (b.c.clone(), two.chat.clone());
+    let step = tokio::spawn(async move { c.answer(&chat, true).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!step.is_finished());
+    two.vault.lock();
+    let r = tokio::time::timeout(Duration::from_secs(1), step).await;
+    assert!(matches!(r.unwrap().unwrap(), Err(Error::Locked)));
+    hold.send(false).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Der Abschluss kam nie an.
+    assert!(!a.stages.lock().unwrap().contains(&Stage::Done));
+    let r = b.c.accept(&two.chat).await;
+    assert!(matches!(r, Err(Error::Locked)));
+    let l = trust::devices(&one.chat).await.unwrap();
+    assert!(l.iter().any(|d| d.this && d.confirmed), "{l:?}");
 }
 
 /// Anna und Bernd in einem verschlüsselten Direktchat.

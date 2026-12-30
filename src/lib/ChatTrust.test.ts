@@ -155,6 +155,12 @@ describe("Vergleich", () => {
     expect(api.chatCompareAnswer).toHaveBeenLastCalledWith(false);
   });
 
+  it("nennt eine fehlende Unterschrift nicht bestätigt", () => {
+    show({ stage: "cancelled", with: "unproven" });
+    expect(screen.getByRole("alert").textContent).toContain("noch nichts als bestätigt");
+    expect(screen.queryByText(/ist bestätigt\./)).toBeNull();
+  });
+
   it("warnt bei verschiedenen Symbolen und bietet kein Bestätigen mehr an", () => {
     show({ stage: "cancelled", with: "mismatch" });
     expect(screen.getByRole("alert").textContent).toContain("stimmen nicht überein");

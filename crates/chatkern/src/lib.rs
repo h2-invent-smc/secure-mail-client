@@ -387,6 +387,12 @@ impl Chat {
     /// Verwirft die Verbindung samt Schlüsseln im Arbeitsspeicher.
     pub fn close(self) {}
 
+    /// Führt eine Anfrage nur aus, solange die Sitzung gilt. Nach einer Sperre
+    /// endet sie sofort und schickt nichts mehr.
+    async fn bound<T>(&self, f: impl Future<Output = T>) -> Result<T> {
+        bound(|| self.check().is_ok(), f).await
+    }
+
     fn check(&self) -> Result<()> {
         if self.vault.is_chat_session(self.session) {
             Ok(())
@@ -399,6 +405,25 @@ impl Chat {
 /// Verpackt eine Anfrage des SDK, damit Aufrufer die Schachtelung nicht prüfen
 /// müssen.
 type Boxed<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// So lange läuft eine wartende Anfrage nach einer Sperre höchstens weiter.
+const LOCK_CHECK: Duration = Duration::from_millis(50);
+
+/// Fragt vor jedem Schritt von `f`, ob es weitergehen darf. Ein Schritt nach
+/// der Sperre findet deshalb nie statt, auch wenn die Antwort auf den vorigen
+/// schon da ist.
+async fn bound<T>(open: impl Fn() -> bool, f: impl Future<Output = T>) -> Result<T> {
+    let mut f = std::pin::pin!(f);
+    let mut tick = tokio::time::interval(LOCK_CHECK);
+    std::future::poll_fn(|cx| {
+        while tick.poll_tick(cx).is_ready() {}
+        if !open() {
+            return std::task::Poll::Ready(Err(Error::Locked));
+        }
+        f.as_mut().poll(cx).map(Ok)
+    })
+    .await
+}
 
 /// Fehler einer Anfrage ohne SDK.
 fn transport(e: &reqwest::Error) -> Error {
@@ -452,6 +477,33 @@ fn check_url(url: &Url) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Erst wartet die Anfrage auf das Netz, dann schickt sie den nächsten
+    /// Schritt. Nach der Sperre darf es dazu nicht mehr kommen.
+    #[tokio::test]
+    async fn sperre_haelt_den_naechsten_schritt_auf() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        for answer in [true, false] {
+            let (open, sent) = (AtomicBool::new(true), AtomicUsize::new(0));
+            let net = tokio::sync::Notify::new();
+            let steps = async {
+                sent.fetch_add(1, SeqCst);
+                net.notified().await;
+                sent.fetch_add(1, SeqCst);
+            };
+            let lock = async {
+                tokio::task::yield_now().await;
+                open.store(false, SeqCst);
+                if answer {
+                    net.notify_one();
+                }
+            };
+            let (r, ()) = tokio::join!(bound(|| open.load(SeqCst), steps), lock);
+            assert!(matches!(r, Err(Error::Locked)));
+            assert_eq!(sent.load(SeqCst), 1);
+        }
+        assert_eq!(bound(|| true, async { 7 }).await.unwrap(), 7);
+    }
 
     #[test]
     fn nur_https_ohne_zugangsdaten() {
