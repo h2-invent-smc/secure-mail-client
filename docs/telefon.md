@@ -42,23 +42,22 @@ Einstellungen → Telefon → „Telefon anzeigen“. Standard ist an. Ausgescha
 Zwischen zwei Secure Mail Clients lässt sich das Gespräch so verschlüsseln, dass weder Anbieter noch Anlage mithören. Server und Einstellungen müssen dafür nichts können.
 
 - **Im Gespräch:** „Ende-zu-Ende verschlüsseln“ drücken. Die Gegenseite sieht die Anfrage und stimmt zu; bis dahin ändert sich für beide nichts. Lehnt sie ab, fragt die App sie in diesem Gespräch nicht noch einmal.
-- **Bei einem Kontakt:** in der Kontaktansicht „Anrufe nur Ende-zu-Ende verschlüsselt“ einschalten. Das gilt für alle Nummern des Kontakts, ein- und ausgehend, ab dem nächsten Anruf. Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Haben beide den Schalter gesetzt, geht es ohne Rückfrage. Die Wahl liegt nur auf diesem Gerät im Tresor.
+- **Bei einem Kontakt:** in der Kontaktansicht „Anrufe nur Ende-zu-Ende verschlüsselt“ einschalten. Das gilt für alle Nummern des Kontakts, ein- und ausgehend, ab dem nächsten Anruf. Dein Mikrofon bleibt aus, bis die Verschlüsselung steht. Haben beide den Schalter gesetzt, geht es ohne Rückfrage. Die Wahl liegt nur auf diesem Gerät im Tresor und gilt weiter, wenn das Adressbuch ausgeblendet oder abgeschaltet ist.
 - **Code vergleichen:** Steht die Verschlüsselung, zeigen beide Apps denselben Code aus drei Zahlen und den Hinweis „Code noch nicht verglichen“. Lest ihn euch vor.
   - „Code ist gleich“: Erst jetzt steht „Code bestätigt“ da. Das gilt für dieses Gespräch.
   - „Code weicht ab“: Jemand hat sich dazwischengeschaltet. Dein Mikrofon geht aus und bleibt es, von der Gegenseite ist nichts mehr zu hören. Auflegen.
   - Vor dem Vergleich könnt ihr schon sprechen, auch bei Kontakten mit Schalter, denn anders lässt sich der Code nicht vorlesen. Sagt bis dahin nichts Vertrauliches: Der Schutz gilt dann nur gegen einen Server, der bloß mithört.
 - **Kein Ausweichen:** Kommt die Verschlüsselung nach einer Anfrage nicht zustande (30 s ohne Zustimmung, 8 s ohne Ergebnis oder ein gestörter Austausch), bleibt dein Mikrofon aus, bis du „Ohne Ende-zu-Ende sprechen“ drückst. Einmal verschlüsselt, wird das Gespräch nie wieder unverschlüsselt. Kommt kein gültiger Ton mehr an, steht „Verschlüsselung gestört“ da.
 - **Tasten** sind gesperrt, solange dein Ton nicht lesbar hinausgehen darf. Tastentöne sind für die Anlage bestimmt, der Anbieter könnte sie mitlesen. Eine Ausnahme gibt es nicht.
-- **Gesperrt angenommen:** Der Schalter am Kontakt liegt im Tresor, die App kann ihn gesperrt nicht lesen. Hat mindestens ein Kontakt den Schalter, bleibt das Mikrofon deshalb bei jedem gesperrt angenommenen Anruf aus, bis du entsperrst oder „Ohne Ende-zu-Ende sprechen“ drückst. Dasselbe gilt nach einem Fehler beim Lesen. Zeigt sich beim Entsperren, dass der Kontakt den Schalter hat, geht das Mikrofon wieder aus, auch wenn du vorher ohne gesprochen hast. Ohne solche Kontakte läuft alles wie sonst.
+- **Gesperrt angenommen:** Der Schalter am Kontakt liegt im Tresor, die App kann ihn gesperrt nicht lesen. Deshalb bleibt das Mikrofon bei jedem gesperrt angenommenen Anruf aus, bis du entsperrst oder „Ohne Ende-zu-Ende sprechen“ drückst. Dasselbe gilt nach einem Fehler beim Lesen. Zeigt sich beim Entsperren, dass der Kontakt den Schalter hat, geht das Mikrofon wieder aus, auch wenn du vorher ohne gesprochen hast.
 
 Grenzen:
 
-- Beide Seiten brauchen eine Version mit dieser Funktion. Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
+- Beide Seiten brauchen eine Version mit dieser Funktion. Vorabstände von 0.2.0 mit dem ersten Vergleichscode (Kennung `SMC-E2E1`) verstehen sich nicht mit neueren (`SMC-E2E2`). Zu gewöhnlichen Telefonen und ins Telefonnetz geht es nicht.
 - Der Server darf den Ton nicht umwandeln. Beide Seiten müssen denselben Codec bekommen (G.711 A-law oder µ-law). Konferenzen, Ansagen und Haltemusik der Anlage sind nicht zu hören. Ob ein Anbieter den Ton unverändert weiterreicht, zeigt nur ein Versuch.
 - Wandelt der Server um, kommt die Anfrage bei der Gegenseite gar nicht erst an.
 - Wer wann mit wem wie lange telefoniert, sieht der Anbieter weiterhin.
 - Welcher Kontakt anruft, erkennt die App nur an der Nummer, und die kommt vom Anbieter. Bei unterdrückter oder gefälschter Nummer greift der Schalter nicht.
-- In `telefon.json` steht unverschlüsselt, ob es Kontakte mit dem Schalter gibt, nicht welche.
 
 Geprüft über Asterisk 20.6 mit zwei Telefonen (`cargo test -p telefon --test asterisk -- --ignored`; Mikrofon und Lautsprecher sind nachgebildet):
 
@@ -72,7 +71,7 @@ Geprüft über Asterisk 20.6 mit zwei Telefonen (`cargo test -p telefon --test a
 
 Halten und Fortsetzen (re-INVITE) ist mit nachgebildeter Gegenstelle geprüft, weil die App selbst nicht halten kann. Offen: echte Geräte, easybell und eine unabhängige Prüfung des Schlüsselaustauschs.
 
-Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über den ganzen Austausch, mit vorheriger Festlegung auf den Schlüssel, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
+Verfahren: Alles läuft in gewöhnlichen Tonpaketen. Eine unhörbare Kennung in digitaler Stille zeigt, dass die Gegenseite es kann. Stimmt sie zu, tauschen beide über eine Olm-Sitzung (`vodozemac`, wie im Matrix-Chat) je einen zufälligen Schlüssel aus; er gilt nur für dieses Gespräch und wird nie gespeichert. Den Code bildet das SAS-Verfahren von Matrix über alle Schlüssel des Austauschs. Vorher legt sich eine Seite auf ihren Schlüssel fest, und danach fließt nichts mehr ein, was sie noch wählen könnte, damit ein Angreifer nur einen Rateversuch bei 2³⁹ Möglichkeiten hat. Den Ton schützt SFrame (RFC 9605, AES-128-GCM) mit Schutz vor Wiederholung. SRTP bis zum Anbieter bleibt zusätzlich aktiv.
 
 ## Nummern aus E-Mails und anderen Programmen
 
@@ -93,11 +92,11 @@ Schutz:
 
 ## Gesperrt
 
-- Anrufe klingeln weiter und lassen sich annehmen. Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
+- Anrufe klingeln weiter und lassen sich annehmen. Dein Mikrofon ist danach zuerst aus: entsperren oder „Ohne Ende-zu-Ende sprechen“ drücken ([Grund](#ende-zu-ende-verschlüsseln)). Zu sehen ist nur die Nummer, weder der Name aus den Kontakten noch der vom Anbieter mitgeschickte.
 - Unter dem Master-Passwort steht, ob das Telefon verbunden ist, ohne Server und Benutzername. Den Kreispfeil „Erneut versuchen“ gibt es nur entsperrt.
 - Darunter steht der Zustand des Relays, wenn einer eingeschaltet ist: verbunden, wird verbunden oder getrennt, ohne Adresse und ohne Grund. Ist ein Matrix-Konto angemeldet, folgt ebenso der Zustand des Chats.
 - Wählen, Kontakte und Anrufliste gibt es nur entsperrt. Gesperrt geführte Anrufe kommen beim Entsperren in die Anrufliste; wird die App vorher beendet, fehlen sie dort.
-- Dafür liegen Server, Benutzername, gewählte Tongeräte und die Angabe, ob es Kontakte mit Pflicht zur [Ende-zu-Ende-Verschlüsselung](#ende-zu-ende-verschlüsseln) gibt, unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
+- Dafür liegen Server, Benutzername und gewählte Tongeräte unverschlüsselt in `telefon.json` im Konfigurationsordner. Das Passwort bleibt im Schlüsselbund des Systems und wird für die Anmeldung auch gesperrt gelesen.
 - Abschaltbar unter Einstellungen → Telefon. Dann meldet sich das Telefon beim Sperren ab, und der Punkt ist gesperrt rot. Nach einem Neustart der App steht dort bis zum Entsperren nichts.
 
 ## Verbindung und Schutz

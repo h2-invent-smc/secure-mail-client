@@ -126,8 +126,9 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   verhindern; dann bleibt das Mikrofon aus, bis der Nutzer entscheidet. Verbindungsdaten sieht er
   weiter.
 - Ob ein Anrufer den Schalter am Kontakt hat, erkennt die App an der Nummer vom Anbieter. Gesperrt
-  oder nach einem Fehler gilt er als gesetzt, sofern es überhaupt solche Kontakte gibt. Das steht in
-  `telefon.json`: Wer diese Datei ändern kann, kann die Prüfung im gesperrten Zustand abschalten.
+  oder nach einem Fehler steht es nicht fest; dann bleibt das Mikrofon aus, bis es feststeht oder
+  der Nutzer ausdrücklich ohne Ende-zu-Ende spricht. Angaben außerhalb des Tresors ändern daran
+  nichts.
 - Der Ablauf des Schlüsselaustauschs (`crates/telefon/src/e2e.rs`) ist nicht extern geprüft.
 - Einzelheiten: [telefon.md](telefon.md).
 

@@ -91,7 +91,7 @@ pub enum Rule {
     Required,
 }
 
-const MAGIC: [u8; 8] = *b"SMC-E2E1";
+const MAGIC: [u8; 8] = *b"SMC-E2E2";
 const SUITE: CipherSuite = CipherSuite::AesGcm128Sha256;
 /// Rolle als SFrame-Schlüsselnummer.
 const KID: [u64; 2] = [0, 1];
@@ -726,18 +726,33 @@ fn join(packets: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn commitment(sas: &Curve25519PublicKey, keys: &[u8]) -> digest::Digest {
-    sha256(&[b"SMC-E2E1 commitment", sas.as_bytes(), keys])
+    sha256(&[b"SMC-E2E2 commitment", sas.as_bytes(), keys])
 }
 
-/// Vergleichscode über den ganzen Austausch.
-fn code(own: Sas, theirs: Curve25519PublicKey, i: &Id, r: &Id, msgs: [&[u8]; 3]) -> Option<String> {
+/// Was der Vergleichscode festhält: Kennungen, Nachrichten 2 und 3 und aus
+/// Nachricht 4 nur der SAS-Schlüssel, auf den R sich vorher festgelegt hat.
+///
+/// Der Rest von Nachricht 4 gehört nicht hinein: R wählt ihn, wenn beide
+/// SAS-Schlüssel schon bekannt sind. Ein dazwischengeschalteter Server könnte
+/// ihn sonst so lange variieren, bis beide Seiten denselben Code zeigen. Ihn
+/// schützt die Olm-Sitzung, deren Schlüssel hier alle eingehen.
+fn transcript(i: &Id, r: &Id, offer: &[u8], answer: &[u8], reveal: &[u8]) -> Option<String> {
     use base64::Engine as _;
-    let hash = sha256(&[b"SMC-E2E1 transcript", i, r, msgs[0], msgs[1], msgs[2]]);
-    let info = format!(
-        "SMC-E2E1 SAS|{}",
-        base64::engine::general_purpose::STANDARD.encode(hash)
-    );
-    let (a, b, c) = own.diffie_hellman(theirs).ok()?.bytes(&info).decimals();
+    let hash = sha256(&[
+        b"SMC-E2E2 transcript",
+        i,
+        r,
+        offer,
+        answer,
+        reveal.get(..32)?,
+    ]);
+    let hash = base64::engine::general_purpose::STANDARD.encode(hash);
+    Some(format!("SMC-E2E2 SAS|{hash}"))
+}
+
+/// Vergleichscode aus dem SAS-Geheimnis.
+fn code(own: Sas, theirs: Curve25519PublicKey, info: &str) -> Option<String> {
+    let (a, b, c) = own.diffie_hellman(theirs).ok()?.bytes(info).decimals();
     Some(format!("{a} {b} {c}"))
 }
 
@@ -812,7 +827,7 @@ fn accept(
     }
     let mut body = sas.public_key().to_bytes().to_vec();
     body.extend_from_slice(&message);
-    let code = code(sas, theirs, &peer, &own, [offer, answer, &body])?;
+    let code = code(sas, theirs, &transcript(&peer, &own, offer, answer, &body)?)?;
     Some(Secured {
         repeat: split(4, &own, &body),
         ..secured(code, Sealer::new(KID[1], base.as_slice())?, opener)
@@ -837,7 +852,7 @@ fn reveal(
     }
     let m = OlmMessage::from_parts(1, &body[32..]).ok()?;
     let opener = Opener::new(KID[1], &base_key(session.decrypt(&m).ok()?)?)?;
-    let code = code(sas, theirs, &own, &peer, [offer, answer, body])?;
+    let code = code(sas, theirs, &transcript(&own, &peer, offer, answer, body)?)?;
     Some(secured(code, sealer, opener))
 }
 
@@ -1264,6 +1279,64 @@ mod tests {
             step(&mut to_b, &mut b, |_, p| Some(p));
         }
         assert_ne!(code_of(&a), code_of(&b));
+    }
+
+    /// Der Server als R gegenüber A: Kennt er A's SAS-Schlüssel, ist der Code
+    /// festgelegt. Sonst probierte er Fassungen von Nachricht 4 durch, bis er
+    /// zu dem der anderen Seite passt.
+    #[test]
+    fn code_steht_vor_der_letzten_nachricht_fest() {
+        let mut a = Secure::new();
+        a.request(false);
+        let State::Attempt(x) = &a.state else {
+            panic!()
+        };
+        let (id, server) = (x.id, [0xff; 8]);
+        // Angebot des Servers.
+        let mut account = Account::new();
+        account.generate_one_time_keys(1);
+        let once = *account.one_time_keys().values().next().unwrap();
+        let sas = Sas::new();
+        let sas_key = sas.public_key().to_bytes();
+        let mut offer = account.curve25519_key().to_bytes().to_vec();
+        offer.extend_from_slice(once.as_bytes());
+        let hash = commitment(&sas.public_key(), &offer);
+        offer.extend_from_slice(hash.as_ref());
+        a.receive(C, &hello(C, &server));
+        for p in split(2, &server, &offer) {
+            a.receive(C, &p);
+        }
+        let State::Attempt(x) = &a.state else {
+            panic!()
+        };
+        let answer = join(&x.repeat);
+        let OlmMessage::PreKey(m) = OlmMessage::from_parts(0, &answer[32..]).unwrap() else {
+            panic!()
+        };
+        let config = SessionConfig::version_1();
+        let mut session = account
+            .create_inbound_session(config, m.identity_key(), &m)
+            .unwrap()
+            .session;
+        let secret = sas.diffie_hellman(key_at(&answer, 0).unwrap()).unwrap();
+        // Viele gültige Fassungen der letzten Nachricht.
+        let mut codes = std::collections::HashSet::new();
+        let mut last = Vec::new();
+        for n in 0..50 {
+            last = sas_key.to_vec();
+            last.extend_from_slice(&session.encrypt([n; 32]).unwrap().to_parts().1);
+            let info = transcript(&id, &server, &offer, &answer, &last).unwrap();
+            codes.insert(secret.bytes(&info).decimals());
+        }
+        assert_eq!(codes.len(), 1, "Code nachträglich wählbar");
+        for p in split(4, &server, &last) {
+            a.receive(C, &p);
+        }
+        let State::Secured(s) = &a.state else {
+            panic!()
+        };
+        let (x, y, z) = codes.into_iter().next().unwrap();
+        assert_eq!(s.code, format!("{x} {y} {z}"));
     }
 
     /// Jedes veränderte Byte im Austausch verhindert die Verschlüsselung
