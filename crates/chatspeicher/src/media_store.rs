@@ -92,6 +92,37 @@ impl SqliteMediaStore {
         Ok(Self { db, media_service })
     }
 
+    /// Wie `get_media_content`, liest aber nichts über `max` Bytes in den
+    /// Arbeitsspeicher. `Some(None)`: vorhanden, aber größer.
+    pub async fn bounded(
+        &self,
+        request: &MediaRequestParameters,
+        max: u64,
+    ) -> Result<Option<Option<Vec<u8>>>> {
+        let uri = self.encode_key(keys::MEDIA, request.source.unique_key());
+        let format = self.encode_key(keys::MEDIA, request.format.unique_key());
+        let now = time_to_timestamp(SystemTime::now());
+        let max = i64::try_from(max).unwrap_or(i64::MAX);
+        self.write()
+            .await?
+            .with_immediate_transaction(move |txn| {
+                txn.execute(
+                    "UPDATE chat_media_media SET last_access = ? WHERE uri = ? AND format = ?",
+                    (now, &uri, &format),
+                )?;
+                // Die Länge steht im Satzkopf; `CASE` liest Größeres nicht.
+                txn.query_row::<Option<Vec<u8>>, _, _>(
+                    "SELECT CASE WHEN length(data) <= ?3 THEN data END
+                     FROM chat_media_media WHERE uri = ?1 AND format = ?2",
+                    (&uri, &format, max),
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn read(&self) -> Result<SqliteAsyncConn> {
         self.db.read()
     }

@@ -58,7 +58,7 @@ const EINST: api.ChatSettings = { enabled: true, enabledManaged: false, homeserv
 
 const SUCHE: api.ChatSearchView = {
   settings: { range: "6", limit: "2", paused: false },
-  progress: { since: null, complete: false, full: false, over: false, used: 1_400_000_000, unreadable: 0 },
+  progress: { since: null, complete: false, full: false, over: false, tight: false, used: 1_400_000_000, unreadable: 0 },
 };
 
 const typ = async (id: string, value: string) => fireEvent.input(screen.getByTestId(id), { target: { value } });
@@ -266,6 +266,10 @@ describe("Einstellungen", () => {
     vi.mocked(api.chatSearchSet).mockResolvedValueOnce({ settings: { ...SUCHE.settings, limit: "1" }, progress: { ...SUCHE.progress, over: true } });
     await fireEvent.change(screen.getByTestId("chat-speicher"), { target: { value: "1" } });
     expect((await screen.findByTestId("chat-speicher-ueber")).textContent).toMatch(/mehr als die Grenze/);
+    vi.mocked(api.chatSearchSet).mockResolvedValueOnce({ settings: { ...SUCHE.settings, limit: "2" }, progress: { ...SUCHE.progress, tight: true } });
+    await fireEvent.change(screen.getByTestId("chat-speicher"), { target: { value: "2" } });
+    expect((await screen.findByTestId("chat-speicher-knapp")).textContent).toMatch(/nicht genug Platz/);
+    expect(screen.queryByTestId("chat-speicher-ueber")).toBeNull();
   });
 });
 

@@ -1029,6 +1029,8 @@ export interface ChatSearchView {
     full: boolean;
     /** Der Chat belegt mehr als die Grenze. */
     over: boolean;
+    /** Das Aufräumen kam nicht bis zum Ziel. */
+    tight: boolean;
     used: number;
     /** Nachrichten im Zeitraum ohne Schlüssel. */
     unreadable: number;
@@ -1053,6 +1055,8 @@ export const chatSearch = (text: string, room: string | null, sender: string | n
 /** Bild oder PDF-Seite: Breite, Höhe, Seiten (je vier Bytes), dann RGBA. */
 export const chatFileView = (room: string, key: string, page: number, width: number, height: number, auto: boolean) =>
   invoke<ArrayBuffer>("chat_file_view", { room, key, page, width, height, auto });
+/** Art nach dem Inhalt; lädt nur die ersten Bytes. */
+export const chatFileKind = (room: string, key: string) => invoke<ChatFile["kind"]>("chat_file_kind", { room, key });
 export const chatFileSave = (room: string, key: string) => invoke<{ saved: boolean; path: string | null }>("chat_file_save", { room, key });
 /** Zum Senden ausgewählte Datei; der Inhalt bleibt im Kern. */
 export interface ChatPick {

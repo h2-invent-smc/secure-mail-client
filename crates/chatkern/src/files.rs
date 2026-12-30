@@ -53,7 +53,8 @@ pub enum Kind {
     Other,
 }
 
-/// Angaben des Absenders; keine davon ist geprüft.
+/// Angaben des Absenders; keine davon ist geprüft. Die Art nach dem Inhalt
+/// nennt [`Timeline::kind`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct File {
@@ -70,6 +71,8 @@ pub(crate) struct Found {
     source: MediaSource,
     /// Verkleinertes Bild des Absenders.
     preview: Option<MediaSource>,
+    /// Als allgemeine Datei geschickt: Die Art steht nur im Inhalt.
+    open: bool,
 }
 
 impl Found {
@@ -112,6 +115,7 @@ pub(crate) fn of(k: &MsgLikeKind) -> Option<Found> {
         },
         source: source.clone(),
         preview: None,
+        open: false,
     };
     let message = match k {
         MsgLikeKind::Message(m) => m.msgtype(),
@@ -140,7 +144,9 @@ pub(crate) fn of(k: &MsgLikeKind) -> Option<Found> {
             let pdf = i.and_then(|i| i.mimetype.as_deref()) == Some("application/pdf")
                 || c.filename().to_ascii_lowercase().ends_with(".pdf");
             let kind = if pdf { Kind::Pdf } else { Kind::Other };
-            found(kind, c.filename(), i.and_then(|i| i.size), &c.source)
+            let mut f = found(kind, c.filename(), i.and_then(|i| i.size), &c.source);
+            f.open = true;
+            f
         }
         MessageType::Video(c) => {
             let i = c.info.as_deref();
@@ -218,6 +224,27 @@ impl Timeline {
             TimelineItemContent::MsgLike(m) => of(&m.kind).ok_or(Error::NoMessage),
             _ => Err(Error::NoMessage),
         }
+    }
+
+    /// Art der Datei. Was als allgemeine Datei kam, entscheidet sich an den
+    /// ersten Bytes, nicht an Name oder Angaben des Absenders.
+    pub async fn kind(&self, chat: &Chat, key: &str) -> Result<Kind> {
+        let f = self.found(key).await?;
+        if !f.open {
+            return Ok(f.file.kind);
+        }
+        let uri = match &f.source {
+            MediaSource::Plain(u) => u.to_string(),
+            MediaSource::Encrypted(e) => e.url.to_string(),
+        };
+        let known = || chat.kinds.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = known().get(&uri) {
+            return Ok(*k);
+        }
+        let head = media::head(chat, &f.source).await?;
+        let kind = detect(&head).map_or(Kind::Other, |(k, _)| k);
+        known().insert(uri, kind);
+        Ok(kind)
     }
 
     /// Lädt die ganze Datei zum Speichern.

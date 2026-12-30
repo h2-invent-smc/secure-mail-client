@@ -13,25 +13,31 @@
   const file = $derived(message.file!);
   // Neue Angaben, z. B. nach dem Senden, laden das Bild nicht neu.
   const first = untrack(() => message.file!);
-  const place = box(first);
-  const auto = automatic(first);
+  /** Allgemeine Dateien ordnet der Kern nach dem Inhalt ein. */
+  const unsure = first.kind === "other" || first.kind === "pdf";
+  let kind = $state(first.kind);
+  let sorted = $state(!unsure);
+  const known = $derived({ ...first, kind });
+  const place = $derived(box(known));
+  const auto = $derived(automatic(known));
   let holder = $state<HTMLElement | null>(null);
   let canvas = $state<HTMLCanvasElement | null>(null);
-  let wanted = $state(false);
+  let near = $state(false);
+  const wanted = $derived(near && sorted && auto);
   let phase = $state<"wait" | "ready" | "bad">("wait");
   let error = $state("");
 
   // Erst laden, was in die Nähe des Fensters kommt.
   $effect(() => {
-    if (!auto || !holder) return;
+    if (!holder || !(unsure || automatic(first))) return;
     if (typeof IntersectionObserver === "undefined") {
-      wanted = true;
+      near = true;
       return;
     }
     const seen = new IntersectionObserver(
       (l) => {
         if (!l.some((e) => e.isIntersecting)) return;
-        wanted = true;
+        near = true;
         seen.disconnect();
       },
       { rootMargin: "400px" },
@@ -40,8 +46,18 @@
     return () => seen.disconnect();
   });
   $effect(() => {
+    if (near && unsure) void untrack(sort);
+  });
+  $effect(() => {
     if (wanted) void untrack(load);
   });
+
+  async function sort() {
+    // Ohne Verbindung bleibt es bei der Angabe des Absenders; angezeigt wird
+    // auch dann nur, was der Kern am Inhalt erkennt.
+    kind = await api.chatFileKind(room, message.key).catch(() => first.kind);
+    sorted = true;
+  }
 
   async function load() {
     phase = "wait";
@@ -57,17 +73,17 @@
     }
   }
 
-  const icon = $derived(file.kind === "video" ? "video" : file.kind === "image" ? "eye" : "note");
+  const icon = $derived(kind === "video" ? "video" : kind === "image" ? "eye" : "note");
 </script>
 
 <div class="file" bind:this={holder} data-testid="chat-datei">
-  {#if viewable(first) && phase !== "bad"}
+  {#if viewable(known) && phase !== "bad"}
     <button type="button" class="shot" style:width="{place.width}px" style:height="{place.height}px" title={file.name} aria-label={`${file.name} anzeigen`} onclick={onopen} data-testid="datei-anzeigen">
       <canvas bind:this={canvas} hidden={phase !== "ready"}></canvas>
       {#if phase !== "ready"}<span class="wait">{wanted ? "Wird geladen …" : auto ? "" : "Anzeigen"}</span>{/if}
     </button>
   {/if}
-  {#if file.kind !== "image" || phase === "bad"}
+  {#if kind !== "image" || phase === "bad"}
     <div class="card">
       <Icon name={icon} />
       <span class="t"><b>{file.name}</b><span>{file.size === null ? "Größe unbekannt" : size(file.size)}{phase === "bad" ? ` · ${error}` : ""}</span></span>

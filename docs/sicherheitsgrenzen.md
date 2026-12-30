@@ -133,7 +133,7 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 
 ## Chat (#215)
 
-- Der Chat verbindet sich direkt mit dem Homeserver, auch bei eingeschaltetem Relay (Entscheidung des
+- Der Chat verbindet sich im Standard direkt mit dem Homeserver, auch bei eingeschaltetem Relay (Entscheidung des
   Inhabers). Der Homeserver sieht die IP-Adresse des Geräts. Auf Wunsch läuft er nur über den Relay;
   fehlt dieser, verbindet er sich nicht, auch nicht direkt. Ausgenommen ist die Anmeldung im Browser.
 - Ein Termin aus einer Nachricht legt deren Text auf dem Kalenderserver ab, eine Meetling-Konferenz
@@ -153,7 +153,12 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Speicher der App heraus, nicht aber aus dem Nutzerkonto. Eine Sandbox des Betriebssystems und eine Grenze für seinen
   Arbeitsspeicher fehlen; nach Zeitablauf wird er beendet.
 - Bilder und PDF lädt die App ohne Nachfrage vom eigenen Homeserver, sobald sie sichtbar werden. Die
-  Größe nennt der Absender; der Kern lädt eine Datei vollständig in den Arbeitsspeicher.
+  Größe nennt der Absender und zählt nicht: Der Kern bricht das Laden an seiner Grenze ab (von selbst
+  20 MB, große Ansicht 52 MB, Speichern 200 MB). Bis dahin liegt die Datei im Arbeitsspeicher; aus dem
+  Tresor liest er Größeres gar nicht erst.
+- Die Art einer Datei erkennt der Kern an den ersten 16 Bytes, nicht an Name oder Angaben des
+  Absenders. Er lädt sie, sobald die Nachricht sichtbar wird; der Homeserver sieht das. Bei
+  verschlüsselten Dateien ist die Prüfsumme dann noch ungeprüft. Sie zählt beim Laden der ganzen Datei.
 - Reaktionen gehen auch in verschlüsselten Räumen unverschlüsselt an den Homeserver; er sieht, wer wie
   auf welche Nachricht reagiert. Auch das Tippen sieht er.
 - Name, Thema, Mitglieder, Rollen und angeheftete Kennungen eines Raums sieht der Homeserver immer,

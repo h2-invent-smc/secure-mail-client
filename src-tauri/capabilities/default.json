@@ -140,6 +140,7 @@
     "allow-chat-search-set",
     "allow-chat-search-state",
     "allow-chat-report",
+    "allow-chat-file-kind",
     "allow-chat-file-view",
     "allow-chat-file-save",
     "allow-chat-pick",
