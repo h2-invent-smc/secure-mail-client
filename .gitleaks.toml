@@ -1,0 +1,16 @@
+# Gitleaks: Standardregeln, dazu eine einzelne Ausnahme.
+[extend]
+useDefault = true
+
+# Entscheidung des Inhabers vom 2026-12-30 (PR #251): Im Cargo.lock folgt auf
+# den Paketnamen „libcrux-secrets“ der Name „libcrux-sha3“. Die Regel hält
+# ihn für einen Schlüssel. Ausgenommen ist nur genau dieser Wert in dieser
+# Datei; alles andere wird weiter gemeldet.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "Paketname libcrux-sha3 im Cargo.lock"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^Cargo\.lock$''']
+regexes = ['''^libcrux-sha3$''']
