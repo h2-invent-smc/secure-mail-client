@@ -11,7 +11,7 @@
 
   let servers = $state<api.MeetlingServer[] | null>(null);
   let server = $state("");
-  let invite = "";
+  let invite = $state("");
   let busy = $state(false);
   let error = $state("");
 
@@ -20,7 +20,8 @@
       .meetlingServers()
       .then((l) => {
         servers = l;
-        server = l[0]?.id ?? "";
+        // Bei mehreren wählt der Mensch, nie die Reihenfolge der Liste.
+        server = l.length === 1 ? l[0]!.id : "";
         if (!l.length) error = "Dein Meetling-Konto hat keinen Server für Konferenzen.";
       })
       .catch((e) => (error = api.errorText(e)));
@@ -51,9 +52,10 @@
     <h2 id="konferenz-titel">Meetling-Konferenz starten</h2>
     <p>Die Konferenz wird sofort angelegt. Alle in „{room.name}“ bekommen Link und Einwahl als Nachricht.</p>
     {#if !room.encrypted}<p class="error"><Icon name="unlock" size="s" /> Dieser Raum ist nicht verschlüsselt. Der Homeserver kann den Link lesen.</p>{/if}
-    {#if servers && servers.length > 1}
+    {#if servers?.length}
       <label>Meetling-Server
-        <select bind:value={server} disabled={busy} data-testid="konferenz-server">
+        <select bind:value={server} disabled={busy || !!invite} data-testid="konferenz-server">
+          {#if servers.length > 1}<option value="" disabled>Bitte wählen</option>{/if}
           {#each servers as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
         </select>
       </label>

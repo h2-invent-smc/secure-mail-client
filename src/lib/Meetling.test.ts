@@ -263,6 +263,26 @@ describe("Termin", () => {
     expect(gespeichert().description).toBe(KONF.text);
   });
 
+  it("ein Server: Die Option nennt ihn", async () => {
+    neu();
+    await einschalten();
+    const wahl = (await screen.findByTestId("meetling-server")) as HTMLSelectElement;
+    expect(wahl.selectedOptions[0]!.textContent).toBe("Haupt");
+  });
+
+  it("mehrere Server, keiner gewählt: weder Konferenz noch Termin", async () => {
+    vi.mocked(api.meetlingServers).mockResolvedValue([{ id: "1", name: "Haupt" }, { id: "2", name: "Zweit" }]);
+    neu();
+    await titel();
+    await einschalten();
+    const wahl = (await screen.findByTestId("meetling-server")) as HTMLSelectElement;
+    expect(wahl.selectedOptions[0]!.textContent).toBe("Bitte wählen");
+    await speichern();
+    expect(await screen.findByText(/Bitte einen Meetling-Server wählen/)).toBeTruthy();
+    expect(api.meetlingCreate).not.toHaveBeenCalled();
+    expect(api.davSaveEvent).not.toHaveBeenCalled();
+  });
+
   it("mehrere Server: Auswahl unter der Option", async () => {
     vi.mocked(api.meetlingServers).mockResolvedValue([{ id: "1", name: "Haupt" }, { id: "2", name: "Zweit" }]);
     neu();
