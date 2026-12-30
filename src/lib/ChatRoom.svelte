@@ -112,7 +112,8 @@
   // Die Warnung nimmt unten Platz weg.
   $effect(() => {
     void store.changed;
-    if (untrack(() => below && latest)) scroller?.scrollTo({ top: scroller.scrollHeight });
+    const el = scroller;
+    if (el && untrack(() => below && latest)) el.scrollTop = el.scrollHeight;
   });
 
   function firstVisible(el: HTMLElement) {
