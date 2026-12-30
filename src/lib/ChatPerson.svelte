@@ -60,6 +60,21 @@
       .catch(() => {});
   });
 
+  const mine = $derived(store.members?.me === person.id);
+  async function write() {
+    busy = true;
+    error = "";
+    try {
+      const id = await api.chatDirect(person.id);
+      onclose();
+      store.enter(id);
+    } catch (e) {
+      error = api.errorText(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function block(on: boolean) {
     busy = true;
     error = "";
@@ -107,6 +122,7 @@
       {#if asking}<p>Nach dem Blockieren siehst du keine Nachrichten und Einladungen dieser Person mehr, auf allen deinen Geräten. Sie erfährt davon nichts.</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="actions">
+        {#if !blocked && !mine}<button type="button" class="secondary" disabled={busy} onclick={write} data-testid="person-anschreiben">Direkt schreiben</button>{/if}
         {#if !known.length}<button type="button" onclick={() => (saving = true)} data-testid="person-speichern">Im Adressbuch speichern</button>{/if}
         {#if trusted && trusted !== "none" && trusted !== "confirmed"}<button type="button" class="secondary" disabled={busy} onclick={compare} data-testid="person-vergleichen">Symbole vergleichen …</button>{/if}
         <button type="button" class="secondary" onclick={() => copyText(person.id, "Adresse")}>Adresse kopieren</button>

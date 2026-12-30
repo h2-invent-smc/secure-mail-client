@@ -33,6 +33,17 @@ export class RoomStore {
   changed = $state.raw<api.ChatChanged["people"]>([]);
   /** Dateien, die mit der nächsten Nachricht hinausgehen. */
   picks = $state.raw<api.ChatPick[]>([]);
+  /** Wer im geöffneten Raum gerade schreibt. */
+  writers = $state.raw<api.ChatPerson[]>([]);
+  /** Namen der Mitglieder, sobald sie gebraucht wurden. */
+  members = $state.raw<api.ChatMembers | null>(null);
+  private asking = false;
+  /** Der Detailbereich ist offen. */
+  details = $state(false);
+  /** Zählt eigene Änderungen am Raum, damit der Detailbereich neu lädt. */
+  touched = $state(0);
+  /** Gerade angelegter oder betretener Raum, der noch nicht in der Liste steht. */
+  private awaited: string | null = null;
   readonly room = $derived(this.list.find((r) => r.id === this.id) ?? null);
 
   follow(): () => void {
@@ -50,6 +61,7 @@ export class RoomStore {
         if (d.error) this.error = d.error;
       })
       .catch(() => null);
+    const typing = api.onChatTyping((w) => w.room === this.id && (this.writers = w.people)).catch(() => null);
     const people = api.onChatChanged((c) => c.room === this.id && (this.changed = c.people)).catch(() => null);
     void api
       .chatRooms()
@@ -59,6 +71,7 @@ export class RoomStore {
       void off.then((f) => f?.());
       void people.then((f) => f?.());
       void files.then((f) => f?.());
+      void typing.then((f) => f?.());
       this.close();
     };
   }
@@ -67,6 +80,14 @@ export class RoomStore {
     this.list = l;
     // Verlassen, abgelehnt oder abgemeldet.
     if (this.id && !l.some((r) => r.id === this.id)) this.close();
+    if (this.awaited) this.enter(this.awaited);
+  }
+
+  /** Öffnet einen Raum, sobald er in der Liste steht. */
+  enter(id: string) {
+    const there = this.list.some((r) => r.id === id && !r.invited);
+    this.awaited = there ? null : id;
+    if (there) void this.open(id);
   }
 
   /** Entwurf aus dem Tresor, wenn hier noch keiner steht. */
@@ -98,6 +119,7 @@ export class RoomStore {
 
   reset() {
     this.close();
+    this.awaited = null;
     for (const t of this.unsaved.values()) clearTimeout(t);
     this.unsaved.clear();
     this.list = [];
@@ -112,17 +134,22 @@ export class RoomStore {
     this.items = [];
     this.changed = [];
     this.picks = [];
+    this.writers = [];
+    this.members = null;
     if (id) void api.chatRoomClose(id).catch(() => {});
   }
 
   async open(id: string, at: string | null = null): Promise<void> {
     if (this.id === id && this.at === at) return;
     const n = ++this.opening;
+    this.awaited = null;
     this.id = id;
     this.at = at;
     this.items = [];
     this.changed = [];
     this.picks = [];
+    this.writers = [];
+    this.members = null;
     this.error = "";
     // Einladungen haben noch keinen Verlauf.
     if (this.list.find((r) => r.id === id)?.invited) return;
@@ -150,6 +177,16 @@ export class RoomStore {
       if (this.id === id) this.error = api.errorText(e);
       return false;
     }
+  }
+
+  /** Lädt die Mitglieder des geöffneten Raums einmal. */
+  async loadMembers(): Promise<void> {
+    const id = this.id;
+    if (!id || this.members || this.asking) return;
+    this.asking = true;
+    const m = await api.chatMembers(id).catch(() => null);
+    this.asking = false;
+    if (this.id === id) this.members = m;
   }
 
   /** Auswahl per Dialog oder aus der Zwischenablage. */

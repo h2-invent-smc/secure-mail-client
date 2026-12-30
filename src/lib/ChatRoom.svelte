@@ -3,14 +3,15 @@
   // erscheinen nur als Text, nie als HTML.
   import { onDestroy, tick, untrack } from "svelte";
   import * as api from "./api";
+  import ChatActions from "./ChatActions.svelte";
   import ChatAvatar from "./ChatAvatar.svelte";
   import ChatContent from "./ChatContent.svelte";
   import ChatFile from "./ChatFile.svelte";
   import ChatForward from "./ChatForward.svelte";
   import ChatMentions from "./ChatMentions.svelte";
-  import { messageMarkdown } from "./chatMarkdown";
   import ChatPerson from "./ChatPerson.svelte";
   import ChatPicks from "./ChatPicks.svelte";
+  import ChatReactions from "./ChatReactions.svelte";
   import ChatReport from "./ChatReport.svelte";
   import type { RoomStore } from "./chatRooms.svelte";
   import ChatViewer from "./ChatViewer.svelte";
@@ -50,6 +51,15 @@
   let report = $state<api.ChatMessage | null>(null);
   /** Groß angezeigte Datei. */
   let viewed = $state<api.ChatMessage | null>(null);
+  let replying = $state.raw<api.ChatMessage | null>(null);
+  let editing = $state.raw<api.ChatMessage | null>(null);
+  /** Für welche Nachricht die Emoji-Auswahl offen ist. */
+  let reacting = $state.raw<api.ChatMessage | null>(null);
+  export const showPerson = (p: api.ChatPerson) => (person = p);
+  /** Angefangener Text, solange eine andere Nachricht bearbeitet wird. */
+  let before = "";
+  /** Kurz hervorgehobene Nachricht. */
+  let flash = $state<string | null>(null);
   let caret = $state(0);
   let mentions = $state<ReturnType<typeof ChatMentions> | null>(null);
   /** Gewählter Namensvorschlag. */
@@ -218,6 +228,7 @@
   });
   $effect(() => {
     const t = text;
+    if (editing) return;
     if (t || untrack(() => store.drafts.get(id))) store.setDraft(id, t);
   });
   onDestroy(() => store.saveDraft(id));
@@ -232,17 +243,94 @@
 
   async function send() {
     const t = text;
-    const files = store.picks.map((p) => p.id);
-    if (sending || !(t.trim() || files.length)) return;
+    const [e, to] = [editing, replying?.event ?? null];
+    const files = e ? [] : store.picks.map((p) => p.id);
+    if (sending || !(t.trim() || files.length || e?.file)) return;
     sending = true;
+    typed(false);
+    if (e) {
+      if ((t === e.text || (await store.act((r) => api.chatEdit(r, e.key, t)))) && editing === e) leave();
+      sending = false;
+      return;
+    }
     below = true;
-    if (await store.act((r) => (files.length ? api.chatSendFiles(r, files, t) : api.chatSend(r, t)))) {
+    if (await store.act((r) => (files.length ? api.chatSendFiles(r, files, t, to) : api.chatSend(r, t, to)))) {
       store.picks = store.picks.filter((p) => !files.includes(p.id));
       if (text === t) text = "";
+      if (replying?.event === to) replying = null;
       if (at) toEnd();
     }
     sending = false;
   }
+
+  function answer(m: api.ChatMessage) {
+    if (editing) leave();
+    replying = m;
+    field?.focus();
+  }
+  function edit(m: api.ChatMessage) {
+    if (!editing) before = text;
+    replying = null;
+    editing = m;
+    text = m.text;
+    void tick().then(() => (field?.focus(), field?.setSelectionRange(text.length, text.length)));
+  }
+  /** Beendet Antworten oder Bearbeiten; der angefangene Text kommt zurück. */
+  function leave() {
+    replying = null;
+    if (!editing) return;
+    editing = null;
+    text = before;
+    field?.focus();
+  }
+  const react = (m: api.ChatMessage, key: string) => {
+    reacting = null;
+    void store.act((r) => api.chatReact(r, m.key, key));
+  };
+
+  async function pin(m: api.ChatMessage) {
+    const event = m.event;
+    if (event && (await store.act((r) => api.chatPin(r, event, true)))) store.touched++;
+  }
+
+  /** Zeigt eine Nachricht: im geladenen Verlauf oder vom Server. */
+  let fading: ReturnType<typeof setTimeout> | undefined;
+  export async function show(event: string) {
+    const m = items.find((i) => i.kind === "message" && i.event === event);
+    const el = m && [...(scroller?.querySelectorAll<HTMLElement>("[data-key]") ?? [])].find((e) => e.dataset.key === m.key);
+    if (!el) return void store.open(id, event);
+    flash = event;
+    el.scrollIntoView?.({ block: "center" });
+    clearTimeout(fading);
+    fading = setTimeout(() => (flash = null), 2000);
+  }
+
+  // Tippanzeige: Der Kern begrenzt, wie oft der Server davon hört.
+  const PAUSE = 5000;
+  let told = false;
+  let pause: ReturnType<typeof setTimeout> | undefined;
+  function typed(on: boolean) {
+    clearTimeout(pause);
+    if (on) pause = setTimeout(() => typed(false), PAUSE);
+    if (!on && !told) return;
+    told = on;
+    void api.chatTyping(id, on).catch(() => {});
+  }
+  onDestroy(() => (clearTimeout(fading), typed(false)));
+  const writing = $derived.by(() => {
+    const l = store.writers.map((p) => p.name);
+    if (l.length === 0) return "";
+    if (l.length === 1) return `${l[0]} schreibt …`;
+    return l.length === 2 ? `${l[0]} und ${l[1]} schreiben …` : "Mehrere Personen schreiben …";
+  });
+
+  // Reaktionen nennen nur Adressen; die Namen kommen aus der Mitgliederliste.
+  $effect(() => {
+    if (items.some((i) => i.kind === "message" && i.reactions.length)) void store.loadMembers();
+  });
+  const names = $derived(new Map(store.members?.people.map((p) => [p.id, p.name])));
+  const name = (u: string) => (u === store.members?.me ? "Du" : (names.get(u) ?? u));
+
   // Der Kern nimmt abgelegte Dateien für diesen Raum an.
   $effect(() => {
     if (room.invited) return;
@@ -271,9 +359,13 @@
     if (l) await store.act((r) => api.chatOpenLink(r, l.key, l.n));
   }
   function outside(e: PointerEvent) {
-    if (picker && !(e.target as Element).closest?.(".pop, [data-testid=emoji]")) picker = false;
+    if (!(e.target as Element).closest?.(".pop, [data-testid=emoji]")) picker = !!(reacting = null);
   }
   const moved = () => (caret = field?.selectionStart ?? 0);
+  function oninput() {
+    moved();
+    if (!editing) typed(!!text.trim());
+  }
   async function mention(from: number, to: number, label: string) {
     text = `${text.slice(0, from)}${label} ${text.slice(to)}`;
     await tick();
@@ -283,6 +375,11 @@
   }
   function onkeydown(e: KeyboardEvent) {
     if (mentions?.key(e)) return;
+    if (e.key === "Escape" && (editing || replying)) return void (e.preventDefault(), e.stopPropagation(), leave());
+    if (e.key === "ArrowUp" && !text && !editing) {
+      const last = [...items].reverse().find((i) => i.kind === "message" && i.editable && i.event !== null);
+      if (last?.kind === "message") return void (e.preventDefault(), edit(last));
+    }
     // Während einer Zeichenauswahl (IME) gehört Enter dieser.
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
@@ -311,6 +408,9 @@
         <span class="enc"><Icon name="unlock" size="s" /> Nicht verschlüsselt</span>
       {/if}
     </div>
+    {#if !room.invited}
+      <button type="button" class="iconbtn info-btn" title="Details zum Raum" aria-label="Details zum Raum" aria-pressed={store.details} onclick={() => (store.details = !store.details)} data-testid="chat-details-knopf"><Icon name="pane" /></button>
+    {/if}
   </header>
 
   {#if room.invited}
@@ -327,13 +427,13 @@
     </div>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="scroll" bind:this={scroller} {onscroll} tabindex="0" role="log" aria-label="Verlauf" data-testid="chat-verlauf">
+    <div class="scroll" bind:this={scroller} {onscroll} onpointerenter={() => store.loadMembers()} onfocusin={() => store.loadMembers()} tabindex="0" role="log" aria-label="Verlauf" data-testid="chat-verlauf">
       {#if store.loading || older}<div class="older"><Loading text="Nachrichten werden geladen …" /></div>{/if}
       {#each items as i, n (i.key)}
         {#if i.kind === "message"}
           {@const head = !joined(items[n - 1], i)}
           {@const foot = !joined(i, items[n + 1])}
-          <div class="msg" class:own={i.own} class:mentioned={i.mentioned} class:hit={at !== null && i.event === at} class:head data-key={i.key}>
+          <div class="msg" class:own={i.own} class:mentioned={i.mentioned} class:hit={i.event !== null && i.event === (flash ?? at)} class:head data-key={i.key}>
             {#if !i.own}
               <span class="who">{#if head}<button type="button" class="face" tabindex="-1" aria-hidden="true" onclick={() => (person = i.sender)}><ChatAvatar {store} id={i.sender.id} name={i.sender.name} uri={i.sender.avatar} size="s" /></button>{/if}</span>
             {/if}
@@ -341,7 +441,7 @@
               {#if head && !i.own}<button type="button" class="name" title={i.sender.id} onclick={() => (person = i.sender)} data-testid="chat-absender">{i.sender.name}</button>{/if}
               {#if i.file}<ChatFile room={id} message={i} onopen={() => (viewed = i)} />{/if}
               {#if !i.file || i.text || i.reply}<div class="bubble {i.style}" class:big={i.big} class:failed={i.delivery === "failed"}>
-                {#if i.reply}<span class="reply"><b>{i.reply[0]}</b><span>{i.reply[1]}</span></span>{/if}
+                {#if i.reply}<button type="button" class="reply" title="Zur Nachricht" onclick={() => i.reply && show(i.reply.event)} data-testid="chat-zitat"><b>{i.reply.name ?? "Antwort"}</b><span>{i.reply.text ?? "Nachricht nicht geladen"}</span></button>{/if}
                 {#if i.content && !i.big}
                   {#if i.style === "emote"}<span class="text">{i.own ? "Du" : i.sender.name}</span>{/if}
                   <ChatContent nodes={i.content} onlink={(e) => (link = { key: i.key, n: e.n ?? 0, href: e.href ?? "" })} oncopy={(c) => copyText(c, "Code")} />
@@ -354,6 +454,7 @@
                   <LinkConfirm href={link.href} pending onask={() => {}} onconfirm={openLink} oncancel={() => (link = null)} askTestid="chat-link-oeffnen" confirmTestid="chat-link-ja" />
                 </div>
               {/if}
+              {#if i.reactions.length}<ChatReactions reactions={i.reactions} {name} onreact={(k) => react(i, k)} />{/if}
               {#if i.mentioned}<span class="sr-only">Du wurdest erwähnt</span>{/if}
               {#if i.warning}<span class="meta warn"><Icon name="warning" size="s" /> {i.warning}</span>{/if}
               {#if i.delivery === "failed"}
@@ -367,11 +468,19 @@
               {/if}
             </div>
             {#if i.style !== "placeholder"}
-              <div class="acts">
-                {#if !i.file || i.text}<button type="button" class="iconbtn" title="Nachricht kopieren" aria-label="Nachricht kopieren" onclick={() => copyText(messageMarkdown(i), "Nachricht")} data-testid="nachricht-kopieren"><Icon name="copy" size="s" /></button>{/if}
-                <button type="button" class="iconbtn" title="Weiterleiten" aria-label="Weiterleiten" onclick={() => (forward = i)} data-testid="nachricht-weiter"><Icon name="forward" size="s" /></button>
-                {#if !i.own}<button type="button" class="iconbtn" title="Melden" aria-label="Melden" onclick={() => (report = i)} data-testid="nachricht-melden"><Icon name="flag" size="s" /></button>{/if}
-              </div>
+              <ChatActions
+                message={i}
+                redact={store.members?.redact}
+                pin={store.members?.pin}
+                onreact={(k) => react(i, k)}
+                onmore={() => (reacting = i)}
+                onreply={() => answer(i)}
+                onedit={() => edit(i)}
+                ondelete={() => store.act((r) => api.chatDelete(r, i.key))}
+                onpin={() => pin(i)}
+                onforward={() => (forward = i)}
+                onreport={() => (report = i)}
+              />
             {/if}
           </div>
         {:else if i.kind === "day"}
@@ -417,10 +526,21 @@
         <button type="button" class="link" onclick={() => ((store.error = ""), fill())}>Erneut versuchen</button>
       </p>
     {/if}
+    <p class="typing" aria-live="polite" data-testid="chat-tippt">{writing}</p>
     <div class="compose">
-      {#if picker}<div class="pop"><EmojiPicker onpick={insert} onclose={() => ((picker = false), field?.focus())} /></div>{/if}
+      {#if reacting}
+        <div class="pop"><EmojiPicker onpick={(e) => reacting && react(reacting, e)} onclose={() => ((reacting = null), field?.focus())} /></div>
+      {:else if picker}<div class="pop"><EmojiPicker onpick={insert} onclose={() => ((picker = false), field?.focus())} /></div>{/if}
+      {#if editing || replying}
+        {@const m = editing ?? replying!}
+        <div class="about" data-testid="chat-bezug">
+          <Icon name={editing ? "edit" : "reply"} size="s" />
+          <span><b>{editing ? "Nachricht bearbeiten" : `Antwort an ${m.own ? "dich" : m.sender.name}`}</b><span class="line">{m.text || m.file?.name}</span></span>
+          <button type="button" class="iconbtn" title="Abbrechen (Esc)" aria-label="Abbrechen" onclick={leave}><Icon name="close" size="s" /></button>
+        </div>
+      {/if}
       <ChatMentions bind:this={mentions} bind:active={option} {store} room={room.id} {text} {caret} onpick={mention} />
-      <ChatPicks picks={store.picks} onremove={(n) => store.unpick(n)} />
+      {#if !editing}<ChatPicks picks={store.picks} onremove={(n) => store.unpick(n)} />{/if}
       <div class="field">
         <button type="button" class="iconbtn" title="Dateien senden" aria-label="Dateien senden" onclick={() => store.pick(api.chatPick)} data-testid="chat-anhang"><Icon name="plus" /></button>
         <textarea
@@ -429,7 +549,7 @@
           bind:value={text}
           {onkeydown}
           {onpaste}
-          oninput={moved}
+          {oninput}
           onkeyup={moved}
           onclick={moved}
           aria-controls={option ? "erwaehnungen" : undefined}
@@ -441,7 +561,7 @@
         <button type="button" class="iconbtn" title="Emoji einfügen" aria-label="Emoji einfügen" aria-expanded={picker} onclick={() => (picker = !picker)} data-testid="emoji">
           <Icon name="smile" />
         </button>
-        <button type="button" class="send" title="Senden (Enter)" aria-label="Senden" disabled={!text.trim() && !store.picks.length} onclick={send}><Icon name="sent" /></button>
+        <button type="button" class="send" title={editing ? "Speichern (Enter)" : "Senden (Enter)"} aria-label={editing ? "Speichern" : "Senden"} disabled={!text.trim() && (editing ? !editing.file : !store.picks.length)} onclick={send}><Icon name="sent" /></button>
       </div>
       <span class="hint">Enter sendet, Umschalt + Enter beginnt eine neue Zeile, Markdown wird formatiert</span>
     </div>
@@ -474,6 +594,7 @@
     background: var(--bg-toolbar);
   }
   .t {
+    flex: 1;
     min-width: 0;
   }
   h2 {
@@ -551,18 +672,6 @@
     border: none;
     background: none;
   }
-  .acts {
-    align-self: flex-start;
-    display: flex;
-    opacity: 0;
-  }
-  .own .acts {
-    order: -1;
-  }
-  .msg:hover .acts,
-  .acts:focus-within {
-    opacity: 1;
-  }
   .open {
     display: flex;
     flex-wrap: wrap;
@@ -631,8 +740,14 @@
   }
   .reply {
     display: grid;
-    padding-left: var(--sp-2);
+    min-height: 0;
+    padding: 0 0 0 var(--sp-2);
+    border: none;
     border-left: 2px solid currentcolor;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    text-align: left;
     font-size: var(--fs-s);
     overflow-wrap: anywhere;
   }
@@ -726,6 +841,31 @@
     gap: var(--sp-1);
     padding: var(--sp-3) var(--sp-4);
     border-top: 1px solid var(--line);
+  }
+  .typing {
+    margin: 0;
+    padding: 0 var(--sp-4);
+    font-size: var(--fs-s);
+    color: var(--text-2);
+  }
+  .about {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-left: 2px solid var(--accent);
+    font-size: var(--fs-s);
+  }
+  .about > span {
+    flex: 1;
+    display: grid;
+    min-width: 0;
+  }
+  .line {
+    overflow: hidden;
+    color: var(--text-2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pop {
     position: absolute;

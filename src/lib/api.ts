@@ -822,6 +822,7 @@ export interface ChatRoom {
   inviter: ChatPerson | null;
   unread: number;
   mentioned: boolean;
+  muted: boolean;
   last: { sender: string; own: boolean; text: string; unsent: boolean } | null;
   /** Millisekunden seit 1970. */
   time: number | null;
@@ -844,6 +845,13 @@ export interface ChatElement {
   start?: number;
 }
 export type ChatNode = string | ChatElement;
+export interface ChatReaction {
+  key: string;
+  count: number;
+  own: boolean;
+  /** Matrix-Adressen, nicht unbedingt alle. */
+  people: string[];
+}
 /** Angaben des Absenders zu einer Datei; ungeprüft. */
 export interface ChatFile {
   kind: "image" | "pdf" | "video" | "audio" | "other";
@@ -869,7 +877,11 @@ export interface ChatMessage {
   /** Nur bis zu drei Emojis. */
   big: boolean;
   edited: boolean;
-  reply: [name: string, text: string] | null;
+  /** Beantwortete Nachricht; Name und Text fehlen, solange sie nicht geladen ist. */
+  reply: { event: string; name: string | null; text: string | null } | null;
+  reactions: ChatReaction[];
+  /** Ich kann sie bearbeiten. */
+  editable: boolean;
   delivery: "sent" | "sending" | "failed";
   error: string | null;
   seen: boolean;
@@ -902,7 +914,18 @@ export const chatRoomOlder = (room: string) => invoke<boolean>("chat_room_older"
 /** Neuere Nachrichten nach einer Fundstelle. `true`: Das Ende ist erreicht. */
 export const chatRoomNewer = (room: string) => invoke<boolean>("chat_room_newer", { room });
 export const chatRoomRead = (room: string) => invoke<void>("chat_room_read", { room });
-export const chatSend = (room: string, text: string) => invoke<void>("chat_send", { room, text });
+/** `reply`: Kennung der beantworteten Nachricht. */
+export const chatSend = (room: string, text: string, reply: string | null = null) => invoke<void>("chat_send", { room, text, reply });
+export const chatEdit = (room: string, key: string, text: string) => invoke<void>("chat_edit", { room, key, text });
+export const chatDelete = (room: string, key: string) => invoke<void>("chat_delete", { room, key });
+/** Setzt die eigene Reaktion oder nimmt sie zurück. */
+export const chatReact = (room: string, key: string, reaction: string) => invoke<void>("chat_react", { room, key, reaction });
+export const chatTyping = (room: string, on: boolean) => invoke<void>("chat_typing", { room, on });
+export interface ChatWriters {
+  room: string;
+  people: ChatPerson[];
+}
+export const onChatTyping = (cb: (v: ChatWriters) => void): Promise<UnlistenFn> => listen<ChatWriters>("chat-typing", (e) => cb(e.payload));
 export const chatSendRetry = (room: string, key: string) => invoke<void>("chat_send_retry", { room, key });
 export const chatSendDiscard = (room: string, key: string) => invoke<void>("chat_send_discard", { room, key });
 export const chatInviteAccept = (room: string) => invoke<void>("chat_invite_accept", { room });
@@ -912,7 +935,18 @@ export const chatForward = (room: string, key: string, to: string) => invoke<voi
 /** Nur nach Rückfrage aufrufen. */
 export const chatOpenLink = (room: string, key: string, link: number) => invoke<void>("chat_open_link", { room, key, link });
 /** Wen eine Nachricht erwähnen kann; `everyone`: auch `@room`. */
-export const chatMembers = (room: string) => invoke<{ people: ChatPerson[]; everyone: boolean }>("chat_members", { room });
+export interface ChatMembers {
+  /** Eigene Matrix-Adresse. */
+  me: string;
+  /** Alle anderen. */
+  people: ChatPerson[];
+  everyone: boolean;
+  /** Ich darf fremde Nachrichten löschen. */
+  redact: boolean;
+  /** Ich darf Nachrichten anheften. */
+  pin: boolean;
+}
+export const chatMembers = (room: string) => invoke<ChatMembers>("chat_members", { room });
 export const chatDraft = (room: string) => invoke<string>("chat_draft", { room });
 export const chatDraftSet = (room: string, text: string) => invoke<void>("chat_draft_set", { room, text });
 export const chatReport = (room: string, key: string, reason: string) => invoke<void>("chat_report", { room, key, reason });
@@ -974,13 +1008,78 @@ export const chatPickView = (id: number) => invoke<ArrayBuffer>("chat_pick_view"
 export const chatPickRemove = (id: number) => invoke<void>("chat_pick_remove", { id });
 /** Raum, der abgelegte Dateien annimmt; `null` verwirft die Auswahl. */
 export const chatDrop = (room: string | null) => invoke<void>("chat_drop", { room });
-export const chatSendFiles = (room: string, ids: number[], text: string) => invoke<void>("chat_send_files", { room, ids, text });
+export const chatSendFiles = (room: string, ids: number[], text: string, reply: string | null = null) =>
+  invoke<void>("chat_send_files", { room, ids, text, reply });
 export interface ChatDropped {
   room: string;
   picks: ChatPick[];
   error: string | null;
 }
 export const onChatFiles = (cb: (v: ChatDropped) => void): Promise<UnlistenFn> => listen<ChatDropped>("chat-files", (e) => cb(e.payload));
+
+export interface ChatNew {
+  name: string;
+  topic: string;
+  encrypted: boolean;
+  /** Steht im Verzeichnis des Servers, jeder kann beitreten. */
+  public: boolean;
+  invite: string[];
+}
+export type ChatRole = "creator" | "admin" | "moderator" | "user";
+export interface ChatMember extends ChatPerson {
+  role: ChatRole;
+  invited: boolean;
+  banned: boolean;
+  own: boolean;
+  kick: boolean;
+  ban: boolean;
+  promote: boolean;
+}
+export type ChatMode = "default" | "all" | "mentions" | "mute";
+export interface ChatPinned {
+  event: string;
+  sender: string;
+  text: string;
+}
+export interface ChatDetails {
+  id: string;
+  topic: string;
+  address: string | null;
+  public: boolean;
+  count: number;
+  members: ChatMember[];
+  can: { invite: boolean; name: boolean; topic: boolean; pin: boolean };
+  mode: ChatMode;
+  pinned: ChatPinned[];
+}
+/** Treffer im Verzeichnis öffentlicher Räume; alle Angaben sind fremd. */
+export interface ChatFound {
+  address: string;
+  name: string;
+  topic: string;
+  members: number;
+  joined: string | null;
+}
+export const chatCreate = (room: ChatNew) => invoke<string>("chat_create", { new: room });
+/** Adresse, Kennung oder Link; liefert die Kennung des Raums. */
+export const chatJoin = (address: string) => invoke<string>("chat_join", { address });
+/** Direktchat mit einer Person, bei Bedarf neu und verschlüsselt. */
+export const chatDirect = (person: string) => invoke<string>("chat_direct", { person });
+export const chatPublic = (query: string, server: string) => invoke<ChatFound[]>("chat_public", { query, server });
+export const chatDetails = (room: string) => invoke<ChatDetails>("chat_details", { room });
+export const chatMode = (room: string, mode: ChatMode) => invoke<void>("chat_mode", { room, mode });
+export const chatKeywords = () => invoke<string[]>("chat_keywords");
+export const chatKeywordSet = (word: string, on: boolean) => invoke<void>("chat_keyword_set", { word, on });
+export const chatPin = (room: string, event: string, on: boolean) => invoke<void>("chat_pin", { room, event, on });
+export const chatName = (room: string, name: string) => invoke<void>("chat_name", { room, name });
+export const chatTopic = (room: string, topic: string) => invoke<void>("chat_topic", { room, topic });
+export const chatInvite = (room: string, person: string) => invoke<void>("chat_invite", { room, person });
+export const chatKick = (room: string, person: string) => invoke<void>("chat_kick", { room, person });
+export const chatBan = (room: string, person: string, on: boolean) => invoke<void>("chat_ban", { room, person, on });
+export const chatRole = (room: string, person: string, role: ChatRole) => invoke<void>("chat_role", { room, person, role });
+export const chatLeave = (room: string) => invoke<void>("chat_leave", { room });
+/** Kennung der ersten Nachricht ab einem Zeitpunkt (Millisekunden seit 1970). */
+export const chatAtTime = (room: string, time: number) => invoke<string>("chat_at_time", { room, time });
 
 /** Stand der Geräte und Schlüssel des eigenen Kontos. */
 export interface ChatTrust {

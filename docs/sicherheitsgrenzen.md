@@ -147,6 +147,16 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Arbeitsspeicher fehlen; nach Zeitablauf wird er beendet.
 - Bilder und PDF lädt die App ohne Nachfrage vom eigenen Homeserver, sobald sie sichtbar werden. Die
   Größe nennt der Absender; der Kern lädt eine Datei vollständig in den Arbeitsspeicher.
+- Reaktionen gehen auch in verschlüsselten Räumen unverschlüsselt an den Homeserver; er sieht, wer wie
+  auf welche Nachricht reagiert. Auch das Tippen sieht er.
+- Name, Thema, Mitglieder, Rollen und angeheftete Kennungen eines Raums sieht der Homeserver immer,
+  auch in verschlüsselten Räumen. Stichwörter und Mitteilungen je Raum liegen unverschlüsselt im
+  Matrix-Konto.
+- Suchbegriffe für öffentliche Räume gehen an den Homeserver, der sie auf Wunsch an einen anderen
+  Server weitergibt. Namen und Themen der Treffer sind fremder Text und werden nicht geprüft.
+- Rechte prüft der Homeserver. Die App blendet nur Knöpfe aus, die er ablehnen würde.
+- Bearbeiten und Löschen wirken auf dem Homeserver und in den Apps der anderen. Wer die alte Fassung
+  schon gespeichert hat, kann sie behalten.
 - Gesendete Fotos behalten ihre Metadaten, auch den Aufnahmeort.
 - Gespeicherte Dateien sind ungeprüft und liegen unverschlüsselt außerhalb des Tresors.
 - Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.

@@ -7,6 +7,7 @@ use std::time::Duration;
 use chatkern::alerts::{self, Alert, What};
 use chatkern::connection::{self, Status};
 use chatkern::files::{Kind, Outgoing, Picture};
+use chatkern::manage::{self, Details, Mode, New, Role};
 use chatkern::rooms::{self, Room};
 use chatkern::search::{self, Limit, Plan, Progress, Range};
 use chatkern::timeline::{Change, Delivery, Item, Message, Style, Timeline};
@@ -170,6 +171,18 @@ impl User {
     async fn room(&self, what: &str, f: impl Fn(&Room) -> bool) -> Room {
         let find = || self.rooms.lock().unwrap().iter().find(|r| f(r)).cloned();
         wait(what, find, || format!("{:?}", self.rooms.lock().unwrap())).await
+    }
+
+    /// Der Raum ist aus der Liste verschwunden.
+    async fn gone(&self, id: &str) {
+        let gone = || {
+            let l = self.rooms.lock().unwrap();
+            (!l.iter().any(|r| r.id == id)).then_some(())
+        };
+        wait("Raum weg", gone, || {
+            format!("{:?}", self.rooms.lock().unwrap())
+        })
+        .await;
     }
 
     async fn open(&self, id: &str) -> View {
@@ -855,12 +868,13 @@ async fn personen_bestaetigen_und_neue_identitaet() {
     task.abort();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "braucht einen Homeserver"]
-async fn dateien_senden_laden_und_weiterleiten() {
+/// Anna und Bernd in einem verschlüsselten Direktchat.
+async fn pair() -> (User, User, String) {
     let ca = TestCa::new("Test-CA");
-    let (_up, up) = tokio::sync::watch::channel(true);
-    let url = tls_front(&ca, up).await;
+    // Offen, solange der Test läuft.
+    let (up, up_rx) = tokio::sync::watch::channel(true);
+    std::mem::forget(up);
+    let url = tls_front(&ca, up_rx).await;
     let anna = User::new(&ca, &url, "Anna").await;
     let bernd = User::new(&ca, &url, "Bernd").await;
     let mut create = CreateRoom::new();
@@ -873,10 +887,21 @@ async fn dateien_senden_laden_und_weiterleiten() {
     bernd.room("Einladung", |r| r.invited).await;
     rooms::join(&bernd.chat, &id).await.unwrap();
     bernd.room("Raum", |r| !r.invited && r.encrypted).await;
-    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    (anna, bernd, id)
+}
+
+async fn joined(v: &View) {
     let joined = |i: &Item| matches!(i, Item::Info { text, .. } if text.contains("beigetreten"));
-    let find = || a.items.lock().unwrap().iter().any(joined).then_some(());
+    let find = || v.items.lock().unwrap().iter().any(joined).then_some(());
     wait("Beitritt", find, String::new).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn dateien_senden_laden_und_weiterleiten() {
+    let (anna, bernd, id) = pair().await;
+    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    joined(&a).await;
 
     let file = |name: &str, mime: &str, data: &[u8], picture| Outgoing {
         name: name.into(),
@@ -895,7 +920,7 @@ async fn dateien_senden_laden_und_weiterleiten() {
         // Nicht lesbar: geht als Datei hinaus, nicht als Bild.
         file("kaputt.png", "image/png", b"kein Bild", None),
     ];
-    a.t.send_files(&anna.chat, list, "Vom **Ausflug**")
+    a.t.send_files(&anna.chat, list, "Vom **Ausflug**", None)
         .await
         .unwrap();
 
@@ -947,4 +972,248 @@ async fn dateien_senden_laden_und_weiterleiten() {
     // Nach dem Sperren kommt nichts mehr heraus.
     bernd.vault.lock();
     assert!(b.t.file(&bernd.chat, &foto.key).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn antworten_reagieren_bearbeiten_loeschen_tippen() {
+    let (anna, bernd, id) = pair().await;
+    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    joined(&a).await;
+    a.t.send(&anna.chat, "Kommst du?").await.unwrap();
+    let m = b.message("Frage", |m| m.text == "Kommst du?").await;
+
+    // Antwort mit Zitat. Bernd erwähnt damit Anna.
+    let to = m.event.clone().unwrap();
+    b.t.reply(&bernd.chat, &to, "Ja, **gern**").await.unwrap();
+    let r = a.message("Antwort", |m| m.reply.is_some() && !m.own).await;
+    let q = r.reply.unwrap();
+    assert_eq!(q.event, to);
+    assert_eq!(q.name.as_deref(), Some("Anna"));
+    assert_eq!(q.text.as_deref(), Some("Kommst du?"));
+    assert_eq!(r.text, "Ja, **gern**");
+    assert!(!r.editable, "Fremdes lässt sich nicht bearbeiten");
+    let nowhere = b.t.reply(&bernd.chat, "kein Ereignis", "x").await;
+    assert!(matches!(nowhere, Err(Error::NoMessage)));
+
+    // Reaktion setzen, mitzählen, zurücknehmen.
+    b.t.react(&bernd.chat, &m.key, "👍").await.unwrap();
+    let has = |n: usize, own: bool| {
+        move |m: &Message| match m.reactions.as_slice() {
+            [r] => m.text == "Kommst du?" && r.key == "👍" && (r.count, r.own) == (n, own),
+            _ => false,
+        }
+    };
+    let mine = a.message("Reaktion", has(1, false)).await;
+    assert_eq!(mine.reactions[0].people, [bernd.id.as_str()]);
+    a.t.react(&anna.chat, &mine.key, "👍").await.unwrap();
+    b.message("beide", has(2, true)).await;
+    b.t.react(&bernd.chat, &m.key, "👍").await.unwrap();
+    a.message("nur Anna", has(1, true)).await;
+    let long = "x".repeat(500);
+    let r = b.t.react(&bernd.chat, &m.key, &long).await;
+    assert!(matches!(r, Err(Error::Change)));
+
+    // Bearbeiten: nur eigene, nicht leer.
+    assert!(mine.editable);
+    let foreign = b.t.edit(&bernd.chat, &m.key, "gefälscht").await;
+    assert!(matches!(foreign, Err(Error::Change)));
+    let empty = a.t.edit(&anna.chat, &mine.key, "  ").await;
+    assert!(matches!(empty, Err(Error::Change)));
+    a.t.edit(&anna.chat, &mine.key, "Kommst du *morgen*?")
+        .await
+        .unwrap();
+    let e = b.message("bearbeitet", |m| m.edited).await;
+    assert_eq!(e.text, "Kommst du *morgen*?");
+    assert!(e.content.is_some());
+
+    // Tippanzeige: der andere sieht sie, ich selbst nicht.
+    let (seen, own): (Arc<Mutex<Vec<String>>>, Arc<Mutex<usize>>) = Default::default();
+    let see = |l: Vec<chatkern::timeline::Person>| {
+        *seen.lock().unwrap() = l.into_iter().map(|p| p.name).collect();
+    };
+    let count = |_| *own.lock().unwrap() += 1;
+    let look = async {
+        a.t.typing(&anna.chat, true).await.unwrap();
+        let now = |n: usize| (seen.lock().unwrap().len() == n).then_some(());
+        wait("tippt", || now(1), String::new).await;
+        assert_eq!(*seen.lock().unwrap(), ["Anna"]);
+        a.t.typing(&anna.chat, false).await.unwrap();
+        wait("fertig", || now(0), String::new).await;
+    };
+    tokio::select! {
+        _ = b.t.writers(&bernd.chat, see) => unreachable!(),
+        _ = a.t.writers(&anna.chat, count) => unreachable!(),
+        _ = look => {}
+    }
+    assert_eq!(*own.lock().unwrap(), 0);
+
+    // Löschen: nur eigene; der Text verschwindet bei allen.
+    assert!(matches!(
+        b.t.delete(&bernd.chat, &m.key).await,
+        Err(Error::Change)
+    ));
+    a.t.delete(&anna.chat, &mine.key).await.unwrap();
+    let gone = |m: &Message| m.text == "Nachricht gelöscht" && m.style == Style::Placeholder;
+    let g = b.message("gelöscht", gone).await;
+    assert!(g.reactions.is_empty() && !g.editable);
+    let q = |m: &Message| {
+        let q = m.reply.as_ref();
+        q.is_some_and(|q| q.text.as_deref() != Some("Kommst du?"))
+    };
+    a.message("Zitat ohne Text", q).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn raeume_anlegen_verwalten_und_finden() {
+    let (anna, bernd, _) = pair().await;
+    let word = format!("Werkstatt{}", &random()[..8]);
+    let new = New {
+        name: word.clone(),
+        topic: "Alles rund ums Holz".into(),
+        public: true,
+        ..New::default()
+    };
+    let id = manage::create(&anna.chat, &new).await.unwrap();
+    anna.room("neuer Raum", |r| r.id == id && !r.encrypted)
+        .await;
+    let nameless = manage::create(&anna.chat, &New::default()).await;
+    assert!(matches!(nameless, Err(Error::NoName)));
+    let odd = New {
+        name: "x".into(),
+        invite: vec!["Erika".into()],
+        ..New::default()
+    };
+    let odd = manage::create(&anna.chat, &odd).await;
+    assert!(matches!(odd, Err(Error::BadAddress)));
+    // Dieses Gerät ist bestätigt, der Raum also von Anfang an verschlüsselt.
+    let new = New {
+        name: "Intern".into(),
+        encrypted: true,
+        invite: vec![bernd.id.clone()],
+        ..New::default()
+    };
+    let inner = manage::create(&anna.chat, &new).await.unwrap();
+    bernd
+        .room("Einladung", |r| r.id == inner && r.invited)
+        .await;
+    let hidden = anna.room("Intern", |r| r.id == inner && r.encrypted).await;
+    assert!(!hidden.muted);
+
+    // Finden und beitreten.
+    // Das Verzeichnis füllt der Server etwas später.
+    let mut l = Vec::new();
+    for _ in 0..100 {
+        l = manage::find_public(&bernd.chat, &word, "").await.unwrap();
+        if !l.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let [found] = l.as_slice() else {
+        panic!("{l:?}")
+    };
+    assert_eq!((found.name.as_str(), found.members), (word.as_str(), 1));
+    assert_eq!(found.joined, None);
+    let bad = manage::find_public(&bernd.chat, "", "kein server").await;
+    assert!(matches!(bad, Err(Error::BadServer)));
+    let joined = manage::join(&bernd.chat, &found.address).await.unwrap();
+    assert_eq!(joined, id);
+    bernd
+        .room("beigetreten", |r| r.id == id && !r.invited)
+        .await;
+
+    // Rechte: Anna darf alles, Bernd nichts davon.
+    let look = async |u: &User| manage::details(&u.chat, &id).await.unwrap();
+    let a = look(&anna).await;
+    assert_eq!((a.topic.as_str(), a.public), ("Alles rund ums Holz", true));
+    assert_eq!(a.count, 2);
+    assert!(a.can.invite && a.can.name && a.can.topic && a.can.pin);
+    let of = |d: &Details, u: &User| {
+        let m = d.members.iter().find(|m| m.person.id == u.id);
+        m.cloned().unwrap()
+    };
+    let b = of(&a, &bernd);
+    assert!(b.role == Role::User && b.kick && b.ban && b.promote);
+    let d = look(&bernd).await;
+    assert!(!d.can.name && !d.can.pin);
+    assert!(!of(&d, &anna).kick && !of(&d, &anna).promote);
+    let r = manage::set_name(&bernd.chat, &id, "Meins").await;
+    assert!(matches!(r, Err(Error::Manage)));
+    manage::set_role(&anna.chat, &id, &bernd.id, Role::Moderator)
+        .await
+        .unwrap();
+    manage::set_name(&anna.chat, &id, "Holzwerkstatt")
+        .await
+        .unwrap();
+    manage::set_topic(&anna.chat, &id, "Neu").await.unwrap();
+    bernd.room("Name", |r| r.name == "Holzwerkstatt").await;
+    assert_eq!(of(&look(&anna).await, &bernd).role, Role::Moderator);
+
+    // Mitteilungen: Die Liste zeigt stumme Räume.
+    manage::set_mode(&bernd.chat, &id, Mode::Mute)
+        .await
+        .unwrap();
+    assert_eq!(look(&bernd).await.mode, Mode::Mute);
+    bernd.room("stumm", |r| r.id == id && r.muted).await;
+    manage::set_mode(&bernd.chat, &id, Mode::Default)
+        .await
+        .unwrap();
+    assert_eq!(look(&bernd).await.mode, Mode::Default);
+    bernd
+        .room("nicht mehr stumm", |r| r.id == id && !r.muted)
+        .await;
+    manage::set_keyword(&bernd.chat, "Hobel", true)
+        .await
+        .unwrap();
+    assert_eq!(manage::keywords(&bernd.chat).await.unwrap(), ["Hobel"]);
+    manage::set_keyword(&bernd.chat, "Hobel", false)
+        .await
+        .unwrap();
+    assert!(manage::keywords(&bernd.chat).await.unwrap().is_empty());
+
+    // Anheften, Datum, fremde Nachricht löschen.
+    let (va, vb) = (anna.open(&id).await, bernd.open(&id).await);
+    va.t.send(&anna.chat, "Bitte aufräumen").await.unwrap();
+    let there = |m: &Message| m.text == "Bitte aufräumen" && m.event.is_some();
+    let m = vb.message("Nachricht", there).await;
+    let event = m.event.clone().unwrap();
+    manage::pin(&anna.chat, &id, &event, true).await.unwrap();
+    let mut pinned = Vec::new();
+    for _ in 0..50 {
+        pinned = look(&bernd).await.pinned;
+        if !pinned.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        (pinned[0].event.as_str(), pinned[0].text.as_str()),
+        (event.as_str(), "Bitte aufräumen")
+    );
+    let at = manage::at_time(&bernd.chat, &id, m.time).await.unwrap();
+    assert_eq!(at, event);
+    let later = manage::at_time(&bernd.chat, &id, m.time + 86_400_000).await;
+    assert!(later.is_ok(), "sonst die letzte davor");
+    vb.t.delete(&bernd.chat, &m.key).await.unwrap();
+    va.message("gelöscht", |m| m.text == "Nachricht gelöscht")
+        .await;
+
+    // Ausschließen und verlassen.
+    manage::ban(&anna.chat, &id, &bernd.id, true).await.unwrap();
+    bernd.gone(&id).await;
+    let again = manage::join(&bernd.chat, &id).await;
+    assert!(matches!(again, Err(Error::Join)));
+    let out = of(&look(&anna).await, &bernd);
+    assert!(out.banned && out.ban && !out.kick);
+    manage::ban(&anna.chat, &id, &bernd.id, false)
+        .await
+        .unwrap();
+    manage::invite(&anna.chat, &id, &bernd.id).await.unwrap();
+    bernd.room("wieder da", |r| r.id == id && r.invited).await;
+    manage::kick(&anna.chat, &id, &bernd.id).await.unwrap();
+    bernd.gone(&id).await;
+    manage::leave(&anna.chat, &id).await.unwrap();
+    anna.gone(&id).await;
 }

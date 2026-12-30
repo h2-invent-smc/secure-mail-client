@@ -29,6 +29,7 @@ use serde::Serialize;
 
 use crate::files::{self, File};
 use crate::format::{self, Node};
+use crate::talk::{self, Quote, Quotes, Reaction};
 use crate::{Chat, Error, Result, rooms, text};
 
 /// Nachrichten je Nachladen.
@@ -130,8 +131,11 @@ pub struct Message {
     /// Nur bis zu drei Emojis: groß anzeigen.
     pub big: bool,
     pub edited: bool,
-    /// Zitierte Nachricht: Name und Text.
-    pub reply: Option<(String, String)>,
+    /// Beantwortete Nachricht.
+    pub reply: Option<Quote>,
+    pub reactions: Vec<Reaction>,
+    /// Ich kann sie bearbeiten.
+    pub editable: bool,
     pub delivery: Delivery,
     /// Warum die Nachricht nicht gesendet wurde.
     pub error: Option<String>,
@@ -181,15 +185,22 @@ pub enum Change {
 /// Wen eine Nachricht in diesem Raum erwähnen kann.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Members {
+    /// Eigene Matrix-Adresse.
+    pub me: String,
+    /// Alle anderen.
     pub people: Vec<Person>,
     /// `@room` benachrichtigt alle; dazu braucht es ein Recht.
     pub everyone: bool,
+    /// Ich darf fremde Nachrichten löschen.
+    pub redact: bool,
+    /// Ich darf Nachrichten anheften.
+    pub pin: bool,
 }
 
 /// Geöffneter Raum.
 pub struct Timeline {
     pub(crate) inner: ui::Timeline,
-    room: matrix_sdk::Room,
+    pub(crate) room: matrix_sdk::Room,
     /// Neueste gelesene Nachricht, bis [`Timeline::leave`] sie festhält.
     seen: Mutex<Option<OwnedEventId>>,
 }
@@ -233,6 +244,21 @@ impl Timeline {
     /// Meldet den geladenen Verlauf und danach jede Änderung, bis der Tresor
     /// sperrt oder der Aufrufer das Future verwirft.
     pub async fn follow(&self, chat: &Chat, on: impl Fn(Vec<Change>)) {
+        let (quotes, asked) = Quotes::new();
+        // Beide leben bis zum Ende von `changes`.
+        futures_util::future::select(
+            std::pin::pin!(self.changes(chat, on, quotes)),
+            std::pin::pin!(self.load_quotes(asked)),
+        )
+        .await;
+    }
+
+    async fn changes(&self, chat: &Chat, on: impl Fn(Vec<Change>), quotes: Quotes) {
+        let me = self.room.own_user_id();
+        let item = |i: &TimelineItem| {
+            quotes.note(i);
+            item(i, me)
+        };
         let (first, stream) = self.inner.subscribe().await;
         let mut len = first.len();
         if chat.check().is_err() {
@@ -243,7 +269,10 @@ impl Timeline {
         }]);
         let mut stream = std::pin::pin!(stream);
         while let Some(diffs) = stream.next().await {
-            let changes = diffs.into_iter().map(|d| change(d, &mut len)).collect();
+            let changes = diffs
+                .into_iter()
+                .map(|d| change(d, &mut len, &item))
+                .collect();
             if chat.check().is_err() {
                 return;
             }
@@ -421,11 +450,14 @@ impl Timeline {
             })
             .collect();
         people.sort_by_cached_key(|p| p.name.to_lowercase());
+        let mine = list.iter().find(|m| m.user_id() == me);
+        let can = |f: &dyn Fn(&matrix_sdk::room::RoomMember) -> bool| mine.is_some_and(f);
         Ok(Members {
+            me: me.to_string(),
             people,
-            everyone: list
-                .iter()
-                .any(|m| m.user_id() == me && m.can_trigger_room_notification()),
+            everyone: can(&|m| m.can_trigger_room_notification()),
+            redact: can(&|m| m.can_redact_other()),
+            pin: can(&|m| m.can_pin_or_unpin_event()),
         })
     }
 
@@ -500,7 +532,11 @@ impl Timeline {
 }
 
 /// Übersetzt eine Änderung. `len` ist die Länge der Liste davor und danach.
-fn change(d: VectorDiff<Arc<TimelineItem>>, len: &mut usize) -> Change {
+fn change(
+    d: VectorDiff<Arc<TimelineItem>>,
+    len: &mut usize,
+    item: &impl Fn(&TimelineItem) -> Item,
+) -> Change {
     let all = |l: eyeball_im::Vector<Arc<TimelineItem>>| -> Vec<Item> {
         l.iter().map(|i| item(i)).collect()
     };
@@ -525,7 +561,7 @@ fn change(d: VectorDiff<Arc<TimelineItem>>, len: &mut usize) -> Change {
     Change::Splice { at, remove, items }
 }
 
-fn item(i: &TimelineItem) -> Item {
+fn item(i: &TimelineItem, me: &UserId) -> Item {
     let key = i.unique_id().0.clone();
     match i.kind() {
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(t)) => Item::Day {
@@ -534,11 +570,11 @@ fn item(i: &TimelineItem) -> Item {
         },
         TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => Item::Unread { key },
         TimelineItemKind::Virtual(VirtualTimelineItem::TimelineStart) => Item::Start { key },
-        TimelineItemKind::Event(e) => event(key, e),
+        TimelineItemKind::Event(e) => event(key, e, me),
     }
 }
 
-fn event(key: String, e: &EventTimelineItem) -> Item {
+fn event(key: String, e: &EventTimelineItem, me: &UserId) -> Item {
     let time = e.timestamp().0.into();
     let who = person(e.sender(), e.sender_profile());
     let TimelineItemContent::MsgLike(m) = e.content() else {
@@ -555,13 +591,6 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
         Some(_) => (Style::Text, caption(&m.kind).unwrap_or_default()),
         None => (style, body),
     };
-    let reply = m.in_reply_to.as_ref().and_then(|r| match &r.event {
-        TimelineDetails::Ready(e) => {
-            let who = person(&e.sender, &e.sender_profile);
-            Some((who.name, text::preview(&summary(&e.content)?)))
-        }
-        _ => None,
-    });
     let (delivery, error) = match e.send_state() {
         None | Some(EventSendState::Sent { .. }) => (Delivery::Sent, None),
         Some(EventSendState::NotSentYet { .. }) => (Delivery::Sending, None),
@@ -581,7 +610,9 @@ fn event(key: String, e: &EventTimelineItem) -> Item {
         file,
         style,
         edited: matches!(&m.kind, MsgLikeKind::Message(m) if m.is_edited()),
-        reply,
+        reply: talk::quote(e),
+        reactions: talk::reactions(e, me.as_str()),
+        editable: talk::editable(e),
         delivery,
         error,
         seen: own && e.read_receipts().keys().any(|u| u != e.sender()),

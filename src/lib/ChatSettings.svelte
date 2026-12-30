@@ -22,6 +22,8 @@
   let info = $state("");
   /** `null`: noch nicht geladen, z. B. ohne Verbindung. */
   let blocked = $state<string[] | null>(null);
+  let words = $state<string[] | null>(null);
+  let word = $state("");
 
   const search = new ChatSearchState();
   onMount(() => search.follow());
@@ -60,11 +62,22 @@
       .chatBlocked()
       .then((l) => (blocked = l))
       .catch(() => {});
+    void api
+      .chatKeywords()
+      .then((l) => (words = l))
+      .catch(() => {});
   });
   const unblock = (id: string) =>
     run(async () => {
       await api.chatBlock(id, false);
       blocked = (blocked ?? []).filter((b) => b !== id);
+    });
+
+  const setWord = (w: string, on: boolean) =>
+    run(async () => {
+      await api.chatKeywordSet(w, on);
+      if (on) word = "";
+      words = await api.chatKeywords();
     });
 
   const setEnabled = (on: boolean) => run(async () => apply(await api.chatEnabledSet(on)));
@@ -239,6 +252,24 @@
       </label>
       <p class="hint">Belegt: {size(search.view.progress.used)}. Ist die Grenze überschritten, entfernt die App beim Entsperren zuerst Bilder, dann die ältesten Nachrichten von diesem Gerät. Auf dem Server bleiben sie und laden beim Hochscrollen nach.</p>
       {#if search.error}<p class="error" role="alert">{search.error}</p>{/if}
+    </section>
+  {/if}
+
+  {#if settings?.enabled && account && words}
+    <section class="card" aria-labelledby="chat-stichwort-titel">
+      <h2 id="chat-stichwort-titel">Stichwörter</h2>
+      <p class="hint">Nachrichten mit einem dieser Wörter melden sich wie eine Erwähnung. Die Wörter liegen unverschlüsselt in deinem Matrix-Konto und gelten auf allen deinen Geräten.</p>
+      {#if words.length}
+        <ul>
+          {#each words as w (w)}
+            <li><span>{w}</span><button type="button" class="secondary" disabled={busy} onclick={() => setWord(w, false)} aria-label={`Stichwort ${w} entfernen`}>Entfernen</button></li>
+          {/each}
+        </ul>
+      {/if}
+      <form class="line" onsubmit={(e) => (e.preventDefault(), void setWord(word.trim(), true))}>
+        <input bind:value={word} maxlength="100" aria-label="Neues Stichwort" data-testid="chat-stichwort" />
+        <button type="submit" class="secondary" disabled={busy || !word.trim()}>Hinzufügen</button>
+      </form>
     </section>
   {/if}
 
