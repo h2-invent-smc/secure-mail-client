@@ -1019,6 +1019,8 @@ export interface ChatSearchView {
     complete: boolean;
     /** Die Speichergrenze lässt nicht mehr zu. */
     full: boolean;
+    /** Der Chat belegt mehr als die Grenze. */
+    over: boolean;
     used: number;
     /** Nachrichten im Zeitraum ohne Schlüssel. */
     unreadable: number;

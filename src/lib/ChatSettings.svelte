@@ -277,6 +277,7 @@
         </select>
       </label>
       <p class="hint">Belegt: {size(search.view.progress.used)}. Ist die Grenze überschritten, entfernt die App beim Entsperren zuerst Bilder, dann die ältesten Nachrichten von diesem Gerät. Auf dem Server bleiben sie und laden beim Hochscrollen nach.</p>
+      {#if search.view.progress.over}<p class="error" role="status" data-testid="chat-speicher-ueber">Der Chat belegt mehr als die Grenze. Beim nächsten Entsperren räumt die App erneut auf. Schlüssel, Raumdaten und das Neueste je Raum bleiben immer; reicht das nicht, hilft nur eine höhere Grenze.</p>{/if}
       {#if search.error}<p class="error" role="alert">{search.error}</p>{/if}
     </section>
   {/if}

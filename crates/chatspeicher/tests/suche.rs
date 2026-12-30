@@ -12,7 +12,7 @@ use matrix_sdk_base::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk_common::linked_chunk::{ChunkContent, LinkedChunk, LinkedChunkId};
 use ruma::events::room::MediaSource;
 use ruma::serde::Raw;
-use ruma::{RoomId, mxc_uri, room_id};
+use ruma::{RoomId, event_id, mxc_uri, room_id};
 use serde_json::{Value, json};
 use tresor::{KdfParams, Vault};
 
@@ -72,9 +72,13 @@ fn gap(token: &str) -> Gap {
 
 impl Test {
     async fn write(&self, room: &RoomId, chunk: &mut Chunk) {
+        self.write_to(LinkedChunkId::Room(room), chunk).await;
+    }
+
+    async fn write_to(&self, id: LinkedChunkId<'_>, chunk: &mut Chunk) {
         let updates = chunk.updates().unwrap().take();
         self.store
-            .handle_linked_chunk_updates(LinkedChunkId::Room(room), updates)
+            .handle_linked_chunk_updates(id, updates)
             .await
             .unwrap();
         while self.search.index(7).await.unwrap() {}
@@ -284,7 +288,7 @@ async fn speichergrenze_entfernt_aeltestes_und_laesst_sich_nachladen() {
     assert!(generator.current() >= at.identifier);
 
     // Ganz klein: Die neueste Seite bleibt immer.
-    t.search.trim(0, 0).await.unwrap();
+    assert!(!t.search.trim(0, 0).await.unwrap());
     assert_eq!(t.ids(a, "Seite0").await.len(), 50);
     assert_eq!(t.ids(a, "Seite1").await, [""; 0]);
 }
@@ -313,4 +317,133 @@ async fn speichergrenze_behaelt_was_noch_hinausgeht() {
     t.search.trim(0, 0).await.unwrap();
     assert!(media.get_media_content(&seen).await.unwrap().is_none());
     assert!(media.get_media_content(&pending).await.unwrap().is_some());
+}
+
+/// Der ganze Verlauf unter `id`, vom Ende her gelesen wie im SDK, und die Marke
+/// der Lücke davor.
+async fn chain(t: &Test, id: LinkedChunkId<'_>) -> (Vec<String>, Option<String>) {
+    let (mut at, _) = t.store.load_last_chunk(id).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(c) = at {
+        match &c.content {
+            ChunkContent::Gap(g) => return (events, Some(g.token.clone())),
+            ChunkContent::Items(i) => {
+                let ids = i.iter().map(|e| e.event_id().unwrap().to_string());
+                events.splice(0..0, ids);
+            }
+        }
+        at = t.store.load_previous_chunk(id, c.identifier).await.unwrap();
+    }
+    (events, None)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speichergrenze_erfasst_threads() {
+    let t = setup();
+    let room = room_id!("!a:example.org");
+    let mut chunk = Chunk::new_with_update_history();
+    paged(&t, room, &mut chunk, 4).await;
+    let empty = t.search.used().await.unwrap();
+
+    // Thread mit einer alten Nachricht, die auch im Raum steht, und vielen nur
+    // hier geladenen.
+    let root = event_id!("$p3-0");
+    let id = LinkedChunkId::Thread(room, root);
+    let old = |n: u64| {
+        text(
+            &format!("$t{n}"),
+            500_000 + n,
+            &format!("Antwort {}", "y".repeat(900)),
+        )
+    };
+    let shared = text("$p3-0", 996_000, &format!("Seite3 {}", "x".repeat(500)));
+    let mut thread = Chunk::new_with_update_history();
+    thread.push_items_back([shared]);
+    thread.push_items_back((0..3_000u32).map(|n| old(n.into())));
+    t.write_to(id, &mut thread).await;
+    // Und einzeln geladene Nachrichten ohne Verlauf.
+    let loose = (0..300).map(|n| text(&format!("$l{n}"), 400_000 + n, &"z".repeat(900)));
+    for e in loose {
+        t.store.save_event(room, e).await.unwrap();
+    }
+    while t.search.index(1_000).await.unwrap() {}
+    let used = t.search.used().await.unwrap();
+    assert!(used > 3 * empty, "{empty} -> {used}");
+
+    // Das Ziel lässt sich nur erreichen, wenn der Thread geht.
+    assert!(t.search.trim(used - 1, empty).await.unwrap());
+    assert!(t.search.used().await.unwrap() <= empty);
+    assert_eq!(chain(&t, id).await, (vec![], None));
+    assert_eq!(t.ids(room, "Antwort").await, [""; 0]);
+    let (events, gap) = chain(&t, LinkedChunkId::Room(room)).await;
+    assert_eq!(events.last().unwrap(), "$p0-99");
+    // Was der Raum zeigt, ist lesbar; davor steht eine Lücke zum Nachladen.
+    assert!(events.contains(&"$p3-0".to_owned()) || gap.is_some());
+
+    // Der Thread lädt danach neu, auch mit der gemeinsamen Nachricht.
+    let mut thread = Chunk::new_with_update_history();
+    thread.push_items_back([text("$p3-0", 996_000, "Seite3"), old(0)]);
+    t.write_to(id, &mut thread).await;
+    assert_eq!(chain(&t, id).await.0, ["$p3-0", "$t0"]);
+    assert_eq!(t.ids(room, "Antwort").await, ["$t0"]);
+
+    // Ohne Platz bleibt nur das Neueste des Raums, und das meldet die Suche.
+    assert!(!t.search.trim(0, 0).await.unwrap());
+    let (events, gap) = chain(&t, LinkedChunkId::Room(room)).await;
+    assert_eq!((events.len(), gap.as_deref()), (100, Some("t0")));
+    assert_eq!(chain(&t, id).await, (vec![], None));
+    let left = t.store.get_room_events(room, None, None).await.unwrap();
+    assert_eq!(left.len(), 100);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kuerzerer_zeitraum_leert_den_index() {
+    const DAY: u64 = 86_400_000;
+    let t = setup();
+    let room = room_id!("!a:example.org");
+    for n in 1..=2_500u64 {
+        let e = text(
+            &format!("$n{n}"),
+            n * DAY / 10,
+            &format!("Tag {}", "w".repeat(300)),
+        );
+        t.store.save_event(room, e).await.unwrap();
+    }
+    // Eine späte Bearbeitung holt eine alte Nachricht nicht zurück.
+    let e = edit("$e", "@ben:example.org", 249 * DAY, "$n5", "Tag geändert");
+    t.store.save_event(room, e).await.unwrap();
+    while t.search.index(1_000).await.unwrap() {}
+    let count = async |since: u64| {
+        let mut q = query(room, "tag");
+        q.limit = 10_000;
+        q.since = Some(since);
+        t.hits(q).await.len()
+    };
+    let events = async || {
+        t.store
+            .get_room_events(room, None, None)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!((count(0).await, events().await), (2_500, 2_501));
+    let full = t.search.used().await.unwrap();
+
+    // Kürzer: Der Index gibt Einträge und Platz frei, die Nachrichten bleiben.
+    t.search.window(200 * DAY + 5).await.unwrap();
+    assert_eq!((count(0).await, events().await), (501, 2_501));
+    let less = t.search.used().await.unwrap();
+    assert!(full - less > 400_000, "{full} -> {less}");
+    while t.search.index(1_000).await.unwrap() {}
+    assert_eq!(count(0).await, 501);
+
+    // Neu geöffnet, etwas länger: Genau das Fehlende kommt dazu.
+    let s = Search::open(t.vault.clone(), t.session);
+    s.window(100 * DAY).await.unwrap();
+    while s.index(1_000).await.unwrap() {}
+    assert_eq!(count(0).await, 1_501);
+    s.window(0).await.unwrap();
+    while s.index(1_000).await.unwrap() {}
+    assert_eq!(count(0).await, 2_500);
+    assert_eq!(t.ids(room, "geändert").await, ["$n5"]);
 }

@@ -115,9 +115,13 @@ pub async fn chat_search_set(
     chat::db(&state)?
         .run(|c| set_setting(c, KEY, &text))
         .map_err(chat::kern)?;
-    let used = state.chat.search.progress().used;
+    // Aufräumen geht nur beim Öffnen des Speichers; ist er zu, geschieht es
+    // dann ohnehin.
+    let used = match state.chat.open() {
+        Some(c) => search::used(&c).await.unwrap_or(0),
+        None => 0,
+    };
     if settings.limit.exceeded(used) {
-        // Aufräumen geht nur beim Öffnen des Speichers.
         chat::restart(&app).await;
     }
     state.chat.search.plan.send_replace(plan_of(settings));

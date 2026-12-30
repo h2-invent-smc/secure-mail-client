@@ -752,6 +752,97 @@ async fn suche_laedt_verlauf_nach_und_springt() {
     task.abort();
 }
 
+/// Genau ein Raum mit einer Lücke, und der ist geöffnet.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn geoeffneter_raum_laedt_im_hintergrund() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let anna = User::new(&ca, &front, "Anna").await;
+    let bernd = User::new(&ca, &front, "Bernd").await;
+    let mut create = CreateRoom::new();
+    create.invite = vec![bernd.id.as_str().try_into().unwrap()];
+    let room = anna.chat.client().unwrap().create_room(create).await;
+    let room = room.unwrap();
+    let id = room.room_id().to_string();
+    for n in 0..260 {
+        let c = RoomMessageEventContent::text_plain(format!("Notiz nr{n} zum Treffen"));
+        room.send(c).await.unwrap();
+    }
+    bernd.room("Einladung", |r| r.invited).await;
+    rooms::join(&bernd.chat, &id).await.unwrap();
+    bernd.room("Raum", |r| r.id == id && !r.invited).await;
+    let v = bernd.open(&id).await;
+    v.message("Ende", |m| m.text.contains("nr259 ")).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let shown = v.messages().len();
+
+    let (plan, rx) = tokio::sync::watch::channel(Plan {
+        paused: true,
+        ..Plan::default()
+    });
+    let progress: Arc<Mutex<Option<Progress>>> = Arc::default();
+    let (c, p) = (bernd.chat.clone(), progress.clone());
+    let task = tokio::spawn(async move {
+        search::run(&c, rx, |x| *p.lock().unwrap() = Some(x)).await;
+    });
+    let state = |f: fn(&Progress) -> bool| {
+        let (q, p) = (progress.clone(), progress.clone());
+        let get = move || (*q.lock().unwrap()).filter(f);
+        async move { wait("Stand", get, || format!("{:?}", p.lock().unwrap())).await }
+    };
+    let old = state(|p| !p.complete && !p.over).await;
+    plan.send_modify(|p| p.paused = false);
+    state(|p| p.complete).await;
+    // Alles ist durchsuchbar, die Anzeige aber nicht gewachsen.
+    let find = async || {
+        let hits = search::find(&bernd.chat, "treffen", Range::All, Some(&id), None).await;
+        hits.unwrap().len()
+    };
+    for _ in 0..100 {
+        if find().await == 100 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(find().await, 100);
+    let first = search::find(&bernd.chat, "nr0", Range::All, Some(&id), None).await;
+    assert_eq!(first.unwrap().len(), 1);
+    let now = v.messages();
+    assert_eq!(now.len(), shown);
+    assert!(now.last().unwrap().text.contains("nr259 "));
+    // Neues erscheint weiter sofort.
+    let c = RoomMessageEventContent::text_plain("Notiz ganz neu");
+    room.send(c).await.unwrap();
+    v.message("Neu", |m| m.text.contains("ganz neu")).await;
+    assert_eq!(v.messages().len(), shown + 1);
+
+    // Hochscrollen zeigt es, jede Nachricht genau einmal und in Folge.
+    let mut end = false;
+    for _ in 0..30 {
+        end = v.t.older(&bernd.chat).await.unwrap();
+        if end {
+            break;
+        }
+    }
+    assert!(end);
+    v.message("Anfang", |m| m.text.contains("nr0 ")).await;
+    let texts: Vec<_> = v.messages().iter().map(|m| m.text.clone()).collect();
+    let all = (0..260).map(|n| format!("Notiz nr{n} zum Treffen"));
+    assert_eq!(
+        texts,
+        all.chain(["Notiz ganz neu".into()]).collect::<Vec<_>>()
+    );
+
+    // Der angezeigte Stand kann veraltet sein; gemessen wird frisch.
+    assert!(search::used(&bernd.chat).await.unwrap() > old.used);
+    bernd.vault.lock();
+    let r = search::used(&bernd.chat).await;
+    assert!(matches!(r, Err(Error::Locked)));
+    task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
 async fn geraete_bestaetigen_und_wiederherstellen() {

@@ -28,6 +28,12 @@ const PAGE: u16 = 100;
 const PAGES: usize = 20;
 /// Pause zwischen zwei Anfragen, damit der Chat selbst Vorrang hat.
 const PAUSE: Duration = Duration::from_millis(300);
+/// Pause, während der geöffnete Raum lädt: Die Seiten gehen auch durch seinen
+/// Verlauf.
+const OPEN_PAUSE: Duration = Duration::from_secs(1);
+/// So viele Nachrichten lädt ein Raum höchstens, solange er geöffnet ist; sie
+/// bleiben bis zum Verlassen im Arbeitsspeicher.
+const OPEN_MAX: usize = 10_000;
 /// Pause nach einem Fehler, z. B. ohne Netz oder zu viele Anfragen.
 const RETRY: Duration = Duration::from_secs(60);
 /// Einträge je Schritt; so lange wartet eine Sperre höchstens.
@@ -127,6 +133,9 @@ pub struct Progress {
     pub complete: bool,
     /// Die Speichergrenze lässt nicht mehr zu.
     pub full: bool,
+    /// Der Chat belegt mehr als die Grenze: Was immer bleibt, braucht mehr, oder
+    /// seit dem Entsperren kam viel dazu.
+    pub over: bool,
     /// Belegter Platz in Bytes.
     pub used: u64,
     /// Nachrichten im Zeitraum, für die der Schlüssel fehlt.
@@ -243,6 +252,10 @@ pub async fn run(chat: &Chat, plan: watch::Receiver<Plan>, on: impl Fn(Progress)
         return;
     };
     let news = cache.subscribe_to_room_generic_updates();
+    let since = plan.borrow().range.since().unwrap_or(0);
+    if chat.search.window(since).await.is_err() {
+        return;
+    }
     let last = Mutex::new(None);
     // Nur Änderungen melden.
     let report = |p: Progress| {
@@ -256,6 +269,12 @@ pub async fn run(chat: &Chat, plan: watch::Receiver<Plan>, on: impl Fn(Progress)
         _ = follow(chat, news) => {}
         _ = load(chat, plan, &report) => {}
     }
+}
+
+/// Was der Chat jetzt belegt, in Bytes. [`Progress::used`] kann dagegen
+/// veraltet sein.
+pub async fn used(chat: &Chat) -> Result<u64> {
+    chat.search.used().await.map_err(|_| Error::Locked)
 }
 
 /// Trägt Neues in den Index ein.
@@ -279,10 +298,15 @@ async fn follow<T: Clone>(chat: &Chat, mut news: broadcast::Receiver<T>) -> Resu
 async fn load(chat: &Chat, mut plan: watch::Receiver<Plan>, on: &impl Fn(Progress)) -> Result<()> {
     // Räume, deren Anfang erreicht ist, auch ohne eine einzige Nachricht.
     let mut ended: HashSet<OwnedRoomId> = HashSet::new();
+    // Der geöffnete Raum und was er seitdem geladen hat.
+    let mut opened: (Option<OwnedRoomId>, usize) = (None, 0);
     loop {
         chat.check()?;
         let p = *plan.borrow_and_update();
         let since = p.range.since().unwrap_or(0);
+        // Der Index wächst und schrumpft mit dem Zeitraum.
+        let w = chat.search.window(since).await;
+        w.map_err(|_| Error::Locked)?;
         let mut gaps = Vec::new();
         let mut from = 0;
         for room in joined(chat)? {
@@ -306,27 +330,38 @@ async fn load(chat: &Chat, mut plan: watch::Receiver<Plan>, on: &impl Fn(Progres
             since: (from != 0 && from != u64::MAX).then_some(from),
             complete: gaps.is_empty(),
             full: full && !gaps.is_empty(),
+            over: p.limit.exceeded(used),
             used,
             unreadable: unreadable.map_err(|_| Error::Locked)?,
         });
-        // Der geöffnete Raum bleibt in Ruhe: Sonst wüchse seine Anzeige mit.
+        // Der geöffnete Raum kommt zuletzt und in kleinen Schritten. Seine
+        // Anzeige hält [`crate::timeline`] dabei unverändert.
         let open = chat.focus.borrow().clone();
+        if opened.0 != open {
+            opened = (open.clone(), 0);
+        }
         gaps.sort();
-        let next = gaps
-            .iter()
-            .rev()
-            .map(|(_, r)| r)
-            .find(|r| Some(*r) != open.as_ref());
-        let wait = match next.filter(|_| !p.paused && !full) {
-            Some(room) => match pages(chat, room, since, &plan).await {
-                Ok(end) => {
-                    if end {
-                        ended.insert(room.clone());
+        let others = gaps.iter().rev().map(|(_, r)| r);
+        let next = others.clone().find(|r| Some(*r) != open.as_ref());
+        let own = others.clone().next().filter(|_| opened.1 < OPEN_MAX);
+        let wait = match next.or(own).filter(|_| !p.paused && !full) {
+            Some(room) => {
+                let small = next.is_none();
+                match pages(chat, room, since, &plan, small).await {
+                    Ok((end, loaded)) => {
+                        if end {
+                            ended.insert(room.clone());
+                        }
+                        if small {
+                            opened.1 += loaded;
+                            OPEN_PAUSE
+                        } else {
+                            PAUSE
+                        }
                     }
-                    PAUSE
+                    Err(_) => RETRY,
                 }
-                Err(_) => RETRY,
-            },
+            }
             None => RETRY,
         };
         tokio::select! {
@@ -336,40 +371,43 @@ async fn load(chat: &Chat, mut plan: watch::Receiver<Plan>, on: &impl Fn(Progres
     }
 }
 
-/// Lädt einige Seiten eines Raums. `true`: Der Anfang ist erreicht.
+/// Lädt einige Seiten eines Raums, mit `small` nur eine. Liefert, ob der Anfang
+/// erreicht ist, und die Zahl der geladenen Nachrichten.
 async fn pages(
     chat: &Chat,
     room: &RoomId,
     since: u64,
     plan: &watch::Receiver<Plan>,
-) -> Result<bool> {
+    small: bool,
+) -> Result<(bool, usize)> {
     let cache = chat.client()?.event_cache().ok_or(Error::Store)?;
     let (cache, _tasks) = cache.room(room).await.map_err(|_| Error::Store)?;
     // Mit dem letzten Abonnenten verwirft das SDK die alten Seiten wieder aus
     // dem Arbeitsspeicher.
     let _keep = cache.subscribe().await.map_err(|_| Error::Store)?;
-    let mut loaded = 0;
-    while loaded < PAGES {
+    let (mut asked, mut loaded) = (0, 0);
+    while asked < PAGES {
         let load: crate::Boxed<'_, _> =
             Box::pin(async { cache.pagination().run_backwards_once(PAGE).await });
         let got = load.await.map_err(|_| Error::Older)?;
+        loaded += got.events.len();
         if got.reached_start {
-            return Ok(true);
+            return Ok((true, loaded));
         }
         chat.check()?;
         if got.from_network {
-            loaded += 1;
+            asked += 1;
             let c = chat.search.coverage(room).await;
             if matches!(c.map_err(|_| Error::Locked)?, Coverage::Since(t) if t <= since) {
                 break;
             }
             tokio::time::sleep(PAUSE).await;
         }
-        if plan.has_changed().unwrap_or(true) {
+        if small || plan.has_changed().unwrap_or(true) {
             break;
         }
     }
-    Ok(false)
+    Ok((false, loaded))
 }
 
 #[cfg(test)]

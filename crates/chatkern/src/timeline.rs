@@ -3,9 +3,11 @@
 //! Die Oberfläche erhält Text und bekannte Elemente, nie HTML. Von Dateien
 //! erhält sie Angaben; Inhalte lädt [`crate::files`].
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use eyeball_im::VectorDiff;
+use eyeball_im::Vector;
 use futures_util::StreamExt;
 use matrix_sdk::RoomMemberships;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
@@ -26,6 +28,7 @@ use matrix_sdk_ui::timeline::{
     TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::files::{self, File};
 use crate::format::{self, Node};
@@ -34,6 +37,8 @@ use crate::{Chat, Error, Result, rooms, text};
 
 /// Nachrichten je Nachladen.
 const PAGE: u16 = 40;
+/// So lange wartet das Nachladen höchstens auf die Anzeige.
+const REVEAL: Duration = Duration::from_secs(1);
 /// Längste Nachricht, die sich senden lässt; ein Ereignis darf 64 KiB haben,
 /// verschlüsselt also etwas weniger.
 pub const MAX_SEND: usize = 40_000;
@@ -207,6 +212,10 @@ pub struct Timeline {
     pub(crate) room: matrix_sdk::Room,
     /// Neueste gelesene Nachricht, bis [`Timeline::leave`] sie festhält.
     seen: Mutex<Option<OwnedEventId>>,
+    /// So viele ältere Nachrichten darf die Anzeige noch dazunehmen.
+    credit: watch::Sender<usize>,
+    /// Sind ältere geladen, aber nicht zu sehen?
+    hidden: watch::Sender<bool>,
 }
 
 impl Timeline {
@@ -254,6 +263,9 @@ impl Timeline {
             inner,
             room,
             seen: Mutex::default(),
+            // Nur einen ganzen Raum lädt auch die Suche.
+            credit: watch::Sender::new(if live { 0 } else { usize::MAX }),
+            hidden: watch::Sender::new(false),
         })
     }
 
@@ -275,33 +287,71 @@ impl Timeline {
             quotes.note(i);
             item(i, me)
         };
-        let (first, stream) = self.inner.subscribe().await;
-        let mut len = first.len();
+        let mut credit = self.credit.subscribe();
+        let (mut list, stream) = self.inner.subscribe().await;
         if chat.check().is_err() {
             return;
         }
         on(vec![Change::Reset {
-            items: first.iter().map(|i| item(i)).collect(),
+            items: list.iter().map(|i| item(i)).collect(),
         }]);
+        let mut window = Window {
+            start: 0,
+            list: list.clone(),
+        };
         let mut stream = std::pin::pin!(stream);
-        while let Some(diffs) = stream.next().await {
-            let changes = diffs
-                .into_iter()
-                .map(|d| change(d, &mut len, &item))
-                .collect();
+        loop {
+            tokio::select! {
+                diffs = stream.next() => {
+                    let Some(diffs) = diffs else { return };
+                    diffs.into_iter().for_each(|d| d.apply(&mut list));
+                }
+                Ok(()) = credit.changed() => {}
+            }
+            let left = *credit.borrow_and_update();
+            let (splice, more) = window.update(list.clone(), left);
+            if more > 0 && left != usize::MAX {
+                self.credit.send_if_modified(|c| {
+                    *c = c.saturating_sub(more);
+                    false
+                });
+            }
             if chat.check().is_err() {
                 return;
             }
-            on(changes);
+            if let Some(Splice { at, remove, items }) = splice {
+                let items = items.iter().map(|i| item(i)).collect();
+                on(vec![Change::Splice { at, remove, items }]);
+            }
+            self.hidden.send_replace(window.start > 0);
         }
     }
 
     /// Lädt ältere Nachrichten. `true`: Der Anfang des Raums ist erreicht.
     pub async fn older(&self, chat: &Chat) -> Result<bool> {
         chat.check()?;
+        let grant = |n: usize| {
+            self.credit.send_if_modified(|c| {
+                *c = n.max(*c);
+                true
+            })
+        };
+        // Zuerst zeigen, was die Suche schon geladen hat.
+        let mut hidden = self.hidden.subscribe();
+        if *hidden.borrow_and_update() {
+            grant(PAGE.into());
+            let _ = tokio::time::timeout(REVEAL, hidden.changed()).await;
+            chat.check()?;
+            return Ok(false);
+        }
+        grant(PAGE.into());
         let load: crate::Boxed<'_, _> = Box::pin(self.inner.paginate_backwards(PAGE));
         let end = load.await.map_err(|_| Error::Older)?;
         chat.check()?;
+        if end {
+            // Danach kommt nichts mehr dazu, was zu verbergen wäre.
+            grant(usize::MAX);
+        }
         Ok(end)
     }
 
@@ -547,34 +597,75 @@ impl Timeline {
     }
 }
 
-/// Übersetzt eine Änderung. `len` ist die Länge der Liste davor und danach.
-fn change(
-    d: VectorDiff<Arc<TimelineItem>>,
-    len: &mut usize,
-    item: &impl Fn(&TimelineItem) -> Item,
-) -> Change {
-    let all = |l: eyeball_im::Vector<Arc<TimelineItem>>| -> Vec<Item> {
-        l.iter().map(|i| item(i)).collect()
-    };
-    let (at, remove, items) = match d {
-        VectorDiff::Append { values } => (*len, 0, all(values)),
-        VectorDiff::Clear => (0, *len, Vec::new()),
-        VectorDiff::PushFront { value } => (0, 0, vec![item(&value)]),
-        VectorDiff::PushBack { value } => (*len, 0, vec![item(&value)]),
-        VectorDiff::PopFront => (0, 1, Vec::new()),
-        VectorDiff::PopBack => (len.saturating_sub(1), 1, Vec::new()),
-        VectorDiff::Insert { index, value } => (index, 0, vec![item(&value)]),
-        VectorDiff::Set { index, value } => (index, 1, vec![item(&value)]),
-        VectorDiff::Remove { index } => (index, 1, Vec::new()),
-        VectorDiff::Truncate { length } => (length, len.saturating_sub(length), Vec::new()),
-        VectorDiff::Reset { values } => {
-            let items = all(values);
-            *len = items.len();
-            return Change::Reset { items };
+/// Welcher Teil des geladenen Verlaufs zu sehen ist. Was die Suche im
+/// Hintergrund lädt, kommt vorn dazu und bleibt verborgen, bis jemand
+/// hochscrollt; sonst wüchse die Anzeige ohne Ende.
+#[derive(Default)]
+struct Window {
+    /// Beginn des Sichtbaren in der ganzen Liste.
+    start: usize,
+    list: Vector<Arc<TimelineItem>>,
+}
+
+impl Window {
+    /// Übernimmt die Liste nach einer Änderung und zeigt vorn höchstens
+    /// `credit` weitere Nachrichten. Liefert die Änderung des Sichtbaren und
+    /// wie viele Nachrichten vorn dazukamen.
+    fn update(
+        &mut self,
+        list: Vector<Arc<TimelineItem>>,
+        credit: usize,
+    ) -> (Option<Splice>, usize) {
+        let (mut start, mut more) = (self.anchor(&list), 0);
+        while start > 0 && (more < credit || list[start - 1].as_event().is_none()) {
+            start -= 1;
+            more += usize::from(list[start].as_event().is_some());
         }
-    };
-    *len = (*len + items.len()).saturating_sub(remove);
-    Change::Splice { at, remove, items }
+        // Nur Überschriften davor: nichts zu verbergen.
+        if list.iter().take(start).all(|i| i.as_event().is_none()) {
+            start = 0;
+        }
+        let old = self.list.iter().skip(self.start);
+        let new = list.iter().skip(start);
+        let same = |(a, b): &(&Arc<_>, &Arc<_>)| Arc::ptr_eq(a, b);
+        let (was, is) = (self.list.len() - self.start, list.len() - start);
+        let front = old.clone().zip(new.clone()).take_while(same).count();
+        let rest = was.min(is) - front;
+        let back = old.rev().zip(new.clone().rev()).take(rest);
+        let back = back.take_while(same).count();
+        let splice = Splice {
+            at: front,
+            remove: was - front - back,
+            items: new.skip(front).take(is - front - back).cloned().collect(),
+        };
+        (self.start, self.list) = (start, list);
+        let changed = splice.remove > 0 || !splice.items.is_empty();
+        (changed.then_some(splice), more)
+    }
+
+    /// Stelle der ersten Nachricht in `list`, die schon zu sehen war. Ohne eine
+    /// solche beginnt die Anzeige neu und zeigt alles.
+    fn anchor(&self, list: &Vector<Arc<TimelineItem>>) -> usize {
+        let events = |i: &&Arc<TimelineItem>| i.as_event().is_some();
+        let mut shown = self.list.iter().skip(self.start).filter(events);
+        let Some(first) = shown.next() else { return 0 };
+        let found = list.iter().position(|i| i.unique_id() == first.unique_id());
+        found.unwrap_or_else(|| {
+            let at: HashMap<_, _> = (list.iter().enumerate())
+                .map(|(n, i)| (&i.unique_id().0, n))
+                .collect();
+            shown
+                .find_map(|i| at.get(&i.unique_id().0).copied())
+                .unwrap_or(0)
+        })
+    }
+}
+
+/// Ersetzt ab `at` `remove` Einträge durch `items`.
+struct Splice {
+    at: usize,
+    remove: usize,
+    items: Vec<Arc<TimelineItem>>,
 }
 
 fn item(i: &TimelineItem, me: &UserId) -> Item {
