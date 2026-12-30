@@ -324,6 +324,7 @@ pub async fn chat_send_files(
     room: String,
     ids: Vec<u64>,
     text: String,
+    reply: Option<String>,
 ) -> CmdResult<()> {
     let (c, t) = opened(&state, &room)?;
     let mut out = Vec::new();
@@ -346,7 +347,9 @@ pub async fn chat_send_files(
             });
         }
     }
-    t.send_files(&c, out, &text).await.map_err(msg)?;
+    t.send_files(&c, out, &text, reply.as_deref())
+        .await
+        .map_err(msg)?;
     let mut i = state.chat.files.lock();
     i.picks.retain(|p| !ids.contains(&p.id));
     Ok(())

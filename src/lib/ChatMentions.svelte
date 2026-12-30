@@ -26,8 +26,7 @@
   const MAX_SHOWN = 8;
   const ALL = "@room";
 
-  let members = $state.raw<{ people: api.ChatPerson[]; everyone: boolean } | null>(null);
-  let loading = false;
+  const members = $derived(store.members);
   let at = $state(0);
   /** An dieser Stelle hat Esc die Vorschläge geschlossen. */
   let closed = $state(-1);
@@ -36,13 +35,7 @@
   const from = $derived(caret - (query?.length ?? 0) - 1);
 
   $effect(() => {
-    if (query === null || members || loading) return;
-    loading = true;
-    void api
-      .chatMembers(room)
-      .then((m) => (members = m))
-      .catch(() => {})
-      .finally(() => (loading = false));
+    if (query !== null) void store.loadMembers();
   });
 
   const list = $derived.by(() => {

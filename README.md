@@ -102,6 +102,10 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 <td width="50%"><img src="docs/bilder/chat-dateien.png" alt="Verlauf mit Bild, erster Seite eines PDF und einer Datei zum Speichern, darunter zwei ausgewählte Dateien vor dem Senden"></td>
 <td width="50%"><img src="docs/bilder/chat-pdf.png" alt="Große Ansicht eines PDF mit Knöpfen zum Blättern, Vergrößern und Speichern"></td>
 </tr>
+<tr>
+<td width="50%"><img src="docs/bilder/chat-antworten.png" alt="Verlauf mit zitierten Antworten, Reaktionen und der schnellen Auswahl von Emojis, darunter „Carla Neumann schreibt …“ und eine angefangene Antwort"></td>
+<td width="50%"></td>
+</tr>
 </table>
 
 - **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter.
@@ -116,7 +120,8 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Links wie bei E-Mails:** Der Browser öffnet sich erst, nachdem die vollständige Adresse bestätigt ist.
 - **Geräte und Personen bestätigen:** mit sieben Symbolen oder dem Wiederherstellungsschlüssel. Die App warnt, wenn sich die Identität einer Person ändert.
 - **Bilder, PDF und Dateien:** Bilder und PDF erscheinen direkt im Verlauf und groß auf Klick, andere Dateien lassen sich speichern. Senden per Knopf, Ziehen oder Einfügen, bis zu zehn auf einmal.
-- **Noch nicht enthalten:** Antworten und Reaktionen.
+- **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Die App zeigt, wer gerade schreibt.
+- **Noch nicht enthalten:** Räume anlegen, Spaces und Threads.
 - **Standardmäßig aus:** Der Reiter Chat erscheint erst, wenn er in den Einstellungen oder durch den Relay eingeschaltet ist. Der Relay kann auch den Server vorgeben.
 - **Status wie beim Telefon:** grün verbunden, gelb wird verbunden, rot getrennt. Auch gesperrt bleibt der Chat verbunden, speichert dann aber keine Nachrichten ([docs/chat.md](docs/chat.md)).
 

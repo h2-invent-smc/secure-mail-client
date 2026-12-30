@@ -6,7 +6,7 @@ use matrix_sdk::attachment::{AttachmentInfo, BaseFileInfo, BaseImageInfo, Thumbn
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::MessageType;
-use matrix_sdk::ruma::{UInt, uint};
+use matrix_sdk::ruma::{EventId, UInt, uint};
 use matrix_sdk_ui::timeline::{
     AttachmentConfig, AttachmentSource, MsgLikeKind, TimelineItemContent,
 };
@@ -154,16 +154,27 @@ impl Timeline {
     }
 
     /// Stellt Dateien in die Warteschlange. Die Bildunterschrift gehört zur
-    /// ersten.
-    pub async fn send_files(&self, chat: &Chat, files: Vec<Outgoing>, caption: &str) -> Result<()> {
+    /// ersten, ebenso `reply`, die beantwortete Nachricht.
+    pub async fn send_files(
+        &self,
+        chat: &Chat,
+        files: Vec<Outgoing>,
+        caption: &str,
+        reply: Option<&str>,
+    ) -> Result<()> {
         chat.check()?;
         let max = max_send(chat).await;
         if files.iter().any(|f| f.data.len() as u64 > max) {
             return Err(Error::TooBig(max / 1_000_000));
         }
         let mut caption = self.compose(caption).await?;
+        let reply = reply.map(EventId::parse).transpose();
+        let mut reply = reply.map_err(|_| Error::NoMessage)?;
         for f in files {
-            let mut config = AttachmentConfig::default();
+            let mut config = AttachmentConfig {
+                in_reply_to: reply.take(),
+                ..Default::default()
+            };
             if let Some((text, mentions)) = caption.take() {
                 config.caption = Some(text);
                 config.mentions = Some(mentions);

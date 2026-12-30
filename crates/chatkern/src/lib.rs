@@ -25,6 +25,7 @@ mod http;
 pub mod login;
 pub mod rooms;
 pub mod search;
+pub mod talk;
 mod text;
 pub mod timeline;
 pub mod trust;
@@ -104,6 +105,8 @@ pub enum Error {
     NoMessage,
     #[error("Weiterleiten lassen sich nur gesendete Texte und Dateien.")]
     Forward,
+    #[error("Die Nachricht lässt sich gerade nicht ändern.")]
+    Change,
     #[error("Die Matrix-Adresse ist ungültig, z. B. @name:example.org.")]
     BadAddress,
     #[error("Der Chat mit dieser Person lässt sich nicht anlegen.")]

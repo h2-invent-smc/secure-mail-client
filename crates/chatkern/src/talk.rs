@@ -1,0 +1,257 @@
+//! Antworten, Reaktionen, Bearbeiten, Löschen und Tippanzeige (#215,
+//! Schritt 6).
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use futures_util::StreamExt;
+use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::ruma::events::room::message::{
+    EmoteMessageEventContent, MessageType, RoomMessageEventContentWithoutRelation,
+};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId};
+use matrix_sdk_ui::timeline::{EventTimelineItem, TimelineDetails, TimelineItem};
+use serde::Serialize;
+use tokio::sync::{broadcast, mpsc};
+
+use crate::timeline::{Person, Timeline, person, summary};
+use crate::{Chat, Error, Result, text};
+
+/// So viele Reaktionen je Nachricht zeigt die App; Fremde können beliebig viele
+/// senden.
+const MAX_REACTIONS: usize = 20;
+/// So viele Personen nennt sie je Reaktion.
+const MAX_PEOPLE: usize = 20;
+/// Zeichen einer Reaktion. Emojis können aus mehreren bestehen.
+const MAX_KEY: usize = 24;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Reaction {
+    pub key: String,
+    pub count: usize,
+    /// Ich habe so reagiert.
+    pub own: bool,
+    /// Matrix-Adressen, höchstens [`MAX_PEOPLE`].
+    pub people: Vec<String>,
+}
+
+/// Beantwortete Nachricht. Name und Text fehlen, solange sie nicht geladen ist.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Quote {
+    pub event: String,
+    pub name: Option<String>,
+    pub text: Option<String>,
+}
+
+/// Anzeige einer Reaktion: kurz und ohne unsichtbare Steuerzeichen.
+fn shown(key: &str) -> String {
+    let t = text::name(key);
+    match t.char_indices().nth(MAX_KEY) {
+        Some((i, _)) => format!("{}…", &t[..i]),
+        None => t,
+    }
+}
+
+pub(crate) fn reactions(e: &EventTimelineItem, me: &str) -> Vec<Reaction> {
+    let all = e.reactions().iter().map(|(key, by)| Reaction {
+        key: shown(key),
+        count: by.len(),
+        own: by.keys().any(|u| u == me),
+        people: by.keys().take(MAX_PEOPLE).map(|u| u.to_string()).collect(),
+    });
+    all.filter(|r| !r.key.is_empty())
+        .take(MAX_REACTIONS)
+        .collect()
+}
+
+pub(crate) fn quote(e: &EventTimelineItem) -> Option<Quote> {
+    let r = e.content().in_reply_to()?;
+    let (name, body) = match &r.event {
+        TimelineDetails::Ready(e) => {
+            let who = person(&e.sender, &e.sender_profile);
+            (Some(who.name), summary(&e.content))
+        }
+        _ => (None, None),
+    };
+    Some(Quote {
+        event: r.event_id.to_string(),
+        name,
+        text: body.map(|t| text::preview(&t)),
+    })
+}
+
+/// Sammelt zitierte Nachrichten, die noch fehlen, und lädt sie der Reihe nach.
+pub(crate) struct Quotes {
+    known: Mutex<HashSet<OwnedEventId>>,
+    ask: mpsc::UnboundedSender<OwnedEventId>,
+}
+
+impl Quotes {
+    pub(crate) fn new() -> (Quotes, mpsc::UnboundedReceiver<OwnedEventId>) {
+        let (ask, asked) = mpsc::unbounded_channel();
+        let known = Mutex::default();
+        (Quotes { known, ask }, asked)
+    }
+
+    pub(crate) fn note(&self, i: &TimelineItem) {
+        let Some(e) = i.as_event() else { return };
+        let Some(r) = e.content().in_reply_to() else {
+            return;
+        };
+        // Angestoßen wird das Laden bei der Antwort, nicht beim Zitat.
+        let (TimelineDetails::Unavailable, Some(id)) = (&r.event, e.event_id()) else {
+            return;
+        };
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if known.insert(id.to_owned()) {
+            let _ = self.ask.send(id.to_owned());
+        }
+    }
+}
+
+impl Timeline {
+    pub(crate) async fn load_quotes(&self, mut asked: mpsc::UnboundedReceiver<OwnedEventId>) {
+        while let Some(id) = asked.recv().await {
+            let load: crate::Boxed<'_, _> = Box::pin(self.inner.fetch_details_for_event(&id));
+            // Ohne Zitat bleibt die Antwort lesbar.
+            let _ = load.await;
+        }
+    }
+
+    /// Antwortet auf eine Nachricht.
+    pub async fn reply(&self, chat: &Chat, to: &str, body: &str) -> Result<()> {
+        chat.check()?;
+        let to = EventId::parse(to).map_err(|_| Error::NoMessage)?;
+        let Some((text, mentions)) = self.compose(body).await? else {
+            return Ok(());
+        };
+        let content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(text));
+        let content = content.add_mentions(mentions);
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.send_reply(content, to));
+        send.await.map_err(|_| Error::Send)?;
+        chat.check()
+    }
+
+    /// Ersetzt den Text einer eigenen Nachricht oder die Bildunterschrift.
+    /// Andere sehen, dass sie bearbeitet ist; der alte Text bleibt beim Server.
+    pub async fn edit(&self, chat: &Chat, key: &str, body: &str) -> Result<()> {
+        chat.check()?;
+        let e = self.event(key).await?;
+        if !editable(&e) {
+            return Err(Error::Change);
+        }
+        let old = e.content().as_message().ok_or(Error::Change)?;
+        let new = self.compose(body).await?;
+        let new = match (old.msgtype(), new) {
+            (MessageType::Text(_), Some((t, m))) => EditedContent::RoomMessage(
+                RoomMessageEventContentWithoutRelation::new(MessageType::Text(t)).add_mentions(m),
+            ),
+            (MessageType::Emote(_), Some((t, m))) => {
+                let mut c = EmoteMessageEventContent::plain(t.body);
+                c.formatted = t.formatted;
+                EditedContent::RoomMessage(
+                    RoomMessageEventContentWithoutRelation::new(MessageType::Emote(c))
+                        .add_mentions(m),
+                )
+            }
+            // Leerer Text löscht keine Nachricht; dafür gibt es `delete`.
+            (MessageType::Text(_) | MessageType::Emote(_), None) => return Err(Error::Change),
+            (_, new) => {
+                let (caption, mentions) = new.unzip();
+                EditedContent::MediaCaption {
+                    formatted_caption: caption.as_ref().and_then(|c| c.formatted.clone()),
+                    caption: caption.map(|c| c.body),
+                    mentions,
+                }
+            }
+        };
+        let id = e.identifier();
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.edit(&id, new));
+        send.await.map_err(|_| Error::Change)?;
+        chat.check()
+    }
+
+    /// Löscht eine eigene Nachricht für alle.
+    pub async fn delete(&self, chat: &Chat, key: &str) -> Result<()> {
+        chat.check()?;
+        let e = self.event(key).await?;
+        if !e.is_own() {
+            return Err(Error::Change);
+        }
+        let id = e.identifier();
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.redact(&id, None));
+        send.await.map_err(|_| Error::Change)
+    }
+
+    /// Setzt die eigene Reaktion oder nimmt sie zurück.
+    pub async fn react(&self, chat: &Chat, key: &str, reaction: &str) -> Result<()> {
+        chat.check()?;
+        let e = self.event(key).await?;
+        // Die Oberfläche kennt nur die gekürzte Fassung. Eine vorhandene
+        // Reaktion gilt so, wie der Absender sie schrieb.
+        let known = e.reactions().keys().find(|k| shown(k) == reaction);
+        let k = match known {
+            Some(k) => k.clone(),
+            None if !reaction.is_empty() && shown(reaction) == reaction => reaction.to_owned(),
+            None => return Err(Error::Change),
+        };
+        let id = e.identifier();
+        let send: crate::Boxed<'_, _> = Box::pin(self.inner.toggle_reaction(&id, &k));
+        send.await.map(|_| ()).map_err(|_| Error::Change)
+    }
+
+    /// Sagt den anderen, dass ich schreibe, oder nicht mehr.
+    pub async fn typing(&self, chat: &Chat, on: bool) -> Result<()> {
+        chat.check()?;
+        let r = self.room.typing_notice(on).await;
+        r.map_err(|_| Error::Connect)
+    }
+
+    /// Meldet, wer gerade schreibt (ohne mich), bis der Tresor sperrt oder der
+    /// Aufrufer das Future verwirft.
+    pub async fn writers(&self, chat: &Chat, on: impl Fn(Vec<Person>)) {
+        let (_guard, mut typing) = self.room.subscribe_to_typing_notifications();
+        let mut last: Vec<OwnedUserId> = Vec::new();
+        loop {
+            let now = match typing.recv().await {
+                Ok(l) => l,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return,
+            };
+            if now == last {
+                continue;
+            }
+            let names = futures_util::stream::iter(now.iter().take(MAX_PEOPLE));
+            let names = names.then(|id| async move {
+                match self.room.get_member_no_sync(id).await {
+                    Ok(Some(m)) => Person::new(id, m.display_name(), m.name_ambiguous(), None),
+                    _ => Person::new(id, None, false, None),
+                }
+            });
+            let people = names.collect().await;
+            last = now;
+            if chat.check().is_err() {
+                return;
+            }
+            on(people);
+        }
+    }
+}
+
+/// Lässt sich bearbeiten: eigene, die beim Server sind oder dorthin gehen.
+pub(crate) fn editable(e: &EventTimelineItem) -> bool {
+    e.is_editable() && e.content().as_message().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reaktionen_sind_kurz_und_ohne_steuerzeichen() {
+        assert_eq!(shown("👍"), "👍");
+        assert_eq!(shown("👩‍👩‍👧‍👦"), "👩‍👩‍👧‍👦");
+        assert_eq!(shown("\u{202e}ok"), "ok");
+        assert_eq!(shown(&"x".repeat(90)).chars().count(), MAX_KEY + 1);
+    }
+}

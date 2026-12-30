@@ -855,12 +855,13 @@ async fn personen_bestaetigen_und_neue_identitaet() {
     task.abort();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "braucht einen Homeserver"]
-async fn dateien_senden_laden_und_weiterleiten() {
+/// Anna und Bernd in einem verschlüsselten Direktchat.
+async fn pair() -> (User, User, String) {
     let ca = TestCa::new("Test-CA");
-    let (_up, up) = tokio::sync::watch::channel(true);
-    let url = tls_front(&ca, up).await;
+    // Offen, solange der Test läuft.
+    let (up, up_rx) = tokio::sync::watch::channel(true);
+    std::mem::forget(up);
+    let url = tls_front(&ca, up_rx).await;
     let anna = User::new(&ca, &url, "Anna").await;
     let bernd = User::new(&ca, &url, "Bernd").await;
     let mut create = CreateRoom::new();
@@ -873,10 +874,21 @@ async fn dateien_senden_laden_und_weiterleiten() {
     bernd.room("Einladung", |r| r.invited).await;
     rooms::join(&bernd.chat, &id).await.unwrap();
     bernd.room("Raum", |r| !r.invited && r.encrypted).await;
-    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    (anna, bernd, id)
+}
+
+async fn joined(v: &View) {
     let joined = |i: &Item| matches!(i, Item::Info { text, .. } if text.contains("beigetreten"));
-    let find = || a.items.lock().unwrap().iter().any(joined).then_some(());
+    let find = || v.items.lock().unwrap().iter().any(joined).then_some(());
     wait("Beitritt", find, String::new).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn dateien_senden_laden_und_weiterleiten() {
+    let (anna, bernd, id) = pair().await;
+    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    joined(&a).await;
 
     let file = |name: &str, mime: &str, data: &[u8], picture| Outgoing {
         name: name.into(),
@@ -895,7 +907,7 @@ async fn dateien_senden_laden_und_weiterleiten() {
         // Nicht lesbar: geht als Datei hinaus, nicht als Bild.
         file("kaputt.png", "image/png", b"kein Bild", None),
     ];
-    a.t.send_files(&anna.chat, list, "Vom **Ausflug**")
+    a.t.send_files(&anna.chat, list, "Vom **Ausflug**", None)
         .await
         .unwrap();
 
@@ -947,4 +959,94 @@ async fn dateien_senden_laden_und_weiterleiten() {
     // Nach dem Sperren kommt nichts mehr heraus.
     bernd.vault.lock();
     assert!(b.t.file(&bernd.chat, &foto.key).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen Homeserver"]
+async fn antworten_reagieren_bearbeiten_loeschen_tippen() {
+    let (anna, bernd, id) = pair().await;
+    let (a, b) = (anna.open(&id).await, bernd.open(&id).await);
+    joined(&a).await;
+    a.t.send(&anna.chat, "Kommst du?").await.unwrap();
+    let m = b.message("Frage", |m| m.text == "Kommst du?").await;
+
+    // Antwort mit Zitat. Bernd erwähnt damit Anna.
+    let to = m.event.clone().unwrap();
+    b.t.reply(&bernd.chat, &to, "Ja, **gern**").await.unwrap();
+    let r = a.message("Antwort", |m| m.reply.is_some() && !m.own).await;
+    let q = r.reply.unwrap();
+    assert_eq!(q.event, to);
+    assert_eq!(q.name.as_deref(), Some("Anna"));
+    assert_eq!(q.text.as_deref(), Some("Kommst du?"));
+    assert_eq!(r.text, "Ja, **gern**");
+    assert!(!r.editable, "Fremdes lässt sich nicht bearbeiten");
+    let nowhere = b.t.reply(&bernd.chat, "kein Ereignis", "x").await;
+    assert!(matches!(nowhere, Err(Error::NoMessage)));
+
+    // Reaktion setzen, mitzählen, zurücknehmen.
+    b.t.react(&bernd.chat, &m.key, "👍").await.unwrap();
+    let has = |n: usize, own: bool| {
+        move |m: &Message| match m.reactions.as_slice() {
+            [r] => m.text == "Kommst du?" && r.key == "👍" && (r.count, r.own) == (n, own),
+            _ => false,
+        }
+    };
+    let mine = a.message("Reaktion", has(1, false)).await;
+    assert_eq!(mine.reactions[0].people, [bernd.id.as_str()]);
+    a.t.react(&anna.chat, &mine.key, "👍").await.unwrap();
+    b.message("beide", has(2, true)).await;
+    b.t.react(&bernd.chat, &m.key, "👍").await.unwrap();
+    a.message("nur Anna", has(1, true)).await;
+    let long = "x".repeat(500);
+    let r = b.t.react(&bernd.chat, &m.key, &long).await;
+    assert!(matches!(r, Err(Error::Change)));
+
+    // Bearbeiten: nur eigene, nicht leer.
+    assert!(mine.editable);
+    let foreign = b.t.edit(&bernd.chat, &m.key, "gefälscht").await;
+    assert!(matches!(foreign, Err(Error::Change)));
+    let empty = a.t.edit(&anna.chat, &mine.key, "  ").await;
+    assert!(matches!(empty, Err(Error::Change)));
+    a.t.edit(&anna.chat, &mine.key, "Kommst du *morgen*?")
+        .await
+        .unwrap();
+    let e = b.message("bearbeitet", |m| m.edited).await;
+    assert_eq!(e.text, "Kommst du *morgen*?");
+    assert!(e.content.is_some());
+
+    // Tippanzeige: der andere sieht sie, ich selbst nicht.
+    let (seen, own): (Arc<Mutex<Vec<String>>>, Arc<Mutex<usize>>) = Default::default();
+    let see = |l: Vec<chatkern::timeline::Person>| {
+        *seen.lock().unwrap() = l.into_iter().map(|p| p.name).collect();
+    };
+    let count = |_| *own.lock().unwrap() += 1;
+    let look = async {
+        a.t.typing(&anna.chat, true).await.unwrap();
+        let now = |n: usize| (seen.lock().unwrap().len() == n).then_some(());
+        wait("tippt", || now(1), String::new).await;
+        assert_eq!(*seen.lock().unwrap(), ["Anna"]);
+        a.t.typing(&anna.chat, false).await.unwrap();
+        wait("fertig", || now(0), String::new).await;
+    };
+    tokio::select! {
+        _ = b.t.writers(&bernd.chat, see) => unreachable!(),
+        _ = a.t.writers(&anna.chat, count) => unreachable!(),
+        _ = look => {}
+    }
+    assert_eq!(*own.lock().unwrap(), 0);
+
+    // Löschen: nur eigene; der Text verschwindet bei allen.
+    assert!(matches!(
+        b.t.delete(&bernd.chat, &m.key).await,
+        Err(Error::Change)
+    ));
+    a.t.delete(&anna.chat, &mine.key).await.unwrap();
+    let gone = |m: &Message| m.text == "Nachricht gelöscht" && m.style == Style::Placeholder;
+    let g = b.message("gelöscht", gone).await;
+    assert!(g.reactions.is_empty() && !g.editable);
+    let q = |m: &Message| {
+        let q = m.reply.as_ref();
+        q.is_some_and(|q| q.text.as_deref() != Some("Kommst du?"))
+    };
+    a.message("Zitat ohne Text", q).await;
 }

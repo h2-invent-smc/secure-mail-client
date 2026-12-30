@@ -23,6 +23,8 @@ use crate::{AppState, CmdResult};
 const EVENT_ROOMS: &str = "chat-rooms";
 /// Personen mit neuer Identität im geöffneten Raum ([`Changed`]).
 const EVENT_CHANGED: &str = "chat-changed";
+/// Wer im geöffneten Raum gerade schreibt ([`Writers`]).
+const EVENT_TYPING: &str = "chat-typing";
 /// So viele Profilbilder lädt die App gleichzeitig.
 const LOADS: usize = 4;
 
@@ -47,6 +49,12 @@ struct Inner {
 struct Changed<'a> {
     room: &'a str,
     people: Vec<(Person, Known)>,
+}
+
+#[derive(Clone, Serialize)]
+struct Writers<'a> {
+    room: &'a str,
+    people: Vec<Person>,
 }
 
 /// Der geöffnete Raum.
@@ -190,9 +198,13 @@ pub async fn chat_room_open(
         let changed = |people| {
             let _ = app.emit(EVENT_CHANGED, Changed { room: &r, people });
         };
+        let writers = |people| {
+            let _ = app.emit(EVENT_TYPING, Writers { room: &r, people });
+        };
         tokio::join!(
             t.follow(&c2, send),
             t.members(),
+            t.writers(&c2, writers),
             trust::changed(&c2, &r, changed)
         );
     });
@@ -256,9 +268,54 @@ pub async fn chat_send(
     state: State<'_, Arc<AppState>>,
     room: String,
     text: String,
+    reply: Option<String>,
 ) -> CmdResult<()> {
     let (c, t) = opened(&state, &room)?;
-    t.send(&c, &text).await.map_err(msg)
+    match reply {
+        Some(to) => t.reply(&c, &to, &text).await,
+        None => t.send(&c, &text).await,
+    }
+    .map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_edit(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    text: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.edit(&c, &key, &text).await.map_err(msg)
+}
+
+/// Löscht eine eigene Nachricht für alle.
+#[tauri::command]
+pub async fn chat_delete(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.delete(&c, &key).await.map_err(msg)
+}
+
+/// Setzt die eigene Reaktion oder nimmt sie zurück.
+#[tauri::command]
+pub async fn chat_react(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    key: String,
+    reaction: String,
+) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.react(&c, &key, &reaction).await.map_err(msg)
+}
+
+#[tauri::command]
+pub async fn chat_typing(state: State<'_, Arc<AppState>>, room: String, on: bool) -> CmdResult<()> {
+    let (c, t) = opened(&state, &room)?;
+    t.typing(&c, on).await.map_err(msg)
 }
 
 #[tauri::command]

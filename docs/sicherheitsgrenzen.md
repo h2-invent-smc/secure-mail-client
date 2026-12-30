@@ -142,6 +142,10 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
   Arbeitsspeicher fehlen; nach Zeitablauf wird er beendet.
 - Bilder und PDF lädt die App ohne Nachfrage vom eigenen Homeserver, sobald sie sichtbar werden. Die
   Größe nennt der Absender; der Kern lädt eine Datei vollständig in den Arbeitsspeicher.
+- Reaktionen gehen auch in verschlüsselten Räumen unverschlüsselt an den Homeserver; er sieht, wer wie
+  auf welche Nachricht reagiert. Auch das Tippen sieht er.
+- Bearbeiten und Löschen wirken auf dem Homeserver und in den Apps der anderen. Wer die alte Fassung
+  schon gespeichert hat, kann sie behalten.
 - Gesendete Fotos behalten ihre Metadaten, auch den Aufnahmeort.
 - Gespeicherte Dateien sind ungeprüft und liegen unverschlüsselt außerhalb des Tresors.
 - Name und Profilbild sind frei wählbar und belegen keine Identität. Eindeutig ist die Matrix-Adresse.

@@ -835,6 +835,13 @@ export interface ChatElement {
   start?: number;
 }
 export type ChatNode = string | ChatElement;
+export interface ChatReaction {
+  key: string;
+  count: number;
+  own: boolean;
+  /** Matrix-Adressen, nicht unbedingt alle. */
+  people: string[];
+}
 /** Angaben des Absenders zu einer Datei; ungeprüft. */
 export interface ChatFile {
   kind: "image" | "pdf" | "video" | "audio" | "other";
@@ -860,7 +867,11 @@ export interface ChatMessage {
   /** Nur bis zu drei Emojis. */
   big: boolean;
   edited: boolean;
-  reply: [name: string, text: string] | null;
+  /** Beantwortete Nachricht; Name und Text fehlen, solange sie nicht geladen ist. */
+  reply: { event: string; name: string | null; text: string | null } | null;
+  reactions: ChatReaction[];
+  /** Ich kann sie bearbeiten. */
+  editable: boolean;
   delivery: "sent" | "sending" | "failed";
   error: string | null;
   seen: boolean;
@@ -893,7 +904,18 @@ export const chatRoomOlder = (room: string) => invoke<boolean>("chat_room_older"
 /** Neuere Nachrichten nach einer Fundstelle. `true`: Das Ende ist erreicht. */
 export const chatRoomNewer = (room: string) => invoke<boolean>("chat_room_newer", { room });
 export const chatRoomRead = (room: string) => invoke<void>("chat_room_read", { room });
-export const chatSend = (room: string, text: string) => invoke<void>("chat_send", { room, text });
+/** `reply`: Kennung der beantworteten Nachricht. */
+export const chatSend = (room: string, text: string, reply: string | null = null) => invoke<void>("chat_send", { room, text, reply });
+export const chatEdit = (room: string, key: string, text: string) => invoke<void>("chat_edit", { room, key, text });
+export const chatDelete = (room: string, key: string) => invoke<void>("chat_delete", { room, key });
+/** Setzt die eigene Reaktion oder nimmt sie zurück. */
+export const chatReact = (room: string, key: string, reaction: string) => invoke<void>("chat_react", { room, key, reaction });
+export const chatTyping = (room: string, on: boolean) => invoke<void>("chat_typing", { room, on });
+export interface ChatWriters {
+  room: string;
+  people: ChatPerson[];
+}
+export const onChatTyping = (cb: (v: ChatWriters) => void): Promise<UnlistenFn> => listen<ChatWriters>("chat-typing", (e) => cb(e.payload));
 export const chatSendRetry = (room: string, key: string) => invoke<void>("chat_send_retry", { room, key });
 export const chatSendDiscard = (room: string, key: string) => invoke<void>("chat_send_discard", { room, key });
 export const chatInviteAccept = (room: string) => invoke<void>("chat_invite_accept", { room });
@@ -903,7 +925,14 @@ export const chatForward = (room: string, key: string, to: string) => invoke<voi
 /** Nur nach Rückfrage aufrufen. */
 export const chatOpenLink = (room: string, key: string, link: number) => invoke<void>("chat_open_link", { room, key, link });
 /** Wen eine Nachricht erwähnen kann; `everyone`: auch `@room`. */
-export const chatMembers = (room: string) => invoke<{ people: ChatPerson[]; everyone: boolean }>("chat_members", { room });
+export interface ChatMembers {
+  /** Eigene Matrix-Adresse. */
+  me: string;
+  /** Alle anderen. */
+  people: ChatPerson[];
+  everyone: boolean;
+}
+export const chatMembers = (room: string) => invoke<ChatMembers>("chat_members", { room });
 export const chatDraft = (room: string) => invoke<string>("chat_draft", { room });
 export const chatDraftSet = (room: string, text: string) => invoke<void>("chat_draft_set", { room, text });
 export const chatReport = (room: string, key: string, reason: string) => invoke<void>("chat_report", { room, key, reason });
@@ -965,7 +994,8 @@ export const chatPickView = (id: number) => invoke<ArrayBuffer>("chat_pick_view"
 export const chatPickRemove = (id: number) => invoke<void>("chat_pick_remove", { id });
 /** Raum, der abgelegte Dateien annimmt; `null` verwirft die Auswahl. */
 export const chatDrop = (room: string | null) => invoke<void>("chat_drop", { room });
-export const chatSendFiles = (room: string, ids: number[], text: string) => invoke<void>("chat_send_files", { room, ids, text });
+export const chatSendFiles = (room: string, ids: number[], text: string, reply: string | null = null) =>
+  invoke<void>("chat_send_files", { room, ids, text, reply });
 export interface ChatDropped {
   room: string;
   picks: ChatPick[];

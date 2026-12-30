@@ -20,7 +20,7 @@ vi.mock("./api", async (orig) => ({
   chatRoomClose: vi.fn(async () => {}),
   chatRoomOlder: vi.fn(async () => true),
   chatRoomRead: vi.fn(async () => {}),
-  chatMembers: vi.fn(async () => ({ people: [], everyone: false })),
+  chatMembers: vi.fn(async () => ({ me: "@ich:example.org", people: [], everyone: false })),
   chatDraft: vi.fn(async () => ""),
   chatDraftSet: vi.fn(async () => {}),
   chatSend: vi.fn(async () => {}),
@@ -30,6 +30,8 @@ vi.mock("./api", async (orig) => ({
   chatPaste: vi.fn(),
   chatPickView: vi.fn(async () => pixels()),
   chatPickRemove: vi.fn(async () => {}),
+  onChatTyping: vi.fn(async () => () => {}),
+  chatTyping: vi.fn(async () => {}),
   chatDrop: vi.fn(async () => {}),
   chatSendFiles: vi.fn(async () => {}),
 }));
@@ -70,6 +72,8 @@ const msg = (key: string, file: api.ChatFile | null, text = ""): api.ChatMessage
   big: false,
   edited: false,
   reply: null,
+  reactions: [],
+  editable: false,
   delivery: "sent",
   error: null,
   seen: false,
@@ -192,7 +196,7 @@ describe("Senden", () => {
     await fireEvent.input(t, { target: { value: "Bild dazu" } });
     await fireEvent.keyDown(t, { key: "Enter" });
     await waitFor(() => expect(screen.queryByTestId("chat-auswahl")).toBeNull());
-    expect(api.chatSendFiles).toHaveBeenCalledWith(RAUM.id, [1], "Bild dazu");
+    expect(api.chatSendFiles).toHaveBeenCalledWith(RAUM.id, [1], "Bild dazu", null);
     expect(api.chatSend).not.toHaveBeenCalled();
   });
 

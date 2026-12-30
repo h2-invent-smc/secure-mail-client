@@ -48,7 +48,9 @@ vi.mock("./api", async (orig) => ({
   chatForward: vi.fn(async () => {}),
   chatOpenLink: vi.fn(async () => {}),
   chatContacts: vi.fn(async () => []),
-  chatMembers: vi.fn(async () => ({ people: [], everyone: false })),
+  chatMembers: vi.fn(async () => ({ me: "@ich:example.org", people: [], everyone: false })),
+  onChatTyping: vi.fn(async () => () => {}),
+  chatTyping: vi.fn(async () => {}),
   chatDrop: vi.fn(async () => {}),
   onChatFiles: vi.fn(async () => () => {}),
   chatDraft: vi.fn(async () => ""),
@@ -96,6 +98,8 @@ const msg = (key: string, text: string, more: Partial<api.ChatMessage> = {}): ap
   big: false,
   edited: false,
   reply: null,
+  reactions: [],
+  editable: false,
   delivery: "sent",
   error: null,
   seen: false,
@@ -240,7 +244,7 @@ describe("Eingabe", () => {
     await fireEvent.keyDown(eingabe(), { key: "Enter", isComposing: true });
     expect(api.chatSend).not.toHaveBeenCalled();
     await fireEvent.keyDown(eingabe(), { key: "Enter" });
-    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "Guten Tag");
+    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "Guten Tag", null);
     await waitFor(() => expect(eingabe().value).toBe(""));
   });
 
@@ -398,7 +402,7 @@ describe("Erwähnungen und Entwürfe", () => {
   }
 
   it("schlägt Personen vor; mehrdeutige Namen fügen die Adresse ein", async () => {
-    vi.mocked(api.chatMembers).mockResolvedValue({ people: [max, zwei], everyone: true });
+    vi.mocked(api.chatMembers).mockResolvedValue({ me: "@ich:example.org", people: [max, zwei], everyone: true });
     await openTeam();
     await type("a@ma");
     expect(api.chatMembers).not.toHaveBeenCalled();
@@ -423,7 +427,7 @@ describe("Erwähnungen und Entwürfe", () => {
     await fireEvent.keyDown(eingabe(), { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
     await fireEvent.keyDown(eingabe(), { key: "Enter" });
-    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "@roo");
+    expect(api.chatSend).toHaveBeenCalledWith(TEAM.id, "@roo", null);
   });
 
   it("Erwähnung im Verlauf ist kein Link; Filter zeigt Räume mit Erwähnung", async () => {

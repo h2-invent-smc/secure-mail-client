@@ -1,6 +1,6 @@
 # Matrix-Chat
 
-Stand: Räume, Nachrichten, bestätigte Geräte und Dateien (Schritte 3 bis 5 von #215). Antworten und Reaktionen folgen.
+Stand: Räume, Nachrichten, bestätigte Geräte, Dateien, Antworten und Reaktionen (Schritte 3 bis 6 von #215). Räume anlegen, Spaces und Threads folgen.
 
 ![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Emojis und einer nicht gesendeten Nachricht](bilder/chat.png)
 
@@ -45,6 +45,17 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 ![Emoji-Auswahl über dem Eingabefeld mit Suche und Gruppen](bilder/chat-emojis.png)
 
 Emojis zeichnet die Schrift des Systems. Die Auswahl sucht mit deutschen Namen; ihre Daten liegen in der App (`src/lib/emojis.de.json`, erzeugt mit `scripts/emojis.mjs` aus emojibase-data, MIT, `src/lib/emojis.LICENSE.txt`).
+
+## Antworten, reagieren, bearbeiten
+![Verlauf mit zitierten Antworten, Reaktionen und der schnellen Auswahl von Emojis, darunter „Carla Neumann schreibt …“ und eine angefangene Antwort](bilder/chat-antworten.png)
+
+Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder sie den Fokus hat.
+
+- **Antworten** zitiert die Nachricht und erwähnt ihren Absender. Ein Klick auf ein Zitat springt zur Nachricht; ist sie nicht geladen, holt die App die Stelle vom Server. Esc verwirft den Bezug.
+- **Reagieren:** sechs Emojis direkt, alle anderen über „+“. Der Hinweis an einer Reaktion nennt die Personen, ein Klick setzt oder nimmt die eigene.
+- **Bearbeiten:** eigene Texte und Bildunterschriften, auch mit Pfeil nach oben im leeren Eingabefeld. Andere sehen „bearbeitet“.
+- **Löschen:** eigene Nachrichten nach Rückfrage, für alle.
+- **Tippanzeige:** Die App zeigt, wer gerade schreibt, und meldet das eigene Schreiben dem Raum, bis nach fünf Sekunden Pause, dem Senden oder Verlassen.
 
 ## Bilder, PDF und Dateien
 ![Verlauf mit Bild, erster Seite eines PDF und einer Datei zum Speichern, darunter zwei ausgewählte Dateien vor dem Senden](bilder/chat-dateien.png)
@@ -152,6 +163,7 @@ Ab `smc-config.v8` ([PROTOCOL.md](https://github.com/h2-invent-smc/secure-mail-r
 ## Aufbau
 
 - `crates/chatkern`: Anmeldung, Verbindung, Raumliste, Verlauf, Suche (`search.rs`), Mitteilungen (`alerts.rs`) und Formatierung (`format.rs`)
+- `crates/chatkern/src/talk.rs`: Antworten, Reaktionen, Bearbeiten, Löschen, Tippanzeige
 - `crates/chatkern/src/files.rs`, `src-tauri/src/chat_files.rs`: Dateien laden, speichern, senden
 - `crates/bild`: Bilder und PDF in einem eigenen Prozess umwandeln
 - `src-tauri/src/chat.rs`: Schalter, `chat.json`, Sperre und Status
