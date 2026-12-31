@@ -258,7 +258,7 @@
               {/each}
             </div>
           </section>
-          <section class="card">
+          <section>
             <h2>Navigation</h2>
             <label>Mail, Kalender, Kontakte, Telefon und Chat
               <select value={prefs.navigation} onchange={(e) => prefs.setNavigation(e.currentTarget.value === "list" ? "list" : "rail")} data-testid="navigation-wahl">
@@ -282,11 +282,11 @@
               <dd>In der Nachrichtenliste: alle Nachrichten auswählen (<kbd>Esc</kbd> hebt die Auswahl auf)</dd>
             </dl>
           </section>
-          <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
-          <section class="card" aria-labelledby="nachrichten-titel"><HtmlDefaultSettings /></section>
-          <section class="card" aria-labelledby="markiert-titel"><FlagColorSettings /></section>
-          <section class="card" aria-labelledby="konversationen-titel"><ConversationSettings /></section>
-          <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
+          <section aria-labelledby="lesen-titel"><ReadSettings /></section>
+          <section aria-labelledby="nachrichten-titel"><HtmlDefaultSettings /></section>
+          <section aria-labelledby="markiert-titel"><FlagColorSettings /></section>
+          <section aria-labelledby="konversationen-titel"><ConversationSettings /></section>
+          <section aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}
     </div>
