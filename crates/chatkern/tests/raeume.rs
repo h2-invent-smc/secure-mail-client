@@ -20,6 +20,7 @@ use matrix_sdk::ruma::api::client::message::send_message_event::v3::Request as S
 use matrix_sdk::ruma::api::client::room::create_room::v3::Request as CreateRoom;
 use matrix_sdk::ruma::api::client::uiaa::{AuthData, Dummy};
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+use matrix_sdk::ruma::push::{PredefinedOverrideRuleId, RuleKind};
 use testserver::TestCa;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
@@ -334,6 +335,113 @@ async fn wait<T>(what: &str, f: impl Fn() -> Option<T>, state: impl Fn() -> Stri
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("{what} blieb aus: {}", state());
+}
+
+/// Räume, die niemand geöffnet hat, melden neue Nachrichten: offen und
+/// verschlüsselt, zu zweit und in der Gruppe.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn meldet_nachrichten_in_geschlossenen_raeumen() {
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let url = tls_front(&ca, always).await;
+    let anna = User::new(&ca, &url, "Anna").await;
+    let bernd = User::new(&ca, &url, "Bernd").await;
+    let carla = User::new(&ca, &url, "Carla").await;
+    let alerts: Arc<Mutex<Vec<Alert>>> = Arc::default();
+    let l = alerts.clone();
+    let on = move |a| l.lock().unwrap().push(a);
+    alerts::watch(&bernd.chat, on).await.unwrap();
+
+    for (direct, encrypted) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut create = CreateRoom::new();
+        create.is_direct = direct;
+        create.invite = vec![bernd.id.as_str().try_into().unwrap()];
+        if !direct {
+            create.name = Some("Gruppe".into());
+            create.invite.push(carla.id.as_str().try_into().unwrap());
+        }
+        let room = anna.chat.client().unwrap().create_room(create).await;
+        let room = room.unwrap();
+        if encrypted {
+            room.enable_encryption().await.unwrap();
+        }
+        let id = room.room_id().to_string();
+        bernd.room("Einladung", |r| r.id == id && r.invited).await;
+        rooms::join(&bernd.chat, &id).await.unwrap();
+        if !direct {
+            carla.room("Einladung", |r| r.id == id && r.invited).await;
+            rooms::join(&carla.chat, &id).await.unwrap();
+        }
+        bernd.room("Raum", |r| r.id == id && !r.invited).await;
+        let a = anna.open(&id).await;
+        for n in 1..=3 {
+            let text = format!("{direct} {encrypted} {n}");
+            a.t.send(&anna.chat, &text).await.unwrap();
+            let find = || {
+                let l = alerts.lock().unwrap();
+                l.iter()
+                    .any(|a| a.room == id && a.what == What::Text(text.clone()))
+                    .then_some(())
+            };
+            wait(&text, find, || format!("{:?}", alerts.lock().unwrap())).await;
+        }
+        assert!(alerts.lock().unwrap().iter().all(|a| a.ruled));
+
+        // Mitteilungen im Konto ganz aus, z. B. in einem anderen Programm:
+        // Die Nachricht kommt, aber nicht mehr nach den Regeln.
+        master(&bernd, true).await;
+        a.t.send(&anna.chat, "trotzdem").await.unwrap();
+        let find = || {
+            let l = alerts.lock().unwrap();
+            let is = |a: &&Alert| a.room == id && a.what == What::Text("trotzdem".into());
+            l.iter().find(is).cloned()
+        };
+        let got = wait("ohne Regel", find, || {
+            format!("{:?}", alerts.lock().unwrap())
+        })
+        .await;
+        assert!(!got.ruled);
+
+        // Ein stummer Raum bleibt stumm.
+        manage::set_mode(&bernd.chat, &id, Mode::Mute)
+            .await
+            .unwrap();
+        bernd.room("stumm", |r| r.id == id && r.muted).await;
+        a.t.send(&anna.chat, "leise").await.unwrap();
+        let arrived = |r: &Room| r.id == id && r.last.as_ref().is_some_and(|l| l.text == "leise");
+        bernd.room("leise", arrived).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let l = std::mem::take(&mut *alerts.lock().unwrap());
+        assert!(
+            !l.iter().any(|a| a.what == What::Text("leise".into())),
+            "{l:?}"
+        );
+        master(&bernd, false).await;
+    }
+}
+
+/// Schaltet alle Mitteilungen des Kontos aus oder wieder ein.
+async fn master(u: &User, off: bool) {
+    let set = u.chat.client().unwrap().notification_settings().await;
+    let rule = PredefinedOverrideRuleId::Master;
+    set.set_push_rule_enabled(RuleKind::Override, rule.clone(), off)
+        .await
+        .unwrap();
+    // Gilt, sobald der Abgleich es meldet.
+    for _ in 0..200 {
+        let now = u.chat.client().unwrap().account().push_rules().await;
+        let on = now
+            .unwrap()
+            .get(RuleKind::Override, &rule)
+            .unwrap()
+            .enabled();
+        if on == off {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Regel kam nicht an");
 }
 
 #[tokio::test(flavor = "multi_thread")]

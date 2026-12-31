@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const start = { mail: true, mailLocked: true, reminders: true, remindersLocked: true, chat: true, chatLocked: true, defaultAlarm: null };
+const start = { mail: true, mailLocked: true, reminders: true, remindersLocked: true, chat: true, chatLocked: true, chatAll: true, defaultAlarm: null };
 
 vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
@@ -34,6 +34,16 @@ describe("Mitteilungen", () => {
     await waitFor(() =>
       expect(api.notifyPreferencesSet).toHaveBeenCalledWith({ ...start, mailLocked: false }),
     );
+  });
+
+  it("Chat: alle Nachrichten oder nach den Regeln des Kontos", async () => {
+    render(Notifications);
+    const sel = (await screen.findByTestId("n-chat-welche")) as HTMLSelectElement;
+    expect(sel.value).toBe("all");
+    await fireEvent.change(sel, { target: { value: "account" } });
+    await waitFor(() => expect(api.notifyPreferencesSet).toHaveBeenCalledWith({ ...start, chatAll: false }));
+    await fireEvent.click(screen.getByTestId("n-chat"));
+    await waitFor(() => expect(sel.disabled).toBe(true));
   });
 
   it("Erinnerungen aus: gesperrte Erinnerung nicht wählbar", async () => {

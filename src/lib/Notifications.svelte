@@ -53,13 +53,22 @@
         <input type="checkbox" checked={prefs.chat} onchange={(e) => save({ chat: e.currentTarget.checked })} data-testid="n-chat" />
         Mitteilung mit Name und Text
       </label>
+      <label class="which">Welche Nachrichten
+        <select value={prefs.chatAll ? "all" : "account"} disabled={!prefs.chat} onchange={(e) => save({ chatAll: e.currentTarget.value === "all" })} data-testid="n-chat-welche">
+          <option value="all">Alle Nachrichten (Standard)</option>
+          <option value="account">Nach den Regeln des Matrix-Kontos</option>
+        </select>
+      </label>
       <label class="check">
         <input type="checkbox" checked={prefs.chatLocked} onchange={(e) => save({ chatLocked: e.currentTarget.checked })} data-testid="n-chat-gesperrt" />
         Auch im gesperrten Zustand: „Neue Chat-Nachricht“
       </label>
       <p class="hint">
-        Welche Nachrichten zählen, bestimmen die Mitteilungsregeln deines Matrix-Kontos. Im gesperrten Zustand
-        fragt die App einmal je Minute, ob es etwas Neues gibt, und zeigt weder Raum noch Absender noch Text.
+        Räume, die du auf „Stumm“ oder „Erwähnungen und Stichwörter“ gestellt hast, bleiben so. Der Raum, den du
+        gerade offen vor dir hast, meldet nichts. Die Regeln des Matrix-Kontos gelten auch in anderen
+        Matrix-Programmen; sind Mitteilungen dort abgeschaltet, meldet „Nach den Regeln“ auch hier nichts. Im
+        gesperrten Zustand gelten immer diese Regeln: Die App fragt einmal je Minute, ob es etwas Neues gibt, und
+        zeigt weder Raum noch Absender noch Text.
       </p>
     </section>
 
@@ -117,6 +126,9 @@
   .check input {
     margin: 0;
     accent-color: var(--accent);
+  }
+  .which {
+    margin-left: calc(var(--sp-4) + var(--sp-2));
   }
   .hint {
     margin: 0;

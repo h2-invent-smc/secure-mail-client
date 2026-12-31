@@ -159,7 +159,8 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 
 ## Mitteilungen
 
-- Die App meldet, was die Push-Regeln des Matrix-Kontos vorsehen, mit Absender, Raum und Textanfang. Einladungen und nicht lesbare Nachrichten meldet sie ohne Text.
+- Die App meldet neue Nachrichten mit Absender, Raum und Textanfang. Einladungen und nicht lesbare Nachrichten meldet sie ohne Text.
+- Unter Einstellungen → Mitteilungen → „Welche Nachrichten“ gilt als Standard „Alle Nachrichten“: Es zählt nur die Einstellung des Raums („Stumm“, „Erwähnungen und Stichwörter“). „Nach den Regeln des Matrix-Kontos“ richtet sich ganz nach den Push-Regeln; sind sie in einem anderen Matrix-Programm abgeschaltet, meldet die App dann nichts. Einladungen und der gesperrte Zustand folgen immer den Push-Regeln.
 - Der Raum, der gerade im Vordergrund offen ist, meldet nichts. Beim Start holt die App alte Nachrichten nicht als Mitteilung nach.
 - Abschaltbar unter Einstellungen → Mitteilungen → Chat, für den gesperrten Zustand getrennt.
 
