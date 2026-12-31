@@ -363,8 +363,8 @@
   const writing = $derived.by(() => {
     const l = store.writers.map((p) => p.name);
     if (l.length === 0) return "";
-    if (l.length === 1) return `${l[0]} schreibt …`;
-    return l.length === 2 ? `${l[0]} und ${l[1]} schreiben …` : "Mehrere Personen schreiben …";
+    if (l.length === 1) return `${l[0]} schreibt`;
+    return l.length === 2 ? `${l[0]} und ${l[1]} schreiben` : "Mehrere Personen schreiben";
   });
 
   // Reaktionen nennen nur Adressen; die Namen kommen aus der Mitgliederliste.
@@ -590,7 +590,7 @@
         <button type="button" class="link" onclick={() => ((store.error = ""), fill())}>Erneut versuchen</button>
       </p>
     {/if}
-    <p class="typing" aria-live="polite" data-testid="chat-tippt">{writing}</p>
+    <p class="typing" aria-live="polite" data-testid="chat-tippt">{#if writing}<span class="writer">{writing}</span><span class="sr-only">{" …"}</span><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>{/if}</p>
     <div class="compose">
       {#if reacting}
         <div class="pop"><EmojiPicker onpick={(e) => reacting && react(reacting, e)} onclose={() => ((reacting = null), field?.focus())} /></div>
@@ -930,10 +930,54 @@
     border-top: 1px solid var(--line);
   }
   .typing {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    white-space: nowrap;
     margin: 0;
     padding: 0 var(--sp-4);
     font-size: var(--fs-s);
     color: var(--text-2);
+  }
+  .writer {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Drei Punkte, die nacheinander aufsteigen; ohne Bewegung stehen sie still. */
+  .dots {
+    flex: none;
+    display: inline-flex;
+    gap: 3px;
+  }
+  .dots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .dots i {
+      animation: tippen 1.2s ease-in-out infinite;
+    }
+    .dots i:nth-child(2) {
+      animation-delay: 0.15s;
+    }
+    .dots i:nth-child(3) {
+      animation-delay: 0.3s;
+    }
+  }
+  @keyframes tippen {
+    0%,
+    60%,
+    100% {
+      opacity: 0.4;
+      transform: none;
+    }
+    30% {
+      opacity: 1;
+      transform: translateY(-3px);
+    }
   }
   .about {
     display: flex;

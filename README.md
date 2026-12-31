@@ -59,7 +59,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ### Telefon
 
-![Reiter Telefon mit Anrufliste, eingehendem Anruf und Wähltasten, links unten grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
+![Reiter Telefon mit Anrufliste, Schnellfilter „Verpasst“, eingehendem Anruf und Wähltasten, links unten grüner Punkt „SIP verbunden“](docs/bilder/telefon.png)
 
 ![Nummer aus der Anrufliste als Kontakt speichern: neuer Kontakt oder zu vorhandenem hinzufügen, mit Art der Nummer und Adressbuch](docs/bilder/nummer-speichern.png)
 
@@ -71,6 +71,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 - **SIP-Telefon** für den eigenen Anbieter: anrufen, annehmen, stummschalten, Tasten senden. Nummern und Namen kommen aus den Kontakten.
 - **Eingehende Anrufe** klingeln und erscheinen als Mitteilung, auch bei gesperrter App. Gesperrt steht dort nur die Nummer, nie der Name des Kontakts.
+- **Verpasste Anrufe:** Der Schnellfilter „Verpasst“ blendet alle anderen Anrufe aus.
 - **Nummern speichern:** Unbekannte Nummern aus der Anrufliste, gewählte wie eingegangene, lassen sich als neuer Kontakt oder bei einem vorhandenen Kontakt speichern.
 - **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
 - **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
@@ -82,7 +83,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 ### Chat (im Aufbau)
 
-![Bereich Chat: links Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Reaktionen und den Knöpfen neben einer Nachricht](docs/bilder/chat.png)
+![Bereich Chat: links oben „Neuer Chat“, daneben Suche über die ganze Breite der Raumliste mit Profilbildern, Vorschau und Zählern, rechts der Verlauf des Raums „Team Matrix“ mit Nachrichten, Reaktionen und der Tippanzeige „Ben Schulz schreibt“](docs/bilder/chat.png)
 
 <table>
 <tr>
@@ -128,7 +129,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Links wie bei E-Mails:** Der Browser öffnet sich erst, nachdem die vollständige Adresse bestätigt ist.
 - **Geräte und Personen bestätigen:** mit sieben Symbolen oder dem Wiederherstellungsschlüssel. Die App warnt, wenn sich die Identität einer Person ändert.
 - **Bilder, PDF und Dateien:** Bilder und PDF erscheinen direkt im Verlauf und groß auf Klick, andere Dateien lassen sich speichern. Senden per Knopf, Ziehen oder Einfügen, bis zu zehn auf einmal.
-- **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Die App zeigt, wer gerade schreibt.
+- **Antworten und Reaktionen:** Nachrichten zitieren, mit Emojis reagieren, eigene bearbeiten oder für alle löschen. Drei bewegte Punkte zeigen, wer gerade schreibt.
 - **Räume verwalten:** Räume anlegen, öffentliche finden, Mitglieder einladen und Rollen vergeben, Nachrichten anheften, zu einem Datum springen. Mitteilungen lassen sich je Raum einstellen, Strg/⌘ + K wechselt den Raum.
 - **Spaces und Threads:** Spaces fassen Räume zusammen und filtern die Liste. Antworten lassen sich in einem Thread bündeln und stehen trotzdem im Raum.
 - **Mit Meetling, Kalender und Kontakten verbunden:** eine Konferenz starten und den Raum einladen, aus einer Nachricht einen Termin machen, Kontakten mit Matrix-Adresse direkt schreiben.
