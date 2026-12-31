@@ -23,7 +23,10 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 
 ## Räume
 
+![Punkt „Favoriten“ unter „Alle Chats“ mit zwei Räumen und einem Direktchat, oben im geöffneten Raum der ausgefüllte Stern](bilder/chat-favoriten.png)
+
 - Die Liste zeigt Einladungen zuerst, dann die Räume nach der letzten Nachricht, mit Profilbild, Schloss, Vorschau und Zahl der ungelesenen Nachrichten (`@`: du wurdest erwähnt). Filter: Ungelesen, Direkt, Gruppen, Erwähnungen und Name. Das Suchfeld durchsucht auch die Nachrichten.
+- **Favoriten:** Der Stern oben im geöffneten Raum oder Direktchat nimmt ihn in „Favoriten“ auf, gleich unter „Alle Chats“, und wieder heraus. Die Markierung liegt unverschlüsselt im Matrix-Konto (`m.favourite`) und gilt auch in anderen Apps wie Element.
 - Kann der Server Sliding Sync, kommen die neuesten Räume zuerst, sonst gleicht die App klassisch ab.
 - Eine Einladung zeigt die Matrix-Adresse der Person, weil Namen frei wählbar sind. Verlauf und Profilbild lädt die App erst nach dem Annehmen. „Ablehnen und blockieren“ blendet die Person zugleich aus.
 
@@ -125,6 +128,7 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 2. **Schlüssel eingeben:** der Wiederherstellungsschlüssel aus dieser oder einer anderen Matrix-App.
 3. **Beides fehlt:** Identität zurücksetzen, je nach Server mit Passwort oder Zustimmung im Browser. Nachrichten, deren Schlüssel nur in der Sicherung lagen, bleiben unlesbar, und Kontakte sehen einen Hinweis.
 
+- **Alte Nachrichten:** Nach dem Bestätigen holt die App die Schlüssel für den ganzen Verlauf auf dem Gerät aus der Sicherung, auch für nicht geöffnete Räume. Das kann einige Minuten dauern. Unlesbar bleibt, wofür die Sicherung keinen Schlüssel hat. Ist das Gerät bestätigt, der Zugriff auf die Sicherung fehlt aber noch, steht das unter „Sicherheit“.
 - **Wiederherstellung einrichten:** Die App legt eine verschlüsselte Sicherung der Nachrichtenschlüssel auf dem Homeserver an und zeigt den Schlüssel dazu einmal. Sie speichert ihn nicht. „Neuer Schlüssel“ macht den alten ungültig.
 - Gibt es schon eine Sicherung, die dieses Gerät nicht kennt, überschreibt die App sie nicht, sondern verlangt deren Schlüssel.
 - **Personen bestätigen:** Klick auf Name oder Bild, dann „Symbole vergleichen“. Der Vergleich gehört in ein Gespräch oder Telefonat, nicht in denselben Chat. Anfragen anderer nimmt die App nur aus Direktchats an.

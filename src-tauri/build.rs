@@ -160,6 +160,7 @@ const COMMANDS: &[&str] = &[
     "chat_public",
     "chat_details",
     "chat_mode",
+    "chat_favourite",
     "chat_keywords",
     "chat_keyword_set",
     "chat_pin",

@@ -40,6 +40,8 @@ pub struct Room {
     pub mentioned: bool,
     /// Stummgeschaltet: keine Mitteilungen.
     pub muted: bool,
+    /// Favorit (`m.favourite`); gilt im Konto, also auch in anderen Apps.
+    pub favourite: bool,
     pub last: Option<Last>,
     /// Zeit der letzten Nachricht, in Millisekunden seit 1970.
     pub time: Option<u64>,
@@ -179,6 +181,7 @@ async fn view(chat: &Chat, id: &RoomId) -> Option<Room> {
                 .max(u64::from(room.is_marked_unread())),
         },
         mentioned: room.num_unread_mentions() > 0,
+        favourite: !invited && room.is_favourite(),
         muted: match chat.rules().await {
             Ok(r) => {
                 let mode = r.get_user_defined_room_notification_mode(id).await;

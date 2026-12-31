@@ -38,7 +38,9 @@
     onevent?: (d: { title: string; note: string }) => void;
   } = $props();
 
-  type Kind = "all" | "unread" | "direct" | "group" | "mention";
+  type Kind = "all" | "unread" | "direct" | "group" | "mention" | "favourite";
+  /** Eigene Punkte in der Seitenleiste. */
+  const TITLES: Partial<Record<Kind, string>> = { favourite: "Favoriten", direct: "Direkt", mention: "Erwähnungen" };
   const KINDS: [Kind, string][] = [
     ["all", "Alle"],
     ["unread", "Ungelesen"],
@@ -78,6 +80,7 @@
   const joined = $derived(store.list.filter((r) => !r.invited));
   const count = (rooms: { unread: number }[]) => rooms.reduce((n, r) => n + r.unread, 0);
   const total = $derived(count(joined));
+  const favourites = $derived(count(joined.filter((r) => r.favourite)));
   const mentions = $derived(joined.filter((r) => r.mentioned).length);
   const direct = $derived(count(joined.filter((r) => r.direct)));
 
@@ -87,6 +90,7 @@
     return store.list.filter((r) => {
       if (inside && !inside.has(r.id)) return false;
       if (q && !r.name.toLowerCase().includes(q)) return false;
+      if (kind === "favourite") return r.favourite;
       if (r.invited || kind === "all") return true;
       if (kind === "mention") return r.mentioned || r.id === store.id;
       if (kind === "unread") return r.unread > 0 || r.mentioned || r.id === store.id;
@@ -95,6 +99,8 @@
   });
   const invites = $derived(matching.filter((r) => r.invited));
   const rooms = $derived(matching.filter((r) => !r.invited));
+  /** Zahl der Räume in der Überschrift. */
+  const shown = $derived((store.space || kind === "favourite" ? rooms : joined).length);
   /** Ab zwei Zeichen auch in den Nachrichten. */
   const searching = $derived(filter.trim().length > 1);
   const within = (s: { rooms: string[] }) => count(joined.filter((r) => s.rooms.includes(r.id)));
@@ -145,6 +151,7 @@
         <span class="l1">
           <span class="name">{r.name}</span>
           {#if r.encrypted}<span class="lk" title="Verschlüsselt"><Icon name="lock" size="s" /><span class="sr-only">verschlüsselt</span></span>{/if}
+          {#if r.favourite}<span class="lk fav" title="Favorit"><Icon name="star" size="s" /><span class="sr-only">Favorit</span></span>{/if}
           {#if r.muted}<span class="lk" title="Stumm"><Icon name="bellOff" size="s" /><span class="sr-only">stumm</span></span>{/if}
           {#if r.time && !r.invited}<span class="when">{listDate(r.time / 1000)}</span>{/if}
         </span>
@@ -172,8 +179,11 @@
     <ModeSwitch mode="chat" {onmode} />
     <nav aria-label="Chat">
       {#if chat.view.account}
-        <button type="button" class="item" aria-current={!store.space && kind !== "direct" && kind !== "mention" ? "true" : undefined} onclick={() => select(null)}>
+        <button type="button" class="item" aria-current={!store.space && !TITLES[kind] ? "true" : undefined} onclick={() => select(null)}>
           <Icon name="chat" /> Alle Chats {#if total}<span class="n">{badge(total)}</span>{/if}
+        </button>
+        <button type="button" class="item" aria-current={!store.space && kind === "favourite" ? "true" : undefined} onclick={() => select(null, "favourite")} data-testid="chat-favoriten">
+          <Icon name="star" /> Favoriten {#if favourites}<span class="n">{badge(favourites)}</span>{/if}
         </button>
         <button type="button" class="item" aria-current={!store.space && kind === "direct" ? "true" : undefined} onclick={() => select(null, "direct")}>
           <Icon name="user" /> Direkt {#if direct}<span class="n">{badge(direct)}</span>{/if}
@@ -206,8 +216,8 @@
     <section class="list" aria-label="Räume">
       <div class="head" data-tauri-drag-region>
         <div class="t">
-          <h2 title={store.space?.name}>{store.space ? store.space.name : kind === "direct" ? "Direkt" : kind === "mention" ? "Erwähnungen" : "Alle Chats"}</h2>
-          <span>{(store.space ? rooms : joined).length === 1 ? "1 Raum" : `${(store.space ? rooms : joined).length} Räume`}</span>
+          <h2 title={store.space?.name}>{store.space ? store.space.name : (TITLES[kind] ?? "Alle Chats")}</h2>
+          <span>{shown === 1 ? "1 Raum" : `${shown} Räume`}</span>
         </div>
         <label class="search">
           <Icon name="search" size="s" />
@@ -238,7 +248,7 @@
         {#if rooms.length > limit}
           <button type="button" class="more" onclick={() => (limit += PAGE)}>Weitere anzeigen</button>
         {:else if !rooms.length && !invites.length && !searching}
-          <p class="hint">{kind === "mention" && !filter ? "Keine ungelesenen Erwähnungen." : filter || kind !== "all" ? "Keine Treffer." : "Noch keine Räume."}</p>
+          <p class="hint">{kind === "favourite" && !filter ? "Noch keine Favoriten. Der Stern oben im geöffneten Chat nimmt ihn hier auf." : kind === "mention" && !filter ? "Keine ungelesenen Erwähnungen." : filter || kind !== "all" ? "Keine Treffer." : "Noch keine Räume."}</p>
         {/if}
         {#if store.space && !searching}<ChatSpace {store} space={store.space} />{/if}
         {#if searching}<ChatSearch {store} text={filter} />{/if}
@@ -546,6 +556,9 @@
     flex: none;
     display: inline-flex;
     color: var(--text-2);
+  }
+  .lk.fav {
+    color: var(--cal-yellow);
   }
   .when {
     flex: none;

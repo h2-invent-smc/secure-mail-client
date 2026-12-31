@@ -51,6 +51,16 @@ pub async fn chat_mode(state: State<'_, Arc<AppState>>, room: String, mode: Mode
 }
 
 #[tauri::command]
+pub async fn chat_favourite(
+    state: State<'_, Arc<AppState>>,
+    room: String,
+    on: bool,
+) -> CmdResult<()> {
+    let c = chat(&state)?;
+    manage::set_favourite(&c, &room, on).await.map_err(msg)
+}
+
+#[tauri::command]
 pub async fn chat_keywords(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<String>> {
     let c = chat(&state)?;
     manage::keywords(&c).await.map_err(msg)

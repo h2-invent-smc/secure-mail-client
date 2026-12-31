@@ -9,7 +9,10 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chatspeicher::search::{Coverage, MARK, Query};
+use futures_util::{Stream, StreamExt};
 use matrix_sdk::Room;
+use matrix_sdk::encryption::backups::BackupState;
+use matrix_sdk::event_cache::RedecryptorReport;
 use matrix_sdk::room::RoomMember;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
 use serde::{Deserialize, Serialize};
@@ -267,11 +270,13 @@ pub async fn run(chat: &Chat, plan: watch::Receiver<Plan>, on: impl Fn(Progress)
     // weiter, solange der Tresor offen ist.
     while chat.check().is_ok() {
         let news = cache.subscribe_to_room_generic_updates();
+        let keys_used = cache.subscribe_to_decryption_reports();
         let since = plan.borrow().range.since().unwrap_or(0);
         if chat.search.window(since).await.is_ok() {
             tokio::select! {
-                _ = follow(chat, news) => {}
+                _ = follow(chat, news, keys_used) => {}
                 _ = load(chat, plan.clone(), &report) => {}
+                _ = keys(chat) => {}
             }
         }
         let _ = chat.bound(tokio::time::sleep(RETRY)).await;
@@ -294,19 +299,63 @@ pub async fn exceeds(chat: &Chat, limit: Limit) -> Result<bool> {
 }
 
 /// Trägt Neues in den Index ein.
-async fn follow<T: Clone>(chat: &Chat, mut news: broadcast::Receiver<T>) -> Result<()> {
+async fn follow<T: Clone, E>(
+    chat: &Chat,
+    mut news: broadcast::Receiver<T>,
+    decrypted: impl Stream<Item = std::result::Result<RedecryptorReport, E>>,
+) -> Result<()> {
+    let mut decrypted = std::pin::pin!(decrypted);
     loop {
         while chat.search.index(BATCH).await.map_err(|_| Error::Locked)? {
             tokio::task::yield_now().await;
         }
-        // Auch ohne Meldung gelegentlich nachsehen, z. B. nach dem Eintreffen
-        // eines Schlüssels.
-        let wait = tokio::time::timeout(RETRY, news.recv()).await;
-        if matches!(wait, Ok(Err(broadcast::error::RecvError::Closed))) {
-            return Ok(());
+        tokio::select! {
+            n = news.recv() => if matches!(n, Err(broadcast::error::RecvError::Closed)) {
+                return Ok(());
+            },
+            // Nachträglich entschlüsselte Nachrichten, die nur gespeichert
+            // sind, meldet das SDK allein hier.
+            Some(_) = decrypted.next() => {}
+            // Auch ohne Meldung gelegentlich nachsehen.
+            _ = tokio::time::sleep(RETRY) => {}
         }
         tokio::time::sleep(SETTLE).await;
         chat.check()?;
+    }
+}
+
+/// Holt fehlende Schlüssel aus der Sicherung, sobald das Gerät sie lesen darf.
+/// Das SDK fragt von sich aus nur für Nachrichten im Arbeitsspeicher; der
+/// übrige Verlauf auf dem Gerät bliebe sonst nach dem Bestätigen unlesbar. Mit
+/// den Schlüsseln entschlüsselt es auch die gespeicherten Nachrichten.
+async fn keys(chat: &Chat) -> Result<()> {
+    let backups = chat.client()?.encryption().backups();
+    let mut states = Box::pin(backups.state_stream());
+    // Räume, deren Schlüssel seit dem Einschalten der Sicherung geholt sind.
+    let mut done: HashSet<OwnedRoomId> = HashSet::new();
+    loop {
+        chat.check()?;
+        if backups.state() == BackupState::Enabled {
+            let bad = chat.search.unreadable_rooms().await;
+            let bad: HashSet<_> = bad.map_err(|_| Error::Locked)?.into_iter().collect();
+            for room in joined(chat)? {
+                if done.contains(&room) || !bad.contains(room.as_str()) {
+                    continue;
+                }
+                let get: crate::Boxed<'_, _> = Box::pin(backups.download_room_keys_for_room(&room));
+                // Ohne Netz geht es nach der Pause weiter.
+                if chat.bound(get).await?.is_err() {
+                    break;
+                }
+                done.insert(room);
+            }
+        } else {
+            done.clear();
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(RETRY) => {}
+            Some(_) = states.next() => {}
+        }
     }
 }
 

@@ -51,6 +51,7 @@ const RAUM: api.ChatRoom = {
   unread: 0,
   mentioned: false,
   muted: false,
+  favourite: false,
   space: false,
   last: null,
   time: 1_700_000_000_000,

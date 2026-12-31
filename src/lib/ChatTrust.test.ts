@@ -40,6 +40,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Sicherheit", () => {
+  it("sagt bei bestätigtem Gerät, dass der Zugriff auf die Sicherung fehlt", async () => {
+    trust.view = { ...NEW, device: "confirmed" };
+    render(ChatTrust);
+    expect(screen.getByText(/Dieses Gerät ist bestätigt/)).toBeTruthy();
+    expect(screen.getByText(/Zugriff auf die Sicherung der Schlüssel fehlt/)).toBeTruthy();
+    expect(screen.getByTestId("chat-schluessel-eingeben")).toBeTruthy();
+    trust.view = OK;
+    await waitFor(() => expect(screen.queryByText(/Zugriff auf die Sicherung/)).toBeNull());
+  });
+
   it("nennt die Geräte und ob sie bestätigt sind", async () => {
     trust.view = OK;
     render(ChatTrust);
