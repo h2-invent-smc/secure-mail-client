@@ -61,12 +61,24 @@ pub enum ThemePref {
     Dark,
 }
 
+/// Anordnung der Bereiche (Mail, Kalender, …).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavigationPref {
+    /// Eigene Leiste ganz links.
+    #[default]
+    Rail,
+    /// Untereinander oben in der Seitenleiste.
+    List,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiPrefs {
     pub theme: ThemePref,
     pub list_width: u32,
     pub reader_collapsed: bool,
+    pub navigation: NavigationPref,
 }
 
 impl Default for UiPrefs {
@@ -75,6 +87,7 @@ impl Default for UiPrefs {
             theme: ThemePref::System,
             list_width: LIST_WIDTH_DEFAULT,
             reader_collapsed: false,
+            navigation: NavigationPref::default(),
         }
     }
 }
@@ -546,6 +559,7 @@ mod tests {
             theme: ThemePref::Dark,
             list_width: 420,
             reader_collapsed: true,
+            navigation: NavigationPref::List,
         };
         store(d.path(), &p).unwrap();
         assert_eq!(load(d.path()), p);
@@ -573,5 +587,6 @@ mod tests {
         assert_eq!(p.theme, ThemePref::Light);
         assert_eq!(p.list_width, LIST_WIDTH_DEFAULT);
         assert!(!p.reader_collapsed);
+        assert_eq!(p.navigation, NavigationPref::Rail);
     }
 }

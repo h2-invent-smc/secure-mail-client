@@ -5,6 +5,7 @@
   import RelayStatus from "./RelayStatus.svelte";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
+  import { prefs } from "./prefs.svelte";
   import { collectionColor } from "./davcolors";
 
   let {
@@ -51,7 +52,7 @@
     {/if}
   </div>
 
-  <ModeSwitch {mode} {onmode} />
+  {#if prefs.navigation === "list"}<ModeSwitch {mode} {onmode} />{/if}
 
   <nav class="scroll" aria-label={kind === "calendar" ? "Kalender" : "Adressbücher"}>
     {#if accounts.length === 0 && mine.length === 0}

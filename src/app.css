@@ -46,6 +46,7 @@
   --row-list: 64px;
 
   /* Spalten */
+  --col-rail: 68px;
   --col-sidebar: 224px;
   --col-list-default: 340px;
   --col-list-min: 280px;
@@ -63,6 +64,8 @@
 
 :root.macos {
   --traffic-inset: 84px;
+  /* Die Fensterknöpfe passen in die Leiste. */
+  --col-rail: 80px;
 }
 
 /* Abweichungen von den Richtwerten (für WCAG AA, Kontrast ≥ 4,5:1 bei Text):
@@ -74,6 +77,7 @@
   color-scheme: light;
   --bg-window: #ffffff;
   --bg-sidebar: #f2f2f7;
+  --bg-rail: #e5e5ea;
   --bg-content: #ffffff;
   --bg-toolbar: #fbfbfd;
   --bg-field: #ffffff;
@@ -139,6 +143,7 @@
   color-scheme: dark;
   --bg-window: #28282a;
   --bg-sidebar: #1e1e20;
+  --bg-rail: #161618;
   --bg-content: #28282a;
   --bg-toolbar: #232325;
   --bg-field: #1e1e20;
@@ -470,6 +475,30 @@ textarea:focus-visible {
   * {
     transition: none !important;
   }
+}
+
+/* Schnellfilter über einer Liste (Chat, Anrufliste) */
+.quickfilter {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.quickfilter button {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+}
+.quickfilter button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* Dialoge (Kontakt speichern, Kalenderimport) */

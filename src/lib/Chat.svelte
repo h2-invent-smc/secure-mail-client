@@ -16,6 +16,7 @@
   import ChatSwitch from "./ChatSwitch.svelte";
   import { listDate } from "./format";
   import Icon from "./Icon.svelte";
+  import { countText as badge } from "./navigation.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
   import { LIST_DEFAULT, LIST_MAX, LIST_MIN, prefs } from "./prefs.svelte";
   import { showToast } from "./toast.svelte";
@@ -104,7 +105,6 @@
   /** Ab zwei Zeichen auch in den Nachrichten. */
   const searching = $derived(filter.trim().length > 1);
   const within = (s: { rooms: string[] }) => count(joined.filter((r) => s.rooms.includes(r.id)));
-  const badge = (n: number) => (n > 99 ? "99+" : String(n));
 
   function choose(k: Kind) {
     kind = k;
@@ -175,8 +175,12 @@
 
 <div class="chat" class:none={!chat.view.account} style:--col-list="{prefs.listWidth}px">
   <aside class="sidebar" aria-label="Chat">
-    <div class="titlebar" data-tauri-drag-region></div>
-    <ModeSwitch mode="chat" {onmode} />
+    <div class="titlebar" data-tauri-drag-region>
+      {#if chat.view.account}
+        <button type="button" class="iconbtn" title="Neuer Chat" aria-label="Neuer Chat" onclick={() => (creating = true)} data-testid="chat-neu-knopf"><Icon name="compose" /></button>
+      {/if}
+    </div>
+    {#if prefs.navigation === "list"}<ModeSwitch mode="chat" {onmode} />{/if}
     <nav aria-label="Chat">
       {#if chat.view.account}
         <button type="button" class="item" aria-current={!store.space && !TITLES[kind] ? "true" : undefined} onclick={() => select(null)}>
@@ -225,7 +229,6 @@
           <input type="search" placeholder="Suchen" bind:value={filter} onkeydown={(e) => e.key === "Escape" && (filter = "")} data-testid="chat-suchfeld" />
         </label>
         {#if store.space}<button type="button" class="iconbtn" title="Details zum Space" aria-label="Details zum Space" aria-pressed={store.details === "space"} onclick={() => (store.details = store.details === "space" ? null : "space")} data-testid="space-details-knopf"><Icon name="pane" /></button>{/if}
-        <button type="button" class="iconbtn" title="Neuer Chat" aria-label="Neuer Chat" onclick={() => (creating = true)} data-testid="chat-neu-knopf"><Icon name="compose" /></button>
       </div>
       {#if trust.view.device === "unconfirmed"}
         <div class="confirm" role="status" data-testid="chat-unbestaetigt">
@@ -233,9 +236,9 @@
           <button type="button" class="link" onclick={() => onsettings("chat")}>Bestätigen …</button>
         </div>
       {/if}
-      <div class="chips" role="group" aria-label="Filter">
+      <div class="quickfilter" role="group" aria-label="Filter">
         {#each KINDS as [k, label] (k)}
-          <button type="button" class="chip" aria-pressed={kind === k} onclick={() => choose(k)}>{label}</button>
+          <button type="button" aria-pressed={kind === k} onclick={() => choose(k)}>{label}</button>
         {/each}
       </div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -366,6 +369,12 @@
     height: var(--titlebar-h);
     flex: none;
   }
+  .titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0 var(--sp-3) 0 calc(var(--traffic-inset) + var(--sp-3));
+  }
   .head,
   .mhead {
     border-bottom: 1px solid var(--line);
@@ -374,11 +383,12 @@
   .head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--sp-2);
-    padding: 0 var(--sp-4);
+    padding: 0 var(--sp-3) 0 var(--sp-4);
   }
   .t {
+    flex: 0 1 auto;
+    max-width: 45%;
     min-width: 0;
   }
   .t h2 {
@@ -405,10 +415,10 @@
     align-items: center;
     gap: 6px;
     height: 28px;
-    width: 130px;
-    flex: none;
+    flex: 1 1 0;
+    min-width: 0;
     padding: 0 10px;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-m);
     background: var(--bg-subtle);
     color: var(--text-2);
   }
@@ -467,28 +477,6 @@
     padding: var(--sp-2) var(--sp-3);
     font-size: var(--fs-s);
     color: var(--text-2);
-  }
-  .chips {
-    flex: none;
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-    padding: var(--sp-2) var(--sp-3);
-    border-bottom: 1px solid var(--line);
-  }
-  .chip {
-    height: 24px;
-    padding: 0 10px;
-    border: none;
-    border-radius: var(--radius-pill);
-    background: none;
-    color: var(--text-2);
-    font-size: var(--fs-s);
-  }
-  .chip[aria-pressed="true"] {
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 600;
   }
   .scroll {
     flex: 1;

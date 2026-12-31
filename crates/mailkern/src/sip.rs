@@ -14,6 +14,8 @@ use crate::store::{get_setting, set_setting};
 
 const KEY: &str = "sip.account";
 const HISTORY_KEY: &str = "sip.history";
+/// Zeit des neuesten Anrufs, als die Anrufliste zuletzt angesehen wurde.
+const SEEN_KEY: &str = "sip.history_seen";
 const E2E_KEY: &str = "phone.e2e";
 /// Höchstzahl der Einträge in der Anrufliste.
 pub const HISTORY_MAX: usize = 200;
@@ -385,6 +387,25 @@ pub fn add_history(conn: &Connection, new: Vec<HistoryEntry>) -> Result<()> {
     set_setting(conn, HISTORY_KEY, &s)
 }
 
+/// Verpasste Anrufe, seit die Anrufliste zuletzt angesehen wurde. Beim ersten
+/// Aufruf gelten die vorhandenen als gesehen.
+pub fn missed(conn: &Connection) -> Result<usize> {
+    let Some(seen) = get_setting(conn, SEEN_KEY)?.and_then(|v| v.parse::<i64>().ok()) else {
+        mark_seen(conn)?;
+        return Ok(0);
+    };
+    Ok(history(conn)?
+        .iter()
+        .filter(|e| e.incoming && e.outcome == "missed" && e.at > seen)
+        .count())
+}
+
+/// Merkt, dass die Anrufliste bis zum neuesten Eintrag angesehen wurde.
+pub fn mark_seen(conn: &Connection) -> Result<()> {
+    let newest = history(conn)?.first().map_or(0, |e| e.at);
+    set_setting(conn, SEEN_KEY, &newest.to_string())
+}
+
 pub fn clear_history(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM settings WHERE key = ?1", [HISTORY_KEY])?;
     Ok(())
@@ -511,6 +532,45 @@ mod tests {
         assert_eq!(account(&c).unwrap().unwrap().username, "+4930123");
         set_account(&c, None).unwrap();
         assert!(account(&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn verpasste_seit_dem_letzten_ansehen() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        let e = |at: i64, incoming: bool, outcome: &str| HistoryEntry {
+            incoming,
+            number: "1".into(),
+            remote_name: None,
+            at,
+            seconds: 0,
+            outcome: outcome.into(),
+        };
+        // Bestand vor der ersten Abfrage zählt nicht.
+        add_history(&c, vec![e(10, true, "missed")]).unwrap();
+        assert_eq!(missed(&c).unwrap(), 0);
+        add_history(
+            &c,
+            vec![
+                e(20, true, "missed"),
+                e(21, true, "missed"),
+                e(22, true, "answered"),
+                e(23, true, "declined"),
+                e(24, false, "noAnswer"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(missed(&c).unwrap(), 2);
+        assert_eq!(missed(&c).unwrap(), 2, "Abfragen allein ändert nichts");
+        mark_seen(&c).unwrap();
+        assert_eq!(missed(&c).unwrap(), 0);
+        add_history(&c, vec![e(30, true, "missed")]).unwrap();
+        assert_eq!(missed(&c).unwrap(), 1);
+        clear_history(&c).unwrap();
+        assert_eq!(missed(&c).unwrap(), 0);
+        set_setting(&c, SEEN_KEY, "kaputt").unwrap();
+        assert_eq!(missed(&c).unwrap(), 0);
     }
 
     /// Der Schalter hängt am Kontakt, nicht an Nummer oder Zeile, und gilt

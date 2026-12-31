@@ -36,7 +36,7 @@ Es gibt ein Konto. Abmelden beendet die Sitzung beim Server und löscht alle Cha
 
 ![Dialog „Neuer Chat“, Reiter „Neuer Raum“: Name, Thema, Einladungen und Schalter für „Öffentlich“ und „Ende-zu-Ende verschlüsselt“](bilder/chat-neu.png)
 
-- **Neuer Chat** (Stift über der Raumliste): eine Person anschreiben, einen Raum anlegen oder einem beitreten. Neue Räume sind verschlüsselt, wenn man es nicht abwählt, und nur mit Einladung zugänglich. Für einen öffentlichen Raum schlägt die App keine Verschlüsselung vor, weil ohnehin jeder mitlesen kann.
+- **Neuer Chat** (Stift oben in der ersten Spalte): eine Person anschreiben, einen Raum anlegen oder einem beitreten. Neue Räume sind verschlüsselt, wenn man es nicht abwählt, und nur mit Einladung zugänglich. Für einen öffentlichen Raum schlägt die App keine Verschlüsselung vor, weil ohnehin jeder mitlesen kann.
 - **Beitreten** über Adresse (`#name:server`), Link (`matrix.to`, `matrix:`) oder Suche im Verzeichnis des eigenen oder eines anderen Servers. Ob ein öffentlicher Raum im Verzeichnis erscheint, entscheidet der Homeserver.
 - **Schnell wechseln:** Strg/⌘ + K, dann tippen, Pfeiltasten und Enter.
 - **Details** (Knopf oben rechts): Name und Thema, Mitglieder mit Rollen, Einladen, Entfernen, Ausschließen, angeheftete Nachrichten, Sprung zu einem Datum und Verlassen. Angeboten wird nur, was die eigene Rolle erlaubt; entscheiden muss der Homeserver. Vor dem Ausschließen, dem Vergeben der Admin-Rolle und dem Verlassen fragt die App nach.
@@ -93,7 +93,7 @@ Die Knöpfe erscheinen neben der Nachricht, wenn der Zeiger darauf steht oder si
 - **Reagieren:** sechs Emojis direkt, alle anderen über „+“. Der Hinweis an einer Reaktion nennt die Personen, ein Klick setzt oder nimmt die eigene. Reaktionen, die gleich aussehen, aber verschieden geschrieben sind, stehen getrennt.
 - **Bearbeiten:** eigene Texte und Bildunterschriften, auch mit Pfeil nach oben im leeren Eingabefeld. Andere sehen „bearbeitet“.
 - **Löschen:** eigene Nachrichten nach Rückfrage, für alle. In der Moderation auch fremde.
-- **Tippanzeige:** Die App zeigt, wer gerade schreibt, und meldet das eigene Schreiben dem Raum, bis nach fünf Sekunden Pause, dem Senden oder Verlassen.
+- **Tippanzeige:** Die App zeigt mit drei bewegten Punkten, wer gerade schreibt (ruhig, wenn das System weniger Bewegung verlangt), und meldet das eigene Schreiben dem Raum, bis nach fünf Sekunden Pause, dem Senden oder Verlassen.
 
 ## Bilder, PDF und Dateien
 ![Verlauf mit Bild, erster Seite eines PDF und einer Datei zum Speichern, darunter zwei ausgewählte Dateien vor dem Senden](bilder/chat-dateien.png)
@@ -159,7 +159,8 @@ Alles steht unter Einstellungen → Chat → Sicherheit. Ein neu angemeldetes Ge
 
 ## Mitteilungen
 
-- Die App meldet, was die Push-Regeln des Matrix-Kontos vorsehen, mit Absender, Raum und Textanfang. Einladungen und nicht lesbare Nachrichten meldet sie ohne Text.
+- Die App meldet neue Nachrichten mit Absender, Raum und Textanfang. Einladungen und nicht lesbare Nachrichten meldet sie ohne Text.
+- Unter Einstellungen → Mitteilungen → „Welche Nachrichten“ gilt als Standard „Alle Nachrichten“: Es zählt nur die Einstellung des Raums („Stumm“, „Erwähnungen und Stichwörter“). „Nach den Regeln des Matrix-Kontos“ richtet sich ganz nach den Push-Regeln; sind sie in einem anderen Matrix-Programm abgeschaltet, meldet die App dann nichts. Einladungen und der gesperrte Zustand folgen immer den Push-Regeln.
 - Der Raum, der gerade im Vordergrund offen ist, meldet nichts. Beim Start holt die App alte Nachrichten nicht als Mitteilung nach.
 - Abschaltbar unter Einstellungen → Mitteilungen → Chat, für den gesperrten Zustand getrennt.
 

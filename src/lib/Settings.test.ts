@@ -56,6 +56,16 @@ describe("Einstellungen", () => {
     expect(screen.queryByRole("heading", { name: "Relay (WSS-Tunnel)" })).toBeNull();
   });
 
+  it("jeder Reiter beginnt oben, auch wenn der vorige gescrollt war", async () => {
+    render(Settings, { autoLockMinutes: 15 });
+    const before = screen.getByRole("tabpanel");
+    before.scrollTop = 400;
+    await fireEvent.click(screen.getByRole("tab", { name: "Mitteilungen" }));
+    const after = screen.getByRole("tabpanel");
+    expect(after).not.toBe(before);
+    expect(after.scrollTop).toBe(0);
+  });
+
   it("Esc schließt den Dialog", async () => {
     const onclose = vi.fn();
     render(Settings, { autoLockMinutes: 15, onclose });

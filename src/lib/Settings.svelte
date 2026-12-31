@@ -160,6 +160,9 @@
       {/if}
     </div>
 
+    <!-- Je Reiter ein neuer Scrollbereich: Sonst übernimmt der nächste Reiter die
+         Position des vorigen und zeigt unter Linux (WebKitGTK) leere Fläche. -->
+    {#key tab}
     <div class="panel" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
       {#if tab === "konten"}
         <Accounts />
@@ -256,6 +259,15 @@
             </div>
           </section>
           <section>
+            <h2>Navigation</h2>
+            <label>Mail, Kalender, Kontakte, Telefon und Chat
+              <select value={prefs.navigation} onchange={(e) => prefs.setNavigation(e.currentTarget.value === "list" ? "list" : "rail")} data-testid="navigation-wahl">
+                <option value="rail">Leiste ganz links (Standard)</option>
+                <option value="list">Liste oben in der Seitenleiste</option>
+              </select>
+            </label>
+          </section>
+          <section>
             <h2>Tastenkürzel</h2>
             <dl class="keys">
               <dt><kbd>Strg/⌘</kbd> <kbd>⇧</kbd> <kbd>M</kbd></dt>
@@ -270,14 +282,15 @@
               <dd>In der Nachrichtenliste: alle Nachrichten auswählen (<kbd>Esc</kbd> hebt die Auswahl auf)</dd>
             </dl>
           </section>
-          <section class="card" aria-labelledby="lesen-titel"><ReadSettings /></section>
-          <section class="card" aria-labelledby="nachrichten-titel"><HtmlDefaultSettings /></section>
-          <section class="card" aria-labelledby="markiert-titel"><FlagColorSettings /></section>
-          <section class="card" aria-labelledby="konversationen-titel"><ConversationSettings /></section>
-          <section class="card" aria-labelledby="labels-titel"><LabelSettings /></section>
+          <section aria-labelledby="lesen-titel"><ReadSettings /></section>
+          <section aria-labelledby="nachrichten-titel"><HtmlDefaultSettings /></section>
+          <section aria-labelledby="markiert-titel"><FlagColorSettings /></section>
+          <section aria-labelledby="konversationen-titel"><ConversationSettings /></section>
+          <section aria-labelledby="labels-titel"><LabelSettings /></section>
         </div>
       {/if}
     </div>
+    {/key}
     <footer class="footer" data-testid="einstellungen-fuss">
       <span>Secure Mailclient</span>
       {#if versionText}<span class="ver" data-testid="version">{versionText}</span>{/if}

@@ -136,13 +136,16 @@ pub(crate) fn gone(app: &AppHandle) {
     let _ = app.emit(EVENT_SPACES, Vec::<Space>::new());
 }
 
-/// Zeigt eine Systemmeldung, außer der Raum liegt gerade offen vorn. `session`:
+/// Zeigt eine Systemmeldung, außer der Raum liegt gerade offen vorn. Ein
+/// verborgenes Fenster kann unter Linux noch als aktiv gelten. `session`:
 /// Nach einer Sperre erscheint nichts mehr aus der alten Sitzung.
 pub(crate) fn announce(app: &AppHandle, session: u64, a: Alert) {
     let state = app.state::<Arc<AppState>>();
-    let front = app
-        .get_webview_window("main")
-        .is_some_and(|w| w.is_focused().unwrap_or(false));
+    let front = app.get_webview_window("main").is_some_and(|w| {
+        w.is_focused().unwrap_or(false)
+            && w.is_visible().unwrap_or(true)
+            && !w.is_minimized().unwrap_or(false)
+    });
     if front && state.chat.rooms.lock().wanted.as_ref() == Some(&a.room) {
         return;
     }

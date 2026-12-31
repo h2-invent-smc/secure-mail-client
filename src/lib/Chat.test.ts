@@ -105,7 +105,7 @@ describe("Status", () => {
 });
 
 describe("Reiter", () => {
-  it("fehlt ohne eingeschalteten Chat; sonst mit Punkt, nur der gewählte Reiter ist beschriftet", async () => {
+  it("fehlt ohne eingeschalteten Chat; sonst mit Punkt, alle Reiter sind beschriftet", async () => {
     chat.view = AUS;
     render(ModeSwitch, { mode: "mail", onmode: () => {} });
     expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
@@ -114,7 +114,7 @@ describe("Reiter", () => {
     const tab = await screen.findByRole("tab", { name: "Chat" });
     expect(tab.title).toBe("Chat (Strg/⌘ + 5) · Chat verbunden");
     expect(screen.getByTestId("chat-punkt").querySelector(".dot")!.classList.contains("ok")).toBe(true);
-    expect(tab.textContent!.trim()).toBe("");
+    expect(tab.textContent!.trim()).toBe("Chat");
     expect(screen.getByRole("tab", { name: "Mail" }).textContent).toContain("Mail");
     chat.view = { ...AN, account: false };
     await waitFor(() => expect(screen.queryByTestId("chat-punkt")).toBeNull());

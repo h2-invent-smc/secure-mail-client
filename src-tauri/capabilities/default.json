@@ -106,6 +106,8 @@
     "allow-phone-contacts",
     "allow-phone-history",
     "allow-phone-history-clear",
+    "allow-phone-missed",
+    "allow-phone-missed-seen",
     "allow-chat-status",
     "allow-chat-retry",
     "allow-chat-settings-get",

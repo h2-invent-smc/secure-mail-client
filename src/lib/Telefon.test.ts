@@ -181,6 +181,31 @@ describe("Reiter Telefon", () => {
     expect(api.phoneDial).not.toHaveBeenCalled();
   });
 
+  it("Schnellfilter „Verpasst“: nur verpasste Anrufe, auch zusammen mit der Suche", async () => {
+    const anruf = { name: null, remoteName: null, at: 1798300000, seconds: 0 };
+    vi.mocked(api.phoneHistory).mockResolvedValue([
+      { ...anruf, incoming: true, number: "030111111", outcome: "missed" },
+      { ...anruf, incoming: true, number: "030222222", outcome: "declined" },
+      { ...anruf, incoming: false, number: "030333333", outcome: "noAnswer" },
+      { ...anruf, incoming: true, number: "030444444", outcome: "missed" },
+    ]);
+    go();
+    expect(await screen.findAllByTestId("telefon-anruf")).toHaveLength(4);
+    const knopf = screen.getByTestId("telefon-verpasst");
+    expect(knopf.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(knopf);
+    expect(knopf.getAttribute("aria-pressed")).toBe("true");
+    const zeilen = () => screen.queryAllByTestId("telefon-anruf").map((z) => z.textContent);
+    expect(zeilen()).toHaveLength(2);
+    expect(zeilen().every((t) => t!.includes("Verpasst"))).toBe(true);
+    await fireEvent.input(screen.getByRole("searchbox"), { target: { value: "0304" } });
+    expect(zeilen()).toHaveLength(1);
+    await fireEvent.input(screen.getByRole("searchbox"), { target: { value: "0302" } });
+    expect(screen.getByText("Keine Treffer.")).toBeTruthy();
+    await fireEvent.click(within(screen.getByRole("group", { name: "Filter" })).getByRole("button", { name: "Alle" }));
+    expect(zeilen()).toHaveLength(1);
+  });
+
   it("wählt eine Nummer oder den eindeutigen Kontakt", async () => {
     go();
     await screen.findAllByTestId("telefon-anruf");

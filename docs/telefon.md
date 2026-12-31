@@ -33,6 +33,8 @@ Einstellungen → Telefon → „Telefon anzeigen“. Standard ist an. Ausgescha
 - Nummer speichern: In der Anrufliste steht neben jeder Nummer ohne Kontakt ein Knopf „Kontakt speichern“, bei gewählten wie bei eingegangenen Anrufen. Zur Wahl stehen ein neuer Kontakt oder ein vorhandener, dem die Nummer hinzugefügt wird. Adressbuch und Art der Nummer sind wählbar. Danach zeigt die Anrufliste den Namen.
   - Der vom Anbieter mitgeschickte Name ist als Vorschlag eingetragen. Der Anrufer kann ihn frei wählen, also vor dem Speichern prüfen.
   - Liegt das Adressbuch auf einem Server, wird der Kontakt dort gespeichert.
+- Verpasste Anrufe stehen als blaue Zahl am Bereich Telefon, bis die Anrufliste im Vordergrund zu sehen war. Beim ersten Start mit dieser Funktion gelten vorhandene Anrufe als gesehen.
+- Der Schnellfilter „Verpasst“ über der Anrufliste zeigt nur verpasste Anrufe. „Liste leeren …“ löscht trotzdem alle.
 - Im Gespräch: stummschalten, Tasten senden, auflegen.
 - Es gibt ein Gespräch zur Zeit. Weitere Anrufer hören besetzt und stehen als verpasst in der Anrufliste.
 - Headset benutzen: Die App unterdrückt kein Echo.

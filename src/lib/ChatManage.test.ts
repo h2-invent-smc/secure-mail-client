@@ -145,6 +145,13 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Neuer Chat", () => {
+  it("steht wie bei Mail in der ersten Spalte; ohne Konto fehlt er", async () => {
+    await start();
+    expect(within(screen.getByRole("complementary", { name: "Chat" })).getByTestId("chat-neu-knopf")).toBeTruthy();
+    chat.view = { ...chat.view, account: false };
+    await waitFor(() => expect(screen.queryByTestId("chat-neu-knopf")).toBeNull());
+  });
+
   it("legt einen verschlüsselten Raum an und öffnet ihn, sobald er in der Liste steht", async () => {
     await start();
     await fireEvent.click(screen.getByTestId("chat-neu-knopf"));

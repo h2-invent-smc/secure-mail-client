@@ -64,6 +64,9 @@ pub struct NotifyPrefs {
     pub chat: bool,
     /// Neue Chat-Nachrichten im gesperrten Zustand („Neue Chat-Nachricht“).
     pub chat_locked: bool,
+    /// Entsperrt alle Chat-Nachrichten melden, auch wenn die Regeln des
+    /// Matrix-Kontos es nicht vorsehen. Einstellungen einzelner Räume gelten.
+    pub chat_all: bool,
     /// Erinnerung für Termine ohne eigene: keine, 15 oder 60 Minuten vorher.
     pub default_alarm: Option<u32>,
 }
@@ -77,12 +80,17 @@ impl Default for NotifyPrefs {
             reminders_locked: true,
             chat: true,
             chat_locked: true,
+            chat_all: true,
             default_alarm: None,
         }
     }
 }
 
 impl NotifyPrefs {
+    fn wants_chat(&self, a: &Alert) -> bool {
+        self.chat && (a.ruled || self.chat_all)
+    }
+
     fn sanitized(mut self) -> Self {
         if self
             .default_alarm
@@ -783,7 +791,7 @@ pub fn new_mail(
 /// Neue Chat-Nachricht, entsperrt.
 pub(crate) fn new_chat(app: &AppHandle, session: u64, a: &Alert) {
     let state = app.state::<Arc<AppState>>();
-    if !state.notify.lock().prefs.chat {
+    if !state.notify.lock().prefs.wants_chat(a) {
         return;
     }
     let (title, body) = chat_text(a);
@@ -856,6 +864,7 @@ mod tests {
             place: Some("Projekt".into()),
             sender: "Erika".into(),
             what: What::Text("Hallo".into()),
+            ruled: true,
         };
         assert_eq!(chat_text(&a), ("Erika in Projekt".into(), "Hallo".into()));
         a.place = None;
@@ -866,7 +875,27 @@ mod tests {
         assert_eq!(chat_text(&a).1, "@x:example.org lädt dich ein");
         // Fehlt die Angabe in einer älteren Datei, gilt der Standard.
         let p: NotifyPrefs = serde_json::from_str(r#"{"mail":false}"#).unwrap();
-        assert!(p.chat && p.chat_locked && !p.mail);
+        assert!(p.chat && p.chat_locked && p.chat_all && !p.mail);
+    }
+
+    #[test]
+    fn chat_alle_oder_nach_regeln_des_kontos() {
+        let mut a = Alert {
+            room: "!r:example.org".into(),
+            place: None,
+            sender: "Erika".into(),
+            what: What::Text("Hallo".into()),
+            ruled: false,
+        };
+        let mut p = NotifyPrefs::default();
+        assert!(p.wants_chat(&a), "Standard: alle");
+        p.chat_all = false;
+        assert!(!p.wants_chat(&a));
+        a.ruled = true;
+        assert!(p.wants_chat(&a));
+        p.chat_all = true;
+        p.chat = false;
+        assert!(!p.wants_chat(&a), "ausgeschaltet bleibt aus");
     }
 
     #[test]

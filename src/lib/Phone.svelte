@@ -7,6 +7,7 @@
   import { initials, listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
+  import { navigation } from "./navigation.svelte";
   import { duration, KEYS, phone } from "./telephony.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import PhoneStatus from "./PhoneStatus.svelte";
@@ -24,6 +25,8 @@
   let history = $state<api.PhoneHistoryRow[]>([]);
   let contacts = $state<api.PhoneContact[]>([]);
   let filter = $state("");
+  /** Schnellfilter der Anrufliste. */
+  let onlyMissed = $state(false);
   let entry = $state("");
   let error = $state("");
   let askClear = $state(false);
@@ -59,7 +62,7 @@
   const shownContacts = $derived(find(filter));
   const shownCalls = $derived.by(() => {
     const t = filter.trim().toLowerCase();
-    return t ? history.filter((h) => [h.name, h.remoteName, h.number].some((x) => x?.toLowerCase().includes(t))) : history;
+    return history.filter((h) => (!onlyMissed || missed(h)) && (!t || [h.name, h.remoteName, h.number].some((x) => x?.toLowerCase().includes(t))));
   });
   const hits = $derived(entry.trim().length > 1 ? find(entry).slice(0, 5) : []);
 
@@ -81,6 +84,15 @@
   $effect(() => {
     void view.configured;
     void load();
+  });
+
+  // Verpasste Anrufe gelten erst als gesehen, wenn die Liste zu sehen ist.
+  function seen() {
+    if (show === "calls" && document.hasFocus()) void navigation.seenCalls();
+  }
+  $effect(() => {
+    void history;
+    seen();
   });
 
   function call(number: string) {
@@ -126,6 +138,8 @@
   }
 </script>
 
+<svelte:window onfocus={seen} />
+
 {#snippet callButton(number: string, who: string)}
   <button type="button" class="iconbtn" disabled={!canCall} title="Anrufen" aria-label={`${who} anrufen`} onclick={() => call(number)}>
     <Icon name="phone" />
@@ -152,7 +166,7 @@
 <div class="phone" style:--col-list={`${prefs.listWidth}px`}>
   <aside class="sidebar" aria-label="Telefon">
     <div class="titlebar" data-tauri-drag-region></div>
-    <ModeSwitch mode="phone" {onmode} />
+    {#if prefs.navigation === "list"}<ModeSwitch mode="phone" {onmode} />{/if}
     <nav aria-label="Telefon">
       <button type="button" class="item" aria-current={show === "calls" ? "page" : undefined} onclick={() => (show = "calls")} data-testid="telefon-anrufe">
         <Icon name="phone" /> Anrufliste
@@ -182,7 +196,11 @@
     </div>
     {#if error}<p class="error note" role="alert">{error}</p>{/if}
     {#if show === "calls"}
-      {#if shownCalls.length === 0}<p class="hint note">{filter ? "Keine Treffer." : "Noch keine Anrufe."}</p>{/if}
+      <div class="quickfilter" role="group" aria-label="Filter">
+        <button type="button" aria-pressed={!onlyMissed} onclick={() => (onlyMissed = false)}>Alle</button>
+        <button type="button" aria-pressed={onlyMissed} onclick={() => (onlyMissed = true)} data-testid="telefon-verpasst">Verpasst</button>
+      </div>
+      {#if shownCalls.length === 0}<p class="hint note">{filter ? "Keine Treffer." : onlyMissed ? "Keine verpassten Anrufe." : "Noch keine Anrufe."}</p>{/if}
       <ul class="rows">
         {#each shownCalls as h, i (i)}
           {@const who = h.name || h.number || "Unbekannte Nummer"}
@@ -327,7 +345,8 @@
     background: var(--bg-toolbar);
   }
   .head h2 {
-    flex: 1;
+    flex: 0 1 auto;
+    max-width: 45%;
     margin: 0;
     font-size: var(--fs-m);
   }
@@ -336,10 +355,10 @@
     align-items: center;
     gap: 6px;
     height: 28px;
-    width: 150px;
-    flex: none;
+    flex: 1 1 0;
+    min-width: 0;
     padding: 0 10px;
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-m);
     background: var(--bg-subtle);
   }
   .search:focus-within {

@@ -1057,6 +1057,20 @@ pub fn phone_history_clear(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
         .map_err(kern)
 }
 
+/// Verpasste Anrufe seit dem letzten Ansehen der Anrufliste (Zahl in der Navigation).
+#[tauri::command]
+pub fn phone_missed(state: State<'_, Arc<AppState>>) -> CmdResult<usize> {
+    unlocked_db(&state)?.run(|c| sip::missed(c)).map_err(kern)
+}
+
+/// Die Anrufliste wurde angesehen.
+#[tauri::command]
+pub fn phone_missed_seen(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    unlocked_db(&state)?
+        .run(|c| sip::mark_seen(c))
+        .map_err(kern)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,8 @@
   import RelayStatus from "./RelayStatus.svelte";
   import Icon from "./Icon.svelte";
   import { msgDrag } from "./messageDrag.svelte";
+  import { prefs } from "./prefs.svelte";
+  import { inboxUnread } from "./navigation.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
 
   type Place =
@@ -81,9 +83,7 @@
   const curAccount = $derived(current && "accountId" in current ? current.accountId : null);
   const isFav = (accountId: string, folderId: number) =>
     favorites.some((f) => f.accountId === accountId && f.folderId === folderId);
-  const unifiedUnread = $derived(
-    accounts.reduce((n, a) => n + (folders[a.id] ?? []).filter((f) => f.specialUse === "inbox").reduce((m, f) => m + f.unread, 0), 0),
-  );
+  const unifiedUnread = $derived(accounts.reduce((n, a) => n + inboxUnread(folders[a.id] ?? []), 0));
   // Favoriten mit Ordner und Konto (fehlende Ordner entfallen in der Anzeige).
   const favRows = $derived(
     favorites.flatMap((fv) => {
@@ -428,7 +428,7 @@
     {/if}
   </div>
 
-  <ModeSwitch {mode} {onmode} />
+  {#if prefs.navigation === "list"}<ModeSwitch {mode} {onmode} />{/if}
 
   <nav class="scroll" aria-label="Ordner">
     {#if accounts.length === 0}

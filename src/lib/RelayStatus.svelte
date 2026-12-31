@@ -4,6 +4,7 @@
   // Getrennt heißt: keine Verbindungen, auch keine direkten.
   import { onMount } from "svelte";
   import * as api from "./api";
+  import { RELAY_LABEL, RELAY_TONE } from "./navigation.svelte";
   import StatusDot from "./StatusDot.svelte";
 
   // Auf dem Sperrbildschirm (`locked`): nur mit Relay und ohne Angaben zur
@@ -11,14 +12,6 @@
   let { locked = false }: { locked?: boolean } = $props();
 
   let status = $state<api.RelayStatus | null>(null);
-
-  const LABEL: Record<api.RelayState, string> = {
-    off: "Ohne Relay",
-    unknown: "Relay wird geprüft",
-    connected: "Relay verbunden",
-    disconnected: "Relay getrennt",
-  };
-  const TONE = { off: "neutral", unknown: "neutral", connected: "ok", disconnected: "bad" } as const;
 
   const title = $derived.by(() => {
     if (!status) return "";
@@ -54,11 +47,11 @@
 
 {#if locked}
   {#if status && status.state !== "off"}
-    <span class="relay" role="status" data-testid="relay-status"><StatusDot tone={TONE[status.state]} text={LABEL[status.state]} /></span>
+    <span class="relay" role="status" data-testid="relay-status"><StatusDot tone={RELAY_TONE[status.state]} text={RELAY_LABEL[status.state]} /></span>
   {/if}
 {:else if status}
   <span class="relay {status.state}" role="status" title={title} data-testid="relay-status">
-    <StatusDot tone={TONE[status.state]} text={LABEL[status.state]} />
+    <StatusDot tone={RELAY_TONE[status.state]} text={RELAY_LABEL[status.state]} />
   </span>
 {:else}
   <span class="relay"></span>
