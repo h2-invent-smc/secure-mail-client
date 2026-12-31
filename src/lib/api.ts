@@ -842,6 +842,8 @@ export interface ChatRoom {
   unread: number;
   mentioned: boolean;
   muted: boolean;
+  /** Favorit im Matrix-Konto. */
+  favourite: boolean;
   last: { sender: string; own: boolean; text: string; unsent: boolean } | null;
   /** Millisekunden seit 1970. */
   time: number | null;
@@ -1135,6 +1137,7 @@ export const chatDirect = (person: string) => invoke<string>("chat_direct", { pe
 export const chatPublic = (query: string, server: string) => invoke<ChatFound[]>("chat_public", { query, server });
 export const chatDetails = (room: string) => invoke<ChatDetails>("chat_details", { room });
 export const chatMode = (room: string, mode: ChatMode) => invoke<void>("chat_mode", { room, mode });
+export const chatFavourite = (room: string, on: boolean) => invoke<void>("chat_favourite", { room, on });
 export const chatKeywords = () => invoke<string[]>("chat_keywords");
 export const chatKeywordSet = (word: string, on: boolean) => invoke<void>("chat_keyword_set", { word, on });
 export const chatPin = (room: string, event: string, on: boolean) => invoke<void>("chat_pin", { room, event, on });

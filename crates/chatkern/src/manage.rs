@@ -355,6 +355,14 @@ pub async fn set_mode(chat: &Chat, id: &str, mode: Mode) -> Result<()> {
     chat.check()
 }
 
+/// Nimmt den Raum in die Favoriten auf oder heraus.
+pub async fn set_favourite(chat: &Chat, id: &str, on: bool) -> Result<()> {
+    let room = joined(chat, id)?;
+    let r = chat.bound(room.set_is_favourite(on, None)).await?;
+    r.map_err(|_| Error::Manage)?;
+    chat.check()
+}
+
 /// Wörter, bei denen sich jeder Raum meldet.
 pub async fn keywords(chat: &Chat) -> Result<Vec<String>> {
     let set = chat.rules().await?;

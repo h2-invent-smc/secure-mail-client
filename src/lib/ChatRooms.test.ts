@@ -1,6 +1,7 @@
 // Chat: Raumliste, Einladungen, Verlauf, Senden, Emojis und Profilbilder.
 // Nur synthetische Daten.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let onRooms: ((l: api.ChatRoom[]) => void) | undefined;
@@ -41,6 +42,7 @@ vi.mock("./api", async (orig) => ({
     return () => {};
   }),
   chatRoomRead: vi.fn(async () => {}),
+  chatFavourite: vi.fn(async () => {}),
   chatSend: vi.fn(async () => {}),
   chatSendRetry: vi.fn(async () => {}),
   chatSendDiscard: vi.fn(async () => {}),
@@ -83,6 +85,7 @@ const room = (id: string, name: string, more: Partial<api.ChatRoom> = {}): api.C
   unread: 0,
   mentioned: false,
   muted: false,
+  favourite: false,
   space: false,
   last: null,
   time: 1_700_000_000_000,
@@ -394,6 +397,73 @@ describe("Weiterleiten und Kontakte", () => {
     expect(((await screen.findByTestId("kontakt-matrix")) as HTMLInputElement).value).toBe(erika.id);
     await fireEvent.click(screen.getByTestId("kontakt-anlegen"));
     expect(api.davSaveContact).toHaveBeenCalledWith(7, null, expect.objectContaining({ given: "Erika", family: "Muster", chats: [erika.id] }));
+  });
+});
+
+describe("Favoriten", () => {
+  it("zeigt Räume und Direktchats mit Stern unter einem eigenen Punkt", async () => {
+    await open([{ ...TEAM, favourite: true }, { ...DIREKT, favourite: true }, room("!info:example.org", "Infos"), EINLADUNG]);
+    const item = screen.getByTestId("chat-favoriten");
+    expect(item.previousElementSibling!.textContent).toContain("Alle Chats");
+    expect(item.querySelector(".n")!.textContent).toBe("3");
+    await fireEvent.click(item);
+    expect(names()).toEqual(["Team", "Erika Muster"]);
+    expect(item.getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("heading", { name: "Favoriten" })).toBeTruthy();
+    expect(screen.getByText("2 Räume")).toBeTruthy();
+  });
+
+  it("erklärt ohne Favoriten, wie man sie anlegt", async () => {
+    await open([TEAM]);
+    await fireEvent.click(screen.getByTestId("chat-favoriten"));
+    expect(screen.getByText(/Noch keine Favoriten/)).toBeTruthy();
+  });
+
+  it("nimmt den geöffneten Raum auf und wieder heraus", async () => {
+    await openTeam();
+    await click(/Zu Favoriten hinzufügen/);
+    expect(api.chatFavourite).toHaveBeenLastCalledWith(TEAM.id, true);
+    onRooms!([{ ...TEAM, favourite: true }]);
+    await fireEvent.click(await screen.findByRole("button", { name: "Aus Favoriten entfernen" }));
+    expect(api.chatFavourite).toHaveBeenLastCalledWith(TEAM.id, false);
+  });
+});
+
+describe("Scrollen", () => {
+  it("zieht nach wenigen Pixeln nach oben nicht wieder ans Ende", async () => {
+    await openTeam();
+    const el = screen.getByTestId("chat-verlauf");
+    let top = 900;
+    let height = 1000;
+    Object.defineProperties(el, {
+      clientHeight: { get: () => 100 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (v: number) => (top = Math.min(v, height - 100)) },
+    });
+    const change = async (n: number) => {
+      height += 10;
+      onItems!([{ op: "splice", at: 1, remove: 1, items: [msg("1", `Stand ${n}`)] }]);
+      await screen.findByText(`Stand ${n}`);
+      await tick();
+    };
+    await fireEvent.scroll(el);
+    await change(1);
+    expect(top).toBe(910);
+
+    top = 890;
+    await fireEvent.scroll(el);
+    await change(2);
+    expect(top).toBe(890);
+    // Auch wenn die Änderung vor dem Scroll-Ereignis kommt.
+    top = 880;
+    await change(3);
+    expect(top).toBe(880);
+
+    // Wieder ganz unten folgt der Verlauf neuen Nachrichten.
+    top = height - 100;
+    await fireEvent.scroll(el);
+    await change(4);
+    expect(top).toBe(940);
   });
 });
 

@@ -117,6 +117,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 - **Matrix-Konto anmelden:** Adresse oder Server eingeben; je nach Server geht es im Browser oder mit Passwort weiter.
 - **Räume und Direktnachrichten:** lesen, schreiben, Einladungen annehmen oder ablehnen, mit Profilbildern und Emojis (deutsche Suche). Eine Nachricht, die nicht hinausging, lässt sich erneut senden oder verwerfen.
+- **Favoriten:** Räume und Direktchats mit Stern stehen unter einem eigenen Punkt gleich unter „Alle Chats“, auch in anderen Matrix-Apps.
 - **Markdown:** Texte mit Markdown erscheinen formatiert. Ganze Nachrichten lassen sich als Markdown kopieren, Codeblöcke einzeln.
 - **Weiterleiten und Kontakte:** Nachrichten gehen an andere Chats oder an Kontakte mit Matrix-Adresse. Personen aus dem Chat lassen sich im Adressbuch speichern.
 - **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.

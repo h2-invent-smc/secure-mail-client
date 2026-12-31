@@ -97,6 +97,10 @@
     <h2 id="chat-sicher-titel">Sicherheit</h2>
     {#if view.device === "confirmed"}
       <p class="line ok"><Icon name="check" size="s" /> Dieses Gerät ist bestätigt.</p>
+      {#if view.recovery === "incomplete"}
+        <p class="line warn"><Icon name="warning" size="s" /> Der Zugriff auf die Sicherung der Schlüssel fehlt noch.</p>
+        <p class="hint">Ältere Nachrichten werden erst lesbar, wenn du den Wiederherstellungsschlüssel eingibst oder mit einem anderen Gerät vergleichst.</p>
+      {/if}
     {:else}
       <p class="line warn"><Icon name="warning" size="s" /> Dieses Gerät ist noch nicht bestätigt.</p>
       <p class="hint">Bis dahin kann es in verschlüsselten Räumen nicht senden und ältere Nachrichten nicht lesen.</p>

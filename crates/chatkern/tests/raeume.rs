@@ -2,7 +2,7 @@
 //! `SMC_MATRIX_TEST=127.0.0.1:8008 cargo test -p chatkern -- --ignored`
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chatkern::alerts::{self, Alert, What};
 use chatkern::connection::{self, Status};
@@ -919,6 +919,93 @@ async fn geraete_bestaetigen_und_wiederherstellen() {
     assert!(matches!(r, Err(Error::BadKey)), "{r:?}");
 }
 
+/// Ein neues Gerät lädt den Verlauf, bevor es bestätigt ist. Danach muss alles
+/// lesbar werden, auch was gerade nicht im geöffneten Raum steht.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
+async fn bestaetigen_macht_den_geladenen_verlauf_lesbar() {
+    const COUNT: usize = 150;
+    let ca = TestCa::new("Test-CA");
+    let (_up, always) = tokio::sync::watch::channel(true);
+    let front = tls_front(&ca, always).await;
+    let one = User::new(&ca, &front, "Anna").await;
+    one.device_is(Device::Confirmed).await;
+    let client = one.chat.client().unwrap();
+    let room = client.create_room(CreateRoom::new()).await.unwrap();
+    room.enable_encryption().await.unwrap();
+    let id = room.room_id().to_string();
+    one.room("Raum", |r| r.id == id && r.encrypted).await;
+    let key = trust::set_up_recovery(&one.chat).await.unwrap();
+    for n in 0..COUNT {
+        // Mehrere Schlüssel, wie in einem alten Raum.
+        if n % 30 == 0 {
+            room.discard_room_key().await.unwrap();
+        }
+        let c = RoomMessageEventContent::text_plain(format!("Notiz nr{n} zum Treffen"));
+        room.send(c).await.unwrap();
+    }
+    let backups = client.encryption().backups();
+    backups.wait_for_steady_state().await.unwrap();
+
+    let two = one.device(&ca, &front).await;
+    two.device_is(Device::Unconfirmed).await;
+    two.room("Raum", |r| r.id == id).await;
+    let (_plan, rx) = tokio::sync::watch::channel(Plan::default());
+    let progress: Arc<Mutex<Option<Progress>>> = Arc::default();
+    let (c, p) = (two.chat.clone(), progress.clone());
+    let task = tokio::spawn(async move {
+        search::run(&c, rx, |x| *p.lock().unwrap() = Some(x)).await;
+    });
+    let state = |what: &'static str, f: fn(&Progress) -> bool| {
+        let (q, p) = (progress.clone(), progress.clone());
+        let get = move || (*q.lock().unwrap()).filter(f);
+        async move { wait(what, get, || format!("{:?}", p.lock().unwrap())).await }
+    };
+    state("Verlauf", |p| p.complete && p.unreadable > 0).await;
+    let v = two.open(&id).await;
+    v.message("Nicht lesbar", |m| m.text.starts_with("Nicht lesbar"))
+        .await;
+
+    // Der Raum ist zu, wenn das Gerät bestätigt wird.
+    v.task.abort();
+    drop(v);
+    two.chat.idle();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    trust::recover(&two.chat, &key).await.unwrap();
+    // Auch was in keinem Raum zu sehen ist, wird lesbar.
+    let until = Instant::now() + Duration::from_secs(45);
+    loop {
+        let l = search::find(&two.chat, "nr3", Range::All, None, None).await;
+        let l = l.unwrap();
+        if l.len() == 11 {
+            break;
+        }
+        assert!(Instant::now() < until, "nur {} Treffer", l.len());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let v = two.open(&id).await;
+    let last = format!("Notiz nr{} zum Treffen", COUNT - 1);
+    v.message("neueste Nachricht", |m| m.text == last).await;
+    for _ in 0..30 {
+        if v.t.older(&two.chat).await.unwrap() {
+            break;
+        }
+    }
+    let read = || {
+        let l = v.messages();
+        let n = l.iter().filter(|m| m.text.starts_with("Notiz nr")).count();
+        (n == COUNT).then_some(())
+    };
+    wait("alle lesbar", read, || {
+        let l = v.messages();
+        let bad = l.iter().filter(|m| m.text.starts_with("Nicht lesbar"));
+        format!("{} von {} nicht lesbar", bad.count(), l.len())
+    })
+    .await;
+    task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "braucht einen lokalen Matrix-Server (SMC_MATRIX_TEST)"]
 async fn personen_bestaetigen_und_neue_identitaet() {
@@ -1445,6 +1532,14 @@ async fn raeume_anlegen_verwalten_und_finden() {
     bernd
         .room("nicht mehr stumm", |r| r.id == id && !r.muted)
         .await;
+
+    // Favoriten gehören nur dem eigenen Konto.
+    for on in [true, false] {
+        manage::set_favourite(&bernd.chat, &id, on).await.unwrap();
+        let is = move |r: &Room| r.favourite == on;
+        bernd.room("Favorit", |r| r.id == id && is(r)).await;
+        assert!(!anna.room("Raum", |r| r.id == id).await.favourite);
+    }
     manage::set_keyword(&bernd.chat, "Hobel", true)
         .await
         .unwrap();

@@ -167,6 +167,7 @@
     "allow-chat-public",
     "allow-chat-details",
     "allow-chat-mode",
+    "allow-chat-favourite",
     "allow-chat-keywords",
     "allow-chat-keyword-set",
     "allow-chat-pin",

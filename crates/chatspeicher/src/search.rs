@@ -240,6 +240,19 @@ impl Search {
         .await
     }
 
+    /// Räume mit Nachrichten ohne Schlüssel.
+    pub async fn unreadable_rooms(&self) -> Result<Vec<String>> {
+        self.run(|c| {
+            let mut q = c.prepare(
+                "SELECT DISTINCT CAST(room_id AS TEXT) FROM chat_search_messages
+                 WHERE unreadable = 1",
+            )?;
+            let rooms = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(rooms)
+        })
+        .await
+    }
+
     pub async fn coverage(&self, room: &RoomId) -> Result<Coverage> {
         let id = key(room);
         self.run(move |c| coverage(c, &id)).await

@@ -65,6 +65,7 @@ const room = (s: string, name: string, more: Partial<api.ChatRoom> = {}): api.Ch
   unread: 0,
   mentioned: false,
   muted: false,
+  favourite: false,
   last: null,
   time: 1_700_000_000_000,
   ...more,

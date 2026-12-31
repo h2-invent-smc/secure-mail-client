@@ -850,6 +850,7 @@ pub fn run() {
             chat_manage::chat_public,
             chat_manage::chat_details,
             chat_manage::chat_mode,
+            chat_manage::chat_favourite,
             chat_manage::chat_keywords,
             chat_manage::chat_keyword_set,
             chat_manage::chat_pin,

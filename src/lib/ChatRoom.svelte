@@ -50,6 +50,8 @@
   let older = $state(false);
   let ended = $state(false);
   let below = $state(at === null);
+  /** Stelle, die zuletzt bekannt war: Nur was davon abweicht, hat jemand gescrollt. */
+  let last = 0;
   let sending = false;
   /** Angeklickter Link, bis er bestätigt ist. */
   let link = $state<{ key: string; n: number; href: string } | null>(null);
@@ -110,19 +112,39 @@
     void items;
     const el = scroller;
     if (!el) return;
+    untrack(() => track(el));
     const fromEnd = el.scrollHeight - el.scrollTop;
     const top = el.scrollTop;
     const first = untrack(() => firstVisible(el));
     void tick().then(() => {
       if (!placed) place(el);
-      else if (untrack(() => below) && latest) el.scrollTop = el.scrollHeight;
-      else if (first?.el.isConnected) el.scrollTop += first.el.getBoundingClientRect().top - first.y;
-      else if (top < EDGE) el.scrollTop = el.scrollHeight - fromEnd;
+      else {
+        track(el);
+        if (untrack(() => below) && latest) move(el, el.scrollHeight);
+        else if (first?.el.isConnected) move(el, el.scrollTop + first.el.getBoundingClientRect().top - first.y);
+        else if (top < EDGE) move(el, el.scrollHeight - fromEnd);
+      }
       seen();
       checkMissed();
       fill();
     });
   });
+
+  /** Setzt die Stelle nur, wenn sie sich ändert: Sonst bräche eine laufende
+   * Scrollbewegung ab. */
+  function move(el: HTMLElement, top: number) {
+    if (Math.abs(Math.min(top, el.scrollHeight - el.clientHeight) - el.scrollTop) >= 1) el.scrollTop = top;
+    last = el.scrollTop;
+  }
+  /** Wer nach oben scrollt, bleibt dort, auch nach wenigen Pixeln. Sonst zöge
+   * die nächste Änderung im Verlauf wieder ans Ende. */
+  function track(el: HTMLElement) {
+    const top = el.scrollTop;
+    const left = el.scrollHeight - top - el.clientHeight;
+    if (top < last) below = left < 2;
+    else if (top > last) below = left < EDGE;
+    last = top;
+  }
 
   /** Zeigt die Fundstelle in der Mitte. */
   function place(el: HTMLElement) {
@@ -138,7 +160,7 @@
     void store.changed;
     void store.picks;
     const el = scroller;
-    if (el && untrack(() => below && latest)) el.scrollTop = el.scrollHeight;
+    if (el && untrack(() => below && latest)) move(el, el.scrollHeight);
   });
 
   function firstVisible(el: HTMLElement) {
@@ -184,7 +206,7 @@
 
   function onscroll() {
     if (!scroller) return;
-    below = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < EDGE;
+    track(scroller);
     seen();
     checkMissed();
     fill();
@@ -435,6 +457,10 @@
         <span class="enc"><Icon name="unlock" size="s" /> Nicht verschlüsselt</span>
       {/if}
     </div>
+    {#if !room.invited && !thread}
+      {@const label = room.favourite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen"}
+      <button type="button" class="iconbtn" class:fav={room.favourite} title={label} aria-label={label} onclick={() => store.act((r) => api.chatFavourite(r, !room.favourite))} data-testid="chat-favorit"><Icon name="star" /></button>
+    {/if}
     {#if meetling && !room.invited && !thread}
       <button type="button" class="iconbtn" title="Meetling-Konferenz starten" aria-label="Meetling-Konferenz starten" onclick={() => (conference = true)} data-testid="chat-konferenz"><Icon name="video" /></button>
     {/if}
@@ -649,6 +675,12 @@
     gap: var(--sp-1);
     font-size: var(--fs-s);
     color: var(--text-2);
+  }
+  .fav {
+    color: var(--cal-yellow);
+  }
+  .fav :global(path) {
+    fill: currentColor;
   }
   .enc.ok {
     color: var(--ok);
