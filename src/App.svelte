@@ -15,7 +15,8 @@
   import PhoneStatus from "./lib/PhoneStatus.svelte";
   import RelayStatus from "./lib/RelayStatus.svelte";
   import { phone } from "./lib/telephony.svelte";
-  import type { Mode } from "./lib/ModeSwitch.svelte";
+  import ModeSwitch, { type Mode } from "./lib/ModeSwitch.svelte";
+  import { navigation } from "./lib/navigation.svelte";
   import Settings from "./lib/Settings.svelte";
   import Icon from "./lib/Icon.svelte";
   import Toasts from "./lib/Toasts.svelte";
@@ -52,6 +53,7 @@
   $effect(() => {
     return view === "unlocked" && chat.view.account ? trust.follow() : undefined;
   });
+  $effect(() => (view === "unlocked" ? navigation.follow() : undefined));
   const shown = (m: Mode) => (m === "phone" ? phone.view.enabled : m === "chat" ? chat.view.enabled : true);
   $effect(() => {
     if (!shown(mode)) mode = "mail";
@@ -281,54 +283,57 @@
 
 {#if view === "unlocked" && trust.view.compare}<ChatCompare compare={trust.view.compare} />{/if}
 {#if view === "unlocked"}
-  <div class="app">
-    {#key viewGen}
-      {#if mode === "mail"}
-        <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
-      {:else if mode === "calendar"}
-        <Calendar draft={eventDraft} onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
-      {:else if mode === "phone"}
-        <Phone
-          {dialTo}
-          onsettings={(tab) => {
-            settingsTab = tab;
-            settingsOpen = true;
-          }}
-          onlock={doLock}
-          onmode={setMode}
-        />
-      {:else if mode === "chat"}
-        <Chat
-          direct={chatWith}
-          onevent={(d) => {
-            setMode("calendar");
-            eventDraft = d;
-          }}
-          onsettings={(tab) => {
-            settingsTab = tab;
-            settingsOpen = true;
-          }}
-          onlock={doLock}
-          onmode={setMode}
-        />
-      {:else}
-        <Contacts
-          onsettings={() => (settingsOpen = true)}
-          onlock={doLock}
-          onmode={setMode}
-          oncompose={(address) => {
-            mode = "mail";
-            composeTo = { address };
-          }}
-          onchat={chat.view.account
-            ? (address) => {
-                setMode("chat");
-                chatWith = { address };
-              }
-            : null}
-        />
-      {/if}
-    {/key}
+  <div class="app" class:rail={prefs.navigation === "rail"}>
+    {#if prefs.navigation === "rail"}<ModeSwitch rail {mode} onmode={setMode} />{/if}
+    <div class="area">
+      {#key viewGen}
+        {#if mode === "mail"}
+          <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
+        {:else if mode === "calendar"}
+          <Calendar draft={eventDraft} onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
+        {:else if mode === "phone"}
+          <Phone
+            {dialTo}
+            onsettings={(tab) => {
+              settingsTab = tab;
+              settingsOpen = true;
+            }}
+            onlock={doLock}
+            onmode={setMode}
+          />
+        {:else if mode === "chat"}
+          <Chat
+            direct={chatWith}
+            onevent={(d) => {
+              setMode("calendar");
+              eventDraft = d;
+            }}
+            onsettings={(tab) => {
+              settingsTab = tab;
+              settingsOpen = true;
+            }}
+            onlock={doLock}
+            onmode={setMode}
+          />
+        {:else}
+          <Contacts
+            onsettings={() => (settingsOpen = true)}
+            onlock={doLock}
+            onmode={setMode}
+            oncompose={(address) => {
+              mode = "mail";
+              composeTo = { address };
+            }}
+            onchat={chat.view.account
+              ? (address) => {
+                  setMode("chat");
+                  chatWith = { address };
+                }
+              : null}
+          />
+        {/if}
+      {/key}
+    </div>
     {#if settingsOpen}
       <Settings
         {autoLockMinutes}
@@ -447,6 +452,19 @@
   .app {
     height: 100%;
     position: relative;
+  }
+  .area {
+    height: 100%;
+  }
+  .rail {
+    display: grid;
+    grid-template-columns: var(--col-rail) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  /* Unter macOS stehen die Fensterknöpfe über der Leiste. */
+  .rail .area {
+    --traffic-inset: 0px;
+    min-width: 0;
   }
   .gate {
     height: 100%;

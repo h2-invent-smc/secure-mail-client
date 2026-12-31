@@ -7,6 +7,7 @@
   import { initials, listDate } from "./format";
   import Icon from "./Icon.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
+  import { navigation } from "./navigation.svelte";
   import { duration, KEYS, phone } from "./telephony.svelte";
   import { prefs, LIST_DEFAULT, LIST_MAX, LIST_MIN } from "./prefs.svelte";
   import PhoneStatus from "./PhoneStatus.svelte";
@@ -85,6 +86,15 @@
     void load();
   });
 
+  // Verpasste Anrufe gelten erst als gesehen, wenn die Liste zu sehen ist.
+  function seen() {
+    if (show === "calls" && document.hasFocus()) void navigation.seenCalls();
+  }
+  $effect(() => {
+    void history;
+    seen();
+  });
+
   function call(number: string) {
     if (canCall) void phone.dial(number);
   }
@@ -128,6 +138,8 @@
   }
 </script>
 
+<svelte:window onfocus={seen} />
+
 {#snippet callButton(number: string, who: string)}
   <button type="button" class="iconbtn" disabled={!canCall} title="Anrufen" aria-label={`${who} anrufen`} onclick={() => call(number)}>
     <Icon name="phone" />
@@ -154,7 +166,7 @@
 <div class="phone" style:--col-list={`${prefs.listWidth}px`}>
   <aside class="sidebar" aria-label="Telefon">
     <div class="titlebar" data-tauri-drag-region></div>
-    <ModeSwitch mode="phone" {onmode} />
+    {#if prefs.navigation === "list"}<ModeSwitch mode="phone" {onmode} />{/if}
     <nav aria-label="Telefon">
       <button type="button" class="item" aria-current={show === "calls" ? "page" : undefined} onclick={() => (show = "calls")} data-testid="telefon-anrufe">
         <Icon name="phone" /> Anrufliste

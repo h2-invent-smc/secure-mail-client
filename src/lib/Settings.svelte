@@ -160,6 +160,9 @@
       {/if}
     </div>
 
+    <!-- Je Reiter ein neuer Scrollbereich: Sonst übernimmt der nächste Reiter die
+         Position des vorigen und zeigt unter Linux (WebKitGTK) leere Fläche. -->
+    {#key tab}
     <div class="panel" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
       {#if tab === "konten"}
         <Accounts />
@@ -255,6 +258,15 @@
               {/each}
             </div>
           </section>
+          <section class="card">
+            <h2>Navigation</h2>
+            <label>Mail, Kalender, Kontakte, Telefon und Chat
+              <select value={prefs.navigation} onchange={(e) => prefs.setNavigation(e.currentTarget.value === "list" ? "list" : "rail")} data-testid="navigation-wahl">
+                <option value="rail">Leiste ganz links (Standard)</option>
+                <option value="list">Liste oben in der Seitenleiste</option>
+              </select>
+            </label>
+          </section>
           <section>
             <h2>Tastenkürzel</h2>
             <dl class="keys">
@@ -278,6 +290,7 @@
         </div>
       {/if}
     </div>
+    {/key}
     <footer class="footer" data-testid="einstellungen-fuss">
       <span>Secure Mailclient</span>
       {#if versionText}<span class="ver" data-testid="version">{versionText}</span>{/if}

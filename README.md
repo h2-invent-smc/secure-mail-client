@@ -10,9 +10,17 @@ Alle Bilder zeigen die App mit synthetischen Beispieldaten (Adressen unter `exam
 
 ## Funktionen im Überblick
 
+### Navigation: Status und Neues auf einen Blick
+
+![Navigation als Liste oben in der Seitenleiste: Mail, Kalender, Kontakte, Telefon und Chat mit grünen Punkten und blauen Zahlen](docs/bilder/navigation-liste.png)
+
+- **Leiste ganz links** (Standard, siehe die folgenden Bilder) oder **Liste in der Seitenleiste** (oben), wählbar unter Einstellungen → Darstellung.
+- **Blaue Zahl:** ungelesene Nachrichten in den Posteingängen, verpasste Anrufe seit dem letzten Ansehen der Anrufliste, ungelesene Chat-Nachrichten.
+- **Punkt:** Zustand der Verbindung, bei Mail zum Relay (nur wenn einer eingestellt ist), sonst zum Telefonanbieter und zum Matrix-Server.
+
 ### Mail: alle Konten in einer Ansicht
 
-![Gemeinsamer Posteingang mit zwei Konten, geöffnete verschlüsselte und signierte Nachricht](docs/bilder/posteingang-hell.png)
+![Navigation als Leiste ganz links, gemeinsamer Posteingang mit zwei Konten, geöffnete verschlüsselte und signierte Nachricht](docs/bilder/posteingang-hell.png)
 
 - **Gemeinsamer Posteingang** mit Kontofarben und Filter je Konto, Favoriten, Labels und markierten Nachrichten.
 - **Verschlüsselte Nachrichten** zeigen in der Liste nie eine Vorschau. Geöffnet stehen Verschlüsselung und Signatur als Status außerhalb des Inhalts („Verschlüsselt (OpenPGP). Betreff geschützt.“, „Gültig signiert von …“).
@@ -75,7 +83,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Nummern speichern:** Unbekannte Nummern aus der Anrufliste, gewählte wie eingegangene, lassen sich als neuer Kontakt oder bei einem vorhandenen Kontakt speichern.
 - **Nummern aus E-Mails anrufen:** `tel:`-Links und Nummern nach „Tel.“, „Telefon“ oder „Mobil“ stehen als Knopf über der Nachricht; ein Klick ruft an.
 - **Programm für `tel:`-Links:** Klicks auf Telefonnummern in anderen Programmen und im Browser öffnen das Wählfeld mit der Nummer. Gewählt wird erst mit „Anrufen“.
-- **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht nur dort, wo der Relay genutzt wird: bei Mail, Kalender und Kontakten sowie auf dem Sperrbildschirm.
+- **Status auf einen Blick:** Am Reiter Telefon, links unten im Telefon, in den Einstellungen und auf dem Sperrbildschirm zeigt ein Punkt den Zustand: grün verbunden, gelb wird verbunden, rot getrennt mit Grund. Der Relay-Status steht als Punkt am Bereich Mail, in der Fußzeile von Mail, Kalender und Kontakten sowie auf dem Sperrbildschirm.
 - **Telefon ausblenden:** Wer es nicht braucht, schaltet es in den Einstellungen ab. Dann fehlt der Reiter, und die App meldet sich nicht beim Anbieter an. Auch der Relay kann das vorgeben.
 - **Verschlüsselt, wenn der Anbieter es kann:** Verbindung über TLS (Standard), wahlweise TCP oder UDP, mit TLS auf Wunsch auch das Gespräch (SRTP). Ohne TLS und SRTP ist beides auf dem Weg zum Anbieter mitlesbar.
 - **Ende-zu-Ende verschlüsselt sprechen:** zwischen zwei Secure Mail Clients, unabhängig vom Anbieter. Im Gespräch per Knopf oder für einen Kontakt dauerhaft einschalten. Beide vergleichen einen kurzen Code und bestätigen ihn; weicht er ab, geht das Mikrofon aus. Kommt die Verschlüsselung nicht zustande, wird nie von selbst unverschlüsselt weitergesprochen. Der Schlüsseltausch ist zusätzlich mit ML-KEM-768 gegen spätere Quantencomputer geschützt.
@@ -121,7 +129,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Favoriten:** Räume und Direktchats mit Stern stehen unter einem eigenen Punkt gleich unter „Alle Chats“, auch in anderen Matrix-Apps.
 - **Markdown:** Texte mit Markdown erscheinen formatiert. Ganze Nachrichten lassen sich als Markdown kopieren, Codeblöcke einzeln.
 - **Weiterleiten und Kontakte:** Nachrichten gehen an andere Chats oder an Kontakte mit Matrix-Adresse. Personen aus dem Chat lassen sich im Adressbuch speichern.
-- **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.
+- **Erwähnungen und Mitteilungen:** `@` schlägt Mitglieder vor. Neue Nachrichten meldet das System, wahlweise alle oder nach den Regeln des Matrix-Kontos, gesperrt nur als „Neue Chat-Nachricht“ ohne Absender und Inhalt.
 - **Ungelesen und Entwürfe:** Ein Knopf springt zur ersten ungelesenen Nachricht. Angefangene Texte bleiben je Raum verschlüsselt gespeichert.
 - **Alle Nachrichten durchsuchen:** auch verschlüsselte, nur auf dem Gerät, für 6 Monate, 12 Monate oder alles. Ein Klick springt zur Fundstelle.
 - **Speichergrenze:** 1, 2, 5, 10 GB oder unbegrenzt. Älteres lädt beim Hochscrollen vom Server nach.

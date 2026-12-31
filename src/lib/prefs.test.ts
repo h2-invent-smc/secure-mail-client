@@ -6,7 +6,7 @@ vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
   return {
     ...real,
-    uiPreferencesGet: vi.fn(async () => ({ theme: "dark", listWidth: 420, readerCollapsed: true })),
+    uiPreferencesGet: vi.fn(async () => ({ theme: "dark", listWidth: 420, readerCollapsed: true, navigation: "rail" })),
     uiPreferencesSet: vi.fn(async (p: unknown) => p),
   };
 });
@@ -18,6 +18,16 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.useRealTimers());
 
 describe("Darstellungseinstellungen", () => {
+  it("Navigation: Leiste als Standard, auch bei unbekanntem Wert; Wahl wird gespeichert", async () => {
+    const p = new UiPrefs();
+    expect(p.navigation).toBe("rail");
+    vi.mocked(api.uiPreferencesGet).mockResolvedValueOnce({ theme: "system", listWidth: 340, readerCollapsed: false, navigation: "quer" as never });
+    await p.load();
+    expect(p.navigation).toBe("rail");
+    await p.setNavigation("list");
+    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith(expect.objectContaining({ navigation: "list" }));
+  });
+
   it("Breite bleibt zwischen Min und Max", () => {
     expect(clampWidth(100)).toBe(LIST_MIN);
     expect(clampWidth(5000)).toBe(LIST_MAX);
@@ -35,7 +45,7 @@ describe("Darstellungseinstellungen", () => {
   });
 
   it("ungültige gespeicherte Werte werden ersetzt bzw. begrenzt", async () => {
-    vi.mocked(api.uiPreferencesGet).mockResolvedValueOnce({ theme: "lila" as never, listWidth: 9999, readerCollapsed: false });
+    vi.mocked(api.uiPreferencesGet).mockResolvedValueOnce({ theme: "lila" as never, listWidth: 9999, readerCollapsed: false, navigation: "rail" });
     const p = new UiPrefs();
     await p.load();
     expect(p.theme).toBe("system");
@@ -54,7 +64,7 @@ describe("Darstellungseinstellungen", () => {
   it("Erscheinungsbild wird sofort gespeichert", async () => {
     const p = new UiPrefs();
     await p.setTheme("light");
-    expect(api.uiPreferencesSet).toHaveBeenCalledWith({ theme: "light", listWidth: LIST_DEFAULT, readerCollapsed: false });
+    expect(api.uiPreferencesSet).toHaveBeenCalledWith({ theme: "light", listWidth: LIST_DEFAULT, readerCollapsed: false, navigation: "rail" });
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 
@@ -79,9 +89,9 @@ describe("Darstellungseinstellungen", () => {
     p.setListWidth(480, false);
     p.toggleReader();
     expect(p.readerCollapsed).toBe(true);
-    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith({ theme: "system", listWidth: 480, readerCollapsed: true });
+    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith({ theme: "system", listWidth: 480, readerCollapsed: true, navigation: "rail" });
     p.toggleReader();
     expect(p.listWidth).toBe(480);
-    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith({ theme: "system", listWidth: 480, readerCollapsed: false });
+    expect(api.uiPreferencesSet).toHaveBeenLastCalledWith({ theme: "system", listWidth: 480, readerCollapsed: false, navigation: "rail" });
   });
 });

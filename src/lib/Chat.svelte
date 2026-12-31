@@ -16,6 +16,7 @@
   import ChatSwitch from "./ChatSwitch.svelte";
   import { listDate } from "./format";
   import Icon from "./Icon.svelte";
+  import { countText as badge } from "./navigation.svelte";
   import ModeSwitch, { type Mode } from "./ModeSwitch.svelte";
   import { LIST_DEFAULT, LIST_MAX, LIST_MIN, prefs } from "./prefs.svelte";
   import { showToast } from "./toast.svelte";
@@ -104,7 +105,6 @@
   /** Ab zwei Zeichen auch in den Nachrichten. */
   const searching = $derived(filter.trim().length > 1);
   const within = (s: { rooms: string[] }) => count(joined.filter((r) => s.rooms.includes(r.id)));
-  const badge = (n: number) => (n > 99 ? "99+" : String(n));
 
   function choose(k: Kind) {
     kind = k;
@@ -180,7 +180,7 @@
         <button type="button" class="iconbtn" title="Neuer Chat" aria-label="Neuer Chat" onclick={() => (creating = true)} data-testid="chat-neu-knopf"><Icon name="compose" /></button>
       {/if}
     </div>
-    <ModeSwitch mode="chat" {onmode} />
+    {#if prefs.navigation === "list"}<ModeSwitch mode="chat" {onmode} />{/if}
     <nav aria-label="Chat">
       {#if chat.view.account}
         <button type="button" class="item" aria-current={!store.space && !TITLES[kind] ? "true" : undefined} onclick={() => select(null)}>

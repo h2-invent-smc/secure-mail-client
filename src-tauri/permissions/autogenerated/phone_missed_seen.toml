@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-missed-seen"
+description = "Enables the phone_missed_seen command without any pre-configured scope."
+commands.allow = ["phone_missed_seen"]
+
+[[permission]]
+identifier = "deny-phone-missed-seen"
+description = "Denies the phone_missed_seen command without any pre-configured scope."
+commands.deny = ["phone_missed_seen"]

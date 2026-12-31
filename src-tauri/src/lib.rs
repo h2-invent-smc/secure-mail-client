@@ -801,6 +801,8 @@ pub fn run() {
             phone::phone_contacts,
             phone::phone_history,
             phone::phone_history_clear,
+            phone::phone_missed,
+            phone::phone_missed_seen,
             chat::chat_status,
             chat::chat_retry,
             chat::chat_settings_get,

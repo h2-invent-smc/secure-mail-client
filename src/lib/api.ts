@@ -1232,6 +1232,9 @@ export const phoneTestSound = () => invoke<void>("phone_test_sound");
 export const phoneContacts = () => invoke<PhoneContact[]>("phone_contacts");
 export const phoneHistory = () => invoke<PhoneHistoryRow[]>("phone_history");
 export const phoneHistoryClear = () => invoke<void>("phone_history_clear");
+/** Verpasste Anrufe seit dem letzten Ansehen der Anrufliste. */
+export const phoneMissed = () => invoke<number>("phone_missed");
+export const phoneMissedSeen = () => invoke<void>("phone_missed_seen");
 export const onPhoneState = (cb: (v: PhoneView) => void): Promise<UnlistenFn> =>
   listen<PhoneView>("telefon-status", (e) => cb(e.payload));
 export const onPhoneEnded = (cb: (e: { incoming: boolean; outcome: CallOutcome }) => void): Promise<UnlistenFn> =>
@@ -1503,6 +1506,8 @@ export interface UiPreferences {
   theme: "system" | "light" | "dark";
   listWidth: number;
   readerCollapsed: boolean;
+  /** Bereiche in einer Leiste ganz links oder als Liste in der Seitenleiste. */
+  navigation: "rail" | "list";
 }
 export const uiPreferencesGet = () => invoke<UiPreferences>("ui_preferences_get");
 export const uiPreferencesSet = (prefs: UiPreferences) => invoke<UiPreferences>("ui_preferences_set", { prefs });
@@ -1895,6 +1900,8 @@ export interface NotifyPrefs {
   chat: boolean;
   /** Gesperrt: „Neue Chat-Nachricht“. */
   chatLocked: boolean;
+  /** Entsperrt alle melden; sonst nur, was die Regeln des Matrix-Kontos vorsehen. */
+  chatAll: boolean;
   /** Standard-Erinnerung in Minuten oder null (keine). */
   defaultAlarm: number | null;
 }

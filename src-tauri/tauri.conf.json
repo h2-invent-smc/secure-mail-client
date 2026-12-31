@@ -16,7 +16,7 @@
         "title": "Secure Mailclient",
         "width": 1200,
         "height": 780,
-        "minWidth": 820,
+        "minWidth": 888,
         "minHeight": 520,
         "label": "main",
         "titleBarStyle": "Overlay",

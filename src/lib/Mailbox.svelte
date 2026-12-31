@@ -36,6 +36,7 @@
   import { showToast } from "./toast.svelte";
   import { conversation, loadConversation } from "./conversation.svelte";
   import type { Mode } from "./ModeSwitch.svelte";
+  import { inboxUnread, navigation } from "./navigation.svelte";
   import { emptyDraft, forwardDraft, fromStoredDraft, insertSignature, replyDraft, type ComposeDraft } from "./format";
 
   let {
@@ -319,9 +320,11 @@
   const current = $derived<Place | null>(
     special ? { ...special } : unified ? { kind: "unified" } : selected ? { kind: "folder", ...selected } : null,
   );
-  const unifiedUnread = $derived(
-    accounts.reduce((n, a) => n + (folders[a.id] ?? []).filter((f) => f.specialUse === "inbox").reduce((m, f) => m + f.unread, 0), 0),
-  );
+  const unifiedUnread = $derived(accounts.reduce((n, a) => n + inboxUnread(folders[a.id] ?? []), 0));
+  // Zahl am Bereich Mail, ohne auf den nächsten Abgleich zu warten.
+  $effect(() => {
+    if (!booting) navigation.setMail(unifiedUnread);
+  });
 
   const folder = $derived(selected ? folders[selected.accountId]?.find((f) => f.id === selected!.folderId) : undefined);
   const account = $derived(selected ? accounts.find((a) => a.id === selected!.accountId) : undefined);

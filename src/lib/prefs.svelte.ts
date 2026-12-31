@@ -1,5 +1,5 @@
 // Oberflächenzustand mit Persistenz über den Rust-Kern (UI-PERSISTENZ):
-// Erscheinungsbild, Breite der Nachrichtenliste, eingeklappter Lesebereich
+// Erscheinungsbild, Breite der Nachrichtenliste, eingeklappter Lesebereich, Navigation
 // in der App-Konfiguration; die zuletzt gewählte Nachricht im Tresor.
 import * as api from "./api";
 import { applyTheme, isThemePref, resolveTheme, systemPrefersDark, type ThemePref } from "./theme";
@@ -20,6 +20,7 @@ export class UiPrefs {
   theme = $state<ThemePref>("system");
   listWidth = $state(LIST_DEFAULT);
   readerCollapsed = $state(false);
+  navigation = $state<api.UiPreferences["navigation"]>("rail");
   loaded = $state(false);
   #timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -30,6 +31,7 @@ export class UiPrefs {
       this.theme = isThemePref(p.theme) ? p.theme : "system";
       this.listWidth = clampWidth(p.listWidth);
       this.readerCollapsed = !!p.readerCollapsed;
+      this.navigation = p.navigation === "list" ? "list" : "rail";
     } catch {
       // Standardwerte behalten.
     }
@@ -38,7 +40,7 @@ export class UiPrefs {
   }
 
   #snapshot(): api.UiPreferences {
-    return { theme: this.theme, listWidth: this.listWidth, readerCollapsed: this.readerCollapsed };
+    return { theme: this.theme, listWidth: this.listWidth, readerCollapsed: this.readerCollapsed, navigation: this.navigation };
   }
 
   /** Speichert gebündelt (z. B. während eines Zieh-Vorgangs nur am Ende). */
@@ -61,6 +63,11 @@ export class UiPrefs {
   setTheme(t: ThemePref): Promise<void> {
     this.theme = t;
     applyTheme(resolveTheme(t, systemPrefersDark()));
+    return this.save(true);
+  }
+
+  setNavigation(n: api.UiPreferences["navigation"]): Promise<void> {
+    this.navigation = n;
     return this.save(true);
   }
 

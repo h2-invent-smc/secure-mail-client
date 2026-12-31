@@ -100,6 +100,8 @@ const COMMANDS: &[&str] = &[
     "phone_contacts",
     "phone_history",
     "phone_history_clear",
+    "phone_missed",
+    "phone_missed_seen",
     "chat_status",
     "chat_retry",
     "chat_settings_get",
