@@ -141,19 +141,39 @@ pub trait CredentialStore: Send + Sync {
     fn persistent(&self) -> bool;
 }
 
+#[cfg(not(target_os = "linux"))]
+use keyring::{Entry, Error as KeyringError};
+#[cfg(target_os = "linux")]
+use keyring_core::{Entry, Error as KeyringError};
+
+#[cfg(not(target_os = "linux"))]
+fn open_entry(user: &str) -> std::result::Result<Entry, KeyringError> {
+    Entry::new(SERVICE, user)
+}
+
+/// Öffnet den Eintrag so, wie ihn `keyring` 3 angelegt hat: Mit `target`
+/// findet die App Passwörter früherer Fassungen wieder. Jeder Zugriff verbindet
+/// sich neu und übersteht so einen Neustart des Schlüsselbunds.
+#[cfg(target_os = "linux")]
+fn open_entry(user: &str) -> std::result::Result<Entry, KeyringError> {
+    use keyring_core::api::CredentialStoreApi;
+    let store = dbus_secret_service_keyring_store::Store::new()?;
+    store.build(SERVICE, user, Some(&HashMap::from([("target", "default")])))
+}
+
 /// Schlüsselbund des Systems (macOS Keychain, Windows Credential Manager,
 /// Linux Secret Service).
 pub struct SystemKeyring;
 
 impl SystemKeyring {
-    fn entry(key: &CredentialKey) -> Result<keyring::Entry> {
-        keyring::Entry::new(SERVICE, key.as_str()).map_err(|_| Error::Keyring)
+    fn entry(key: &CredentialKey) -> Result<Entry> {
+        open_entry(key.as_str()).map_err(|_| Error::Keyring)
     }
 
     /// Prüft, ob ein Schlüsselbund nutzbar ist (Schreiben, Lesen, Löschen
     /// eines Probeeintrags ohne Geheimnis).
     pub fn available() -> bool {
-        let Ok(e) = keyring::Entry::new(SERVICE, "verfuegbarkeitstest") else {
+        let Ok(e) = open_entry("verfuegbarkeitstest") else {
             return false;
         };
         let ok = e.set_password("-").is_ok() && e.get_password().is_ok();
@@ -172,14 +192,14 @@ impl CredentialStore for SystemKeyring {
     fn load(&self, key: &CredentialKey) -> Result<Option<Zeroizing<String>>> {
         match Self::entry(key)?.get_password() {
             Ok(p) => Ok(Some(Zeroizing::new(p))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(KeyringError::NoEntry) => Ok(None),
             Err(_) => Err(Error::Keyring),
         }
     }
 
     fn remove(&self, key: &CredentialKey) -> Result<()> {
         match Self::entry(key)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
             Err(_) => Err(Error::Keyring),
         }
     }

@@ -19,7 +19,6 @@ openssl-sys = { version = "0.9", features = ["vendored"] }
 mail-parser = { version = "0.11", default-features = false }
 tresor = { path = "../tresor" }
 getrandom = "0.3"
-keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
 rusqlite = "0.43"
 serde = { version = "1", features = ["derive"] }
@@ -45,6 +44,17 @@ sha2 = "0.10"
 [target.'cfg(unix)'.dependencies]
 # #179: O_NOFOLLOW/O_CLOEXEC beim Export (bereits über andere Pakete im Lockfile).
 libc = "0.2"
+
+# Schlüsselbund. `keyring` 3 zöge unter Linux zbus 4 ins Lockfile
+# (RUSTSEC-2026-0752), deshalb dort direkt der Speicher des Nachfolgers.
+# `crypto-rust` verschlüsselt den Weg zum Schlüsselbund; ohne das Merkmal gingen
+# Passwörter im Klartext über den D-Bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1"
+dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 
 [dev-dependencies]
 testserver = { path = "../testserver" }
