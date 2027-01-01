@@ -2,6 +2,7 @@
   // Ein Raum: Kopf, Verlauf und Eingabe. Nachrichten sind fremder Text und
   // erscheinen nur als Text, nie als HTML.
   import { onDestroy, tick, untrack } from "svelte";
+  import { chatReads } from "./chatReads.svelte";
   import * as api from "./api";
   import ChatActions from "./ChatActions.svelte";
   import ChatAvatar from "./ChatAvatar.svelte";
@@ -243,8 +244,10 @@
   function seen() {
     if (at || thread || reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
     reading = true;
+    const time = room.time;
     void api
       .chatRoomRead(id)
+      .then(() => chatReads.add(id, time))
       .catch(() => {})
       .finally(() => (reading = false));
   }

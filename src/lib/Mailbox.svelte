@@ -535,8 +535,8 @@
     openId = null;
     reading = null;
     moveOpen = false;
-    await loadMessages();
-    await loadFolders(accountId);
+    // Liste und Zahlen zugleich.
+    await Promise.all([loadMessages(), loadFolders(accountId)]);
   }
 
   async function moveOpenTo(target: number) {
@@ -626,13 +626,14 @@
       showToast(`${ids.length === 1 ? "Nachricht" : `${ids.length} Nachrichten`} nach „${place}“ verschoben`);
     }
     await guard(async () => {
+      const touched = [to, ...groups.map((g) => g.accountId)];
       if (done.length > 0) {
         // Inzwischen anderer Ordner gewählt: dessen Auswahl nicht stören.
-        if (viewKey() === view) await focusAfter(done, failed ? null : next);
+        if (viewKey() === view) await focusAfter(done, failed ? null : next, touched);
+        else await loadCounts(touched);
         moveOpen = false;
         await loadMessages();
       }
-      for (const a of new Set([to, ...groups.map((g) => g.accountId)])) if (done.length > 0) await loadFolders(a);
     });
     acting = false;
   }
@@ -739,9 +740,15 @@
     }
   }
 
+  // Je Konto gilt nur die letzte Abfrage.
+  const asked: Record<string, number> = {};
   async function loadFolders(accountId: string) {
-    folders[accountId] = await api.listFolders(accountId);
+    const n = (asked[accountId] = (asked[accountId] ?? 0) + 1);
+    const list = await api.listFolders(accountId);
+    if (asked[accountId] === n) folders[accountId] = list;
   }
+
+  const loadCounts = (ids: string[]) => Promise.all([...new Set(ids)].map(loadFolders));
 
   function remember() {
     if (unified) {
@@ -930,8 +937,8 @@
       openId = null;
       reading = null;
       remember();
-      await selectAfter(next);
       await loadFolders(accountId);
+      await selectAfter(next);
     } catch (e) {
       error = api.errorText(e);
     } finally {
@@ -944,7 +951,7 @@
 
   /** Feature 46: Nach dem Entfernen die nächste Nachricht (in
    *  Anzeigereihenfolge) wählen, öffnen, fokussieren und sichtbar machen. */
-  async function focusAfter(ids: number[], next = listRef?.nextAfter(ids) ?? null) {
+  async function focusAfter(ids: number[], next: number | null, accountIds: string[]) {
     messages = messages.filter((m) => !ids.includes(m.id));
     hits = hits.filter((m) => !ids.includes(m.id));
     marked = [];
@@ -953,6 +960,8 @@
       reading = null;
       remember();
     }
+    // Vor dem Öffnen: Das dauert länger, die Zahlen sollen zur Liste passen.
+    await loadCounts(accountIds);
     await selectAfter(next);
   }
 
@@ -994,8 +1003,7 @@
       error = "";
       try {
         for (const g of groups) await api.deleteMessages(g.accountId, g.folderId, g.ids, permanentAt(g));
-        await focusAfter(ids, next);
-        for (const g of groups) await loadFolders(g.accountId);
+        await focusAfter(ids, next, groups.map((g) => g.accountId));
       } catch (e) {
         error = api.errorText(e);
         await loadMessages().catch(() => {});
@@ -1017,8 +1025,7 @@
     error = "";
     try {
       await api.deleteMessages(sel.accountId, sel.folderId, ids, permanentHere);
-      await focusAfter(ids, next);
-      await loadFolders(sel.accountId);
+      await focusAfter(ids, next, [sel.accountId]);
     } catch (e) {
       error = api.errorText(e);
     } finally {

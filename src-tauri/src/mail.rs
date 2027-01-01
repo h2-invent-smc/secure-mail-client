@@ -95,6 +95,15 @@ pub(crate) async fn run_sync(
     run_sync_scoped(app, state, account_id, None).await
 }
 
+/// Nach einer Meldung des Servers: Läuft gerade ein Abgleich oder wird eine
+/// Markierung gesendet, danach abgleichen. Sonst erschiene die neue Nachricht
+/// erst mit dem nächsten Takt.
+pub(crate) async fn sync_news(app: &AppHandle, state: &AppState, account_id: &str) {
+    if state.running.acquire(account_id, ACTION_WAIT).await {
+        let _ = sync_started(app, state, account_id, None).await;
+    }
+}
+
 /// Was nach einer Aktion abgeglichen wird (#145).
 pub(crate) enum Resync {
     /// Nichts (z. B. Suche auf dem Server, Prüfung).
@@ -192,6 +201,16 @@ pub(crate) async fn run_sync_scoped(
     if !state.running.start(account_id) {
         return Err("Für dieses Konto läuft bereits ein Abgleich.".into());
     }
+    sync_started(app, state, account_id, only).await
+}
+
+/// Der Abgleich selbst; das Konto ist schon belegt und wird danach frei.
+async fn sync_started(
+    app: &AppHandle,
+    state: &AppState,
+    account_id: &str,
+    only: Option<&[i64]>,
+) -> CmdResult<Report> {
     let emit = |s: &'static str, message: Option<String>, report: Option<Report>| {
         let _ = app.emit(
             EVENT_SYNC,

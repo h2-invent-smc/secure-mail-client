@@ -1,6 +1,7 @@
 // Matrix-Chat: Raumliste, geöffneter Raum und Profilbilder. Der Stand lebt nur,
 // solange der Bereich Chat angezeigt wird; eine Sperre verwirft ihn.
 import * as api from "./api";
+import { chatReads } from "./chatReads.svelte";
 
 /** So lange nach dem letzten Zeichen speichert die App den Entwurf. */
 const DRAFT_DELAY = 600;
@@ -16,7 +17,8 @@ export function applyChanges(items: api.ChatItem[], changes: api.ChatChange[]): 
 }
 
 export class RoomStore {
-  list = $state.raw<api.ChatRoom[]>([]);
+  private received = $state.raw<api.ChatRoom[]>([]);
+  readonly list = $derived(chatReads.apply(this.received));
   /** Geöffneter Raum. */
   id = $state<string | null>(null);
   /** Fundstelle, bei der er geöffnet ist; `null`: am Ende. */
@@ -95,7 +97,7 @@ export class RoomStore {
   }
 
   private show(l: api.ChatRoom[]) {
-    this.list = l;
+    this.received = l;
     // Verlassen, abgelehnt oder abgemeldet.
     if (this.id && !l.some((r) => r.id === this.id)) this.close();
     if (this.awaited) this.enter(this.awaited);
@@ -150,7 +152,7 @@ export class RoomStore {
     this.awaited = null;
     for (const t of this.unsaved.values()) clearTimeout(t);
     this.unsaved.clear();
-    this.list = [];
+    this.received = [];
     this.spaces = [];
     this.spaceId = this.details = null;
     this.drafts.clear();
@@ -244,7 +246,7 @@ export class RoomStore {
     }
     this.id = null;
     // Die Liste nennt den Raum womöglich noch als Einladung.
-    this.list = this.list.map((r) => (r.id === id ? { ...r, invited: false, inviter: null } : r));
+    this.received = this.received.map((r) => (r.id === id ? { ...r, invited: false, inviter: null } : r));
     await this.open(id);
   }
 

@@ -68,6 +68,7 @@ vi.mock("./api", async (orig) => ({
 }));
 
 import * as api from "./api";
+import { chatReads } from "./chatReads.svelte";
 import Chat from "./Chat.svelte";
 import { messageMarkdown } from "./chatMarkdown";
 import { applyChanges } from "./chatRooms.svelte";
@@ -142,6 +143,7 @@ const tickFor = async (items: api.ChatItem[]) => {
 };
 
 beforeEach(() => {
+  chatReads.clear();
   vi.clearAllMocks();
   onRooms = onItems = undefined;
   chat.view = { enabled: true, account: true, connection: { state: "online" } };
@@ -233,6 +235,17 @@ describe("Verlauf", () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     await fireEvent.focus(window);
     expect(api.chatRoomRead).toHaveBeenCalledWith(TEAM.id);
+    // Die Raumliste wartet nicht auf den nächsten Abgleich.
+    await waitFor(() => expect(screen.getByRole("list", { name: "Räume" }).querySelector(".badge")).toBeNull());
+  });
+
+  it("Lesemarke abgelehnt: der Raum bleibt ungelesen", async () => {
+    vi.mocked(api.chatRoomRead).mockRejectedValueOnce("Der Matrix-Server ist nicht erreichbar.");
+    await openTeam();
+    await waitFor(() => expect(api.chatRoomRead).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("list", { name: "Räume" }).querySelector(".badge")?.textContent).toContain("3");
+    expect(api.chatRoomRead).toHaveBeenCalledTimes(1);
   });
 
   it("nicht gesendet: Grund, erneut senden oder verwerfen", async () => {

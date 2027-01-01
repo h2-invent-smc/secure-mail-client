@@ -39,6 +39,7 @@ vi.mock("./api", async (orig) => {
 });
 
 import * as api from "./api";
+import { chatReads } from "./chatReads.svelte";
 import App from "../App.svelte";
 import ModeSwitch from "./ModeSwitch.svelte";
 import Phone from "./Phone.svelte";
@@ -87,6 +88,25 @@ describe("Zahlen", () => {
     onHistory!();
     onRooms!([room(0)]);
     await waitFor(() => expect([zahl("mail"), zahl("phone"), zahl("chat")]).toEqual(["99+ ungelesen", "3 verpasst", undefined]));
+  });
+
+  it("ein gelesener Raum zählt sofort nicht mehr, eine neuere Nachricht wieder", async () => {
+    const at = (id: string, unread: number, time: number) => ({ id, unread, time, mentioned: false, invited: false }) as api.ChatRoom;
+    vi.mocked(api.chatRooms).mockResolvedValue([at("!a:example.org", 3, 10), at("!b:example.org", 2, 5)]);
+    stop = navigation.follow();
+    await waitFor(() => expect(navigation.chat).toBe(5));
+    chatReads.add("!a:example.org", 10);
+    expect(navigation.chat).toBe(2);
+    // Ein verspäteter Stand zählt nicht, eine neue Nachricht schon.
+    onRooms!([at("!a:example.org", 3, 10), at("!b:example.org", 2, 5)]);
+    expect(navigation.chat).toBe(2);
+    onRooms!([at("!a:example.org", 1, 11), at("!b:example.org", 2, 5)]);
+    expect(navigation.chat).toBe(3);
+    // Vom Server bestätigt und danach wieder als ungelesen markiert.
+    chatReads.add("!a:example.org", 11);
+    onRooms!([at("!a:example.org", 0, 11)]);
+    onRooms!([at("!a:example.org", 1, 11)]);
+    expect(navigation.chat).toBe(1);
   });
 
   it("nach dem Ende bleibt nichts stehen, auch keine späte Antwort", async () => {
