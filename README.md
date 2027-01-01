@@ -179,8 +179,8 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 
 Unter **Einstellungen → Sicherheit → Sicherung** erstellst du eine verschlüsselte Datei für eine Neuinstallation.
 
-- **Enthalten:** Regeln, Makros, Labels, Favoriten, Kontofarben und Signaturen, Darstellung, Mitteilungen und weitere Einstellungen, private Schlüssel, Entwürfe, Postausgang, Adressbuch auf dem Gerät und Anrufliste.
-- **Nicht enthalten:** Konten, Kalender (auch der auf dem Gerät), Relay, Passwörter sowie die Anmeldungen bei Telefon, Chat und Meetling.
+- **Enthalten:** Regeln, Makros, Labels, Favoriten, Kontofarben und Signaturen, Darstellung, Mitteilungen und weitere Einstellungen, private Schlüssel, Postausgang, Adressbuch auf dem Gerät und Anrufliste.
+- **Nicht enthalten:** Konten, Kalender (auch der auf dem Gerät), Entwürfe, Relay, Passwörter sowie die Anmeldungen bei Telefon, Chat und Meetling.
 - **Wiederherstellen:** Erst die Konten einrichten, selbst oder über den Relay, dann die Sicherung öffnen. Zugeordnet wird über die E-Mail-Adresse. Fehlt noch ein Konto, nennt die App es; nach dem Einrichten stellst du die Sicherung einfach noch einmal wieder her. Vorhandenes wird nie überschrieben.
 
 ## Grundsätze

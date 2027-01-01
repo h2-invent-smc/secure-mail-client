@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const inhalt = { accounts: 0, keys: 2, drafts: 1, attachments: 1, outbox: 1, davItems: 0, labels: 4, rules: 2, macros: 1, settings: true, localEvents: 0, missingAccounts: [] as string[], notRestored: [] as string[], skipped: 3 };
+const inhalt = { accounts: 0, keys: 2, drafts: 0, attachments: 0, outbox: 1, davItems: 0, labels: 4, rules: 2, macros: 1, settings: true, localEvents: 0, localDrafts: 0, missingAccounts: [] as string[], notRestored: [] as string[], skipped: 3 };
 
 vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
@@ -59,7 +59,7 @@ describe("Sicherung", () => {
     vi.mocked(api.backupStatus).mockResolvedValue({ hasSecret: true, lastBackup: null });
     render(BackupSettings);
     await fireEvent.click(await screen.findByTestId("sicherung-erstellen"));
-    expect((await screen.findByRole("status")).textContent).toContain("Sicherung gespeichert: 2 Schlüssel, 1 Entwürfe");
+    expect((await screen.findByRole("status")).textContent).toContain("Sicherung gespeichert: 2 Schlüssel, 1 Sendeaufträge");
 
     const knopf = screen.getByTestId("wiederherstellen") as HTMLButtonElement;
     expect(knopf.disabled).toBe(true);
@@ -79,7 +79,7 @@ describe("Sicherung", () => {
     const neu = vi.fn();
     window.addEventListener(api.RESTORED, neu);
     render(BackupSettings);
-    expect((await screen.findByTestId("sicherung-nicht-enthalten")).textContent).toContain("Konten, Kalender, Relay, Passwörter und die Anmeldungen bei Telefon, Chat");
+    expect((await screen.findByTestId("sicherung-nicht-enthalten")).textContent).toContain("Konten, Kalender, Entwürfe, Relay, Passwörter und die Anmeldungen bei Telefon, Chat");
     await fireEvent.input(screen.getByTestId("geheimnis-eingabe"), { target: { value: "abcd" } });
     await fireEvent.click(screen.getByTestId("wiederherstellen"));
     expect((await screen.findByRole("status")).textContent).toContain("4 Labels, 2 Regeln, 1 Makros, Einstellungen und Darstellung");
@@ -90,7 +90,7 @@ describe("Sicherung", () => {
     window.removeEventListener(api.RESTORED, neu);
   });
 
-  it("Nicht Übernommenes, fehlende Konten und nicht gesicherte Termine werden genannt", async () => {
+  it("Nicht Übernommenes, fehlende Konten, nicht gesicherte Termine und Entwürfe werden genannt", async () => {
     vi.mocked(api.backupStatus).mockResolvedValue({ hasSecret: true, lastBackup: null });
     vi.mocked(api.backupRestore).mockResolvedValueOnce({
       done: true,
@@ -101,9 +101,10 @@ describe("Sicherung", () => {
     await fireEvent.click(screen.getByTestId("wiederherstellen"));
     expect((await screen.findByTestId("nicht-uebernommen")).textContent).toContain("Regel „Rechnungen“");
     expect(screen.getByTestId("konten-fehlen").textContent).toContain("alice@example.org");
-    vi.mocked(api.backupCreate).mockResolvedValueOnce({ done: true, contents: { ...inhalt, localEvents: 3 } });
+    vi.mocked(api.backupCreate).mockResolvedValueOnce({ done: true, contents: { ...inhalt, localEvents: 3, localDrafts: 1 } });
     await fireEvent.click(screen.getByTestId("sicherung-erstellen"));
     expect((await screen.findByTestId("termine-fehlen")).textContent).toContain("3 Termine im Kalender auf diesem Gerät");
+    expect(screen.getByTestId("entwuerfe-fehlen").textContent).toContain("1 Entwurf auf diesem Gerät");
     expect(screen.queryByTestId("konten-fehlen")).toBeNull();
   });
 

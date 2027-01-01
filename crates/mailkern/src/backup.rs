@@ -1,19 +1,18 @@
 //! Sicherung und Wiederherstellung (Konzept Abschn. 7).
 //!
 //! Gesichert wird, was nach einer Neuinstallation sonst fehlt: private (und
-//! öffentliche) OpenPGP-Schlüssel, lokale Entwürfe mit Anhängen, der
-//! Postausgang, das Adressbuch nur auf diesem Gerät, Labels, Regeln, Makros,
-//! Favoriten, Kontofarben, Ansichten ([`PLAIN`]) und die Anrufliste. Was
-//! außerhalb des Tresors liegt (Erscheinungsbild, Mitteilungen), reicht die
-//! App als `app` durch.
+//! öffentliche) OpenPGP-Schlüssel, der Postausgang, das Adressbuch nur auf
+//! diesem Gerät, Labels, Regeln, Makros, Favoriten, Kontofarben, Ansichten
+//! ([`PLAIN`]) und die Anrufliste. Was außerhalb des Tresors liegt
+//! (Erscheinungsbild, Mitteilungen), reicht die App als `app` durch.
 //!
-//! Nicht enthalten (Entscheidung des Inhabers, 2027-01-01): Konten,
-//! Kalender, Relay, Passwörter und Token aller Art sowie die Anmeldungen bei
+//! Nicht enthalten (Entscheidung des Inhabers, 2027-01-01): Konten, Kalender,
+//! Entwürfe, Relay, Passwörter und Token aller Art sowie die Anmeldungen bei
 //! Telefon, Chat und Meetling. Die Konten richtet der Nutzer oder das Relay
 //! zuerst wieder ein. Zu jedem Konto steht nur die Adresse in der Sicherung,
-//! um Schlüssel, Entwürfe, Regeln und Signatur wieder zuzuordnen. Fehlt es
-//! noch, wird das genannt; die Wiederherstellung lässt sich wiederholen und
-//! legt nichts doppelt an.
+//! um Schlüssel, Regeln und Signatur wieder zuzuordnen. Fehlt es noch, wird
+//! das genannt; die Wiederherstellung lässt sich wiederholen und legt nichts
+//! doppelt an.
 //!
 //! Regeln, Makros und Favoriten nennen Ordner mit ihrer lokalen Nummer. Die
 //! Sicherung enthält deshalb die Ordnerliste; beim Wiederherstellen werden
@@ -44,7 +43,7 @@ use crate::rules::{self, Action, Field, Rule};
 use crate::sip::{self, HistoryEntry};
 use crate::store;
 
-/// 1: mit Konten und Kalendern (weiter lesbar), 2: ohne sie.
+/// 1: mit Konten, Kalendern und Entwürfen (weiter lesbar), 2: ohne sie.
 const FORMAT: u32 = 2;
 const SECRET_KEY: &str = "backup_secret";
 const LAST_KEY: &str = "backup_last";
@@ -90,6 +89,8 @@ pub struct Contents {
     pub macros: usize,
     /// Termine im Kalender auf diesem Gerät, die nicht gesichert wurden.
     pub local_events: usize,
+    /// Entwürfe auf diesem Gerät, die nicht gesichert wurden.
+    pub local_drafts: usize,
     /// Adressen von Konten, die hier noch fehlen: Was an ihnen hängt, wurde
     /// nicht übernommen.
     pub missing_accounts: Vec<String>,
@@ -271,6 +272,7 @@ impl Manifest {
             macros: self.settings.as_ref().map_or(0, |s| s.macros.len()),
             settings: self.settings.is_some(),
             local_events: 0,
+            local_drafts: 0,
             missing_accounts: Vec::new(),
             not_restored: Vec::new(),
             skipped: 0,
@@ -442,61 +444,13 @@ fn export(
         })
         .collect();
 
-    let draft_rows = collect(
-        conn,
-        "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body, html,
-                encrypt, sign, protected, in_reply_to, refs, created, updated
-         FROM drafts
-         WHERE id NOT IN (SELECT draft_id FROM draft_origins WHERE changed = 0)
-         ORDER BY id",
-        |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                DraftRec {
-                    account_id: r.get(1)?,
-                    to: r.get(2)?,
-                    cc: r.get(3)?,
-                    bcc: r.get(4)?,
-                    subject: r.get(5)?,
-                    body: r.get(6)?,
-                    html: r.get(7)?,
-                    encrypt: r.get(8)?,
-                    sign: r.get(9)?,
-                    protected: r.get(10)?,
-                    in_reply_to: r.get(11)?,
-                    refs: r.get(12)?,
-                    created: r.get(13)?,
-                    updated: r.get(14)?,
-                    attachments: Vec::new(),
-                },
-            ))
-        },
+    // Entwürfe bleiben draußen; unveränderte Kopien vom Server zählen nicht.
+    let local_drafts: i64 = conn.query_row(
+        "SELECT count(*) FROM drafts
+         WHERE id NOT IN (SELECT draft_id FROM draft_origins WHERE changed = 0)",
+        [],
+        |r| r.get(0),
     )?;
-    let mut drafts = Vec::with_capacity(draft_rows.len());
-    for (id, mut d) in draft_rows {
-        let atts = collect(
-            conn,
-            &format!(
-                "SELECT name, mime, data FROM compose_attachments WHERE draft_id = {id} ORDER BY id"
-            ),
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    Zeroizing::new(r.get::<_, Vec<u8>>(2)?),
-                ))
-            },
-        )?;
-        d.attachments = atts
-            .iter()
-            .map(|(name, mime, data)| AttachmentRec {
-                name: name.clone(),
-                mime: mime.clone(),
-                data: blobs.put(data),
-            })
-            .collect();
-        drafts.push(d);
-    }
 
     // Postausgang: alles, was noch nicht angenommen wurde.
     let out_rows = collect(
@@ -610,7 +564,7 @@ fn export(
         created: now,
         accounts: Vec::new(),
         keys,
-        drafts,
+        drafts: Vec::new(),
         outbox,
         dav_accounts,
         collections,
@@ -618,6 +572,7 @@ fn export(
     };
     let contents = Contents {
         local_events,
+        local_drafts: local_drafts as usize,
         ..manifest.contents()
     };
     let json = Zeroizing::new(serde_json::to_vec(&manifest).map_err(|_| Error::BackupFormat)?);

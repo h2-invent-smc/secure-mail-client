@@ -19,6 +19,7 @@
   let missing = $state<string[]>([]);
   let accounts = $state<string[]>([]);
   let events = $state(0);
+  let drafts = $state(0);
 
   onMount(load);
 
@@ -37,6 +38,7 @@
     missing = [];
     accounts = [];
     events = 0;
+    drafts = 0;
     try {
       await action();
     } catch (e) {
@@ -76,6 +78,7 @@
       if (r.done && r.contents) {
         info = `Sicherung gespeichert: ${summary(r.contents)}.`;
         events = r.contents.localEvents;
+        drafts = r.contents.localDrafts;
       }
       await load();
     });
@@ -105,11 +108,11 @@
   <h2 id="sicherung-titel">Sicherung</h2>
   <p class="hint">
     Sichert für eine Neuinstallation: Regeln, Makros, Labels, Favoriten, Darstellung und weitere Einstellungen,
-    private Schlüssel, Entwürfe mit Anhängen, den Postausgang, das Adressbuch auf diesem Gerät und die Anrufliste.
+    private Schlüssel, den Postausgang, das Adressbuch auf diesem Gerät und die Anrufliste.
     Die Datei ist mit einem eigenen Wiederherstellungsgeheimnis verschlüsselt, nicht mit dem Master-Passwort.
   </p>
   <p class="hint" data-testid="sicherung-nicht-enthalten">
-    Nicht enthalten: Konten, Kalender, Relay, Passwörter und die Anmeldungen bei Telefon, Chat und Meetling. Das
+    Nicht enthalten: Konten, Kalender, Entwürfe, Relay, Passwörter und die Anmeldungen bei Telefon, Chat und Meetling. Das
     gilt auch für Termine im Kalender auf diesem Gerät und für Änderungen, die noch nicht beim Server sind.
   </p>
 
@@ -153,7 +156,7 @@
   {/if}
 
   <h3>Wiederherstellen</h3>
-  <p class="hint">Richte zuerst deine Konten wieder ein, damit Schlüssel, Entwürfe und Regeln zugeordnet werden. Vorhandene Daten werden nie überschrieben. Wiederhergestellte Sendeaufträge bleiben angehalten, bis du sie im Postausgang prüfst.</p>
+  <p class="hint">Richte zuerst deine Konten wieder ein, damit Schlüssel und Regeln zugeordnet werden. Vorhandene Daten werden nie überschrieben. Wiederhergestellte Sendeaufträge bleiben angehalten, bis du sie im Postausgang prüfst.</p>
   <form onsubmit={(e) => { e.preventDefault(); restore(); }}>
     <label>Wiederherstellungsgeheimnis
       <input
@@ -173,9 +176,12 @@
   {#if events > 0}
     <p class="warning" data-testid="termine-fehlen">Nicht gesichert: {events} {events === 1 ? "Termin" : "Termine"} im Kalender auf diesem Gerät. Nach einer Neuinstallation {events === 1 ? "ist er" : "sind sie"} weg.</p>
   {/if}
+  {#if drafts > 0}
+    <p class="warning" data-testid="entwuerfe-fehlen">Nicht gesichert: {drafts} {drafts === 1 ? "Entwurf" : "Entwürfe"} auf diesem Gerät. Sende oder kopiere, was du noch brauchst, bevor du die App neu installierst.</p>
+  {/if}
   {#if accounts.length > 0}
     <div class="warning" data-testid="konten-fehlen">
-      <p>Diese Konten fehlen hier noch. Richte sie ein und stelle die Sicherung danach noch einmal wieder her, dann kommen auch ihre Schlüssel, Entwürfe und Regeln. Nichts wird doppelt angelegt.</p>
+      <p>Diese Konten fehlen hier noch. Richte sie ein und stelle die Sicherung danach noch einmal wieder her, dann kommen auch ihre Schlüssel und Regeln. Nichts wird doppelt angelegt.</p>
       <ul>{#each accounts as a, i (i)}<li>{a}</li>{/each}</ul>
     </div>
   {/if}

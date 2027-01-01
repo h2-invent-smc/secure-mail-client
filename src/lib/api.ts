@@ -60,6 +60,8 @@ export interface BackupContents {
   settings: boolean;
   /** Termine im Kalender auf diesem Gerät, die nicht gesichert wurden. */
   localEvents: number;
+  /** Entwürfe auf diesem Gerät, die nicht gesichert wurden. */
+  localDrafts: number;
   /** Adressen von Konten, die noch fehlen. */
   missingAccounts: string[];
   /** Namen von Einträgen, die nicht übernommen werden konnten. */

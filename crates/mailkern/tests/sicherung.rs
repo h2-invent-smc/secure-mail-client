@@ -203,8 +203,7 @@ fn sichern_zuruecksetzen_wiederherstellen() {
         backup::Contents {
             accounts: 0,
             keys: 2,
-            drafts: 1,
-            attachments: 1,
+            local_drafts: 1,
             outbox: 1,
             dav_items: 1, // Kontakt auf diesem Gerät
             local_events: 1,
@@ -241,7 +240,7 @@ fn sichern_zuruecksetzen_wiederherstellen() {
     assert!(r.missing_accounts.is_empty());
     assert_eq!(
         (r.keys, r.drafts, r.attachments, r.outbox, r.dav_items),
-        (1, 1, 1, 1, 0)
+        (1, 0, 0, 1, 0)
     );
     assert_eq!(
         neu.run(|c| account::signature(c, &k.id)).unwrap(),
@@ -254,13 +253,12 @@ fn sichern_zuruecksetzen_wiederherstellen() {
         keys.iter()
             .any(|x| x.secret && x.account_id.as_deref() == Some(k.id.as_str()))
     );
-    // Entwurf mit Anhang.
-    let ds = neu.run(|c| drafts::list(c, &k.id)).unwrap();
-    assert_eq!(ds.len(), 1);
-    let d = neu.run(|c| drafts::get(c, &k.id, ds[0].id)).unwrap();
-    assert_eq!(d.data.body, "Geheimer Entwurfstext");
-    assert_eq!(d.attachments.len(), 1);
-    assert_eq!(d.attachments[0].name, "Plan.pdf");
+    // Entwürfe gehören nicht zur Sicherung, auch nicht ihre Anhänge.
+    assert!(neu.run(|c| drafts::list(c, &k.id)).unwrap().is_empty());
+    let klar = tresor::backup::open(&secret, &file).unwrap();
+    for verboten in [&b"Geheimer Entwurfstext"[..], b"Plan.pdf", b"%PDF-1.4"] {
+        assert!(!klar.windows(verboten.len()).any(|w| w == verboten));
+    }
     // Sendeauftrag bleibt angehalten: nicht in der Warteschlange.
     let out = neu.run(|c| send::list(c, &k.id)).unwrap();
     assert_eq!(out.len(), 1);
@@ -291,8 +289,7 @@ fn sichern_zuruecksetzen_wiederherstellen() {
         (r2.accounts, r2.keys, r2.drafts, r2.outbox, r2.dav_items),
         (0, 0, 0, 0, 0)
     );
-    assert!(r2.skipped >= 5);
-    assert_eq!(neu.run(|c| drafts::list(c, &k.id)).unwrap().len(), 1);
+    assert!(r2.skipped >= 4);
     assert_eq!(neu.run(|c| send::list(c, &k.id)).unwrap().len(), 1);
 }
 
@@ -307,7 +304,7 @@ fn vorhandenes_konto_wird_zugeordnet() {
     let r = neu.run(|c| restore(c, &secret, &file, NOW)).unwrap();
     assert_eq!(r.accounts, 0);
     assert_eq!(neu.run(|c| account::list(c)).unwrap().len(), 1);
-    assert_eq!(neu.run(|c| drafts::list(c, &k.id)).unwrap().len(), 1);
+    assert_eq!(neu.run(|c| send::list(c, &k.id)).unwrap().len(), 1);
 }
 
 #[test]
@@ -652,7 +649,9 @@ fn sicherung_aus_aelterer_fassung() {
             "account_id": "0123456789abcdef0123456789abcdef", "to": "", "cc": "", "bcc": "",
             "subject": "Alt", "body": "Text", "html": null, "encrypt": true, "sign": true,
             "protected": false, "in_reply_to": null, "refs": "", "created": NOW, "updated": NOW,
-            "attachments": []
+            "attachments": [{
+                "name": "Plan.pdf", "mime": "application/pdf", "data": { "off": 0, "len": 8 }
+            }]
         }],
         "accounts": [{
             "id": "0123456789abcdef0123456789abcdef", "name": "Alice",
@@ -678,6 +677,7 @@ fn sicherung_aus_aelterer_fassung() {
     .to_string();
     let mut klar = (json.len() as u32).to_le_bytes().to_vec();
     klar.extend_from_slice(json.as_bytes());
+    klar.extend_from_slice(b"%PDF-1.4");
     let file = tresor::backup::seal(&secret, &klar).unwrap();
     let (_t, neu) = tresor();
     let r = neu.run(|c| restore(c, &secret, &file, NOW)).unwrap();
@@ -685,6 +685,12 @@ fn sicherung_aus_aelterer_fassung() {
         (r.accounts, r.drafts, r.dav_items, r.settings),
         (1, 1, 1, false)
     );
+    // Entwürfe mit Anhang aus älteren Sicherungen kommen weiter zurück.
+    let id = "0123456789abcdef0123456789abcdef";
+    let ds = neu.run(|c| drafts::list(c, id)).unwrap();
+    let d = neu.run(|c| drafts::get(c, id, ds[0].id)).unwrap();
+    assert_eq!(d.data.body, "Text");
+    assert_eq!(d.attachments[0].name, "Plan.pdf");
     // Gleiche Kennung: Passwörter im Schlüsselbund passen wieder.
     assert_eq!(
         neu.run(|c| account::list(c)).unwrap()[0].id,

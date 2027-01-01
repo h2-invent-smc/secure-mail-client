@@ -240,12 +240,13 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 
 - Enthalten sind auch Regeln und Makros mit ihren Texten und Adressen sowie die Anrufliste. Wer Datei und
   Wiederherstellungsgeheimnis hat, liest sie.
-- Nicht enthalten: Konten (nur die Adresse zur Zuordnung, Signatur und Ordnernamen), Kalender, Relay,
-  Passwörter, Token, das Wiederherstellungsgeheimnis und die Anmeldungen bei Telefon, Chat und Meetling.
+- Nicht enthalten: Konten (nur die Adresse zur Zuordnung, Signatur und Ordnernamen), Kalender,
+  Entwürfe, Relay, Passwörter, Token, das Wiederherstellungsgeheimnis und die Anmeldungen bei Telefon, Chat und Meetling.
   Einfache Einstellungen kommen nur über eine feste Liste hinein und heraus (`PLAIN` in
   `crates/mailkern/src/backup.rs`).
-- Termine im Kalender auf diesem Gerät und Kalender- oder Kontaktänderungen, die noch nicht beim Server
-  sind, gehen bei einer Neuinstallation verloren. Nach dem Sichern nennt die App die Zahl der Termine.
+- Entwürfe auf diesem Gerät, Termine im Kalender auf diesem Gerät und Kalender- oder Kontaktänderungen,
+  die noch nicht beim Server sind, gehen bei einer Neuinstallation verloren. Nach dem Sichern nennt die
+  App die Zahl der Entwürfe und Termine.
 - Private Schlüssel kommen erst zurück, wenn das Konto mit derselben Adresse wieder eingerichtet ist.
 - Regeln und Makros durchlaufen beim Wiederherstellen dieselbe Prüfung wie beim Speichern. Der erste
   Abgleich danach gilt als erster: Regeln laufen nicht über vorhandene Nachrichten.

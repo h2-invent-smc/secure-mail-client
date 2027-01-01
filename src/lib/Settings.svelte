@@ -221,7 +221,7 @@
 
           <section class="card">
             <h2>Master-Passwort ändern</h2>
-            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen; mit einer Sicherung bleiben Schlüssel und Entwürfe trotzdem erhalten.</p>
+            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen; mit einer Sicherung bleiben private Schlüssel und Einstellungen trotzdem erhalten.</p>
             <form onsubmit={(e) => { e.preventDefault(); changePassword(); }}>
               <label>Aktuelles Passwort
                 <input type="password" autocomplete="current-password" bind:value={oldPassword} required />
