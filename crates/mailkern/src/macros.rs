@@ -197,6 +197,29 @@ pub fn save(conn: &Connection, m: Macro) -> Result<Macro> {
     Ok(m)
 }
 
+/// Nimmt ein Makro aus einer Sicherung auf; Ordner müssen schon auf diesen
+/// Tresor umgeschrieben sein. `false`: Das Makro gibt es schon (gleiche
+/// Kennung oder gleicher Inhalt), es bleibt unverändert.
+pub(crate) fn restore(conn: &Connection, m: Macro) -> Result<bool> {
+    let mut all = list(conn)?;
+    if all
+        .iter()
+        .any(|x| x.id == m.id || (x.name == m.name && x.steps == m.steps))
+    {
+        return Ok(false);
+    }
+    let mut m = checked(conn, m)?;
+    if all.len() >= MAX_MACROS {
+        return Err(invalid("Zu viele Makros (höchstens 50)"));
+    }
+    if !crate::account::valid_id(&m.id) {
+        m.id = crate::account::new_id();
+    }
+    all.push(m);
+    put(conn, &all)?;
+    Ok(true)
+}
+
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     let mut all = list(conn)?;
     let n = all.len();

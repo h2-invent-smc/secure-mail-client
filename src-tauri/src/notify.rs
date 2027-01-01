@@ -828,12 +828,17 @@ pub fn notify_preferences_set(
     if !unlocked(&state) {
         return Err(tresor::Error::Locked.to_string());
     }
+    set_prefs(&app, prefs)
+}
+
+pub(crate) fn set_prefs(app: &AppHandle, prefs: NotifyPrefs) -> CmdResult<NotifyPrefs> {
     let prefs = prefs.sanitized();
-    let dir = config_dir(&app).ok_or("Konfigurationsordner nicht verfügbar.")?;
+    let dir = config_dir(app).ok_or("Konfigurationsordner nicht verfügbar.")?;
     write_json(&dir, PREFS_FILE, &prefs)
         .map_err(|_| "Einstellung kann nicht gespeichert werden.".to_owned())?;
+    let state = app.state::<Arc<AppState>>();
     state.notify.lock().prefs = prefs.clone();
-    refresh(&app);
+    refresh(app);
     Ok(prefs)
 }
 

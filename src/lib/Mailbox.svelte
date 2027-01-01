@@ -1284,11 +1284,25 @@
         accounts = next;
       });
     window.addEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
+    // Sicherung wiederhergestellt: alles neu laden, was sie ändern kann.
+    const restored = () => {
+      void loadHtmlDefault();
+      void loadFlagColor();
+      void loadReadAfter();
+      void loadConversation();
+      void guard(async () => {
+        await loadExtras();
+        await Promise.all([loadLabels(), loadMacros()]);
+      });
+      accountsChanged();
+    };
+    window.addEventListener(api.RESTORED, restored);
     const macrosChanged = () => void loadMacros();
     window.addEventListener(api.MACROS_CHANGED, macrosChanged);
     return () => {
       window.removeEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
       window.removeEventListener(api.MACROS_CHANGED, macrosChanged);
+      window.removeEventListener(api.RESTORED, restored);
       dwell.cancel();
       void unlisten.then((f) => f());
     };

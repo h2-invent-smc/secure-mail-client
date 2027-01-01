@@ -173,6 +173,16 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Schlüssel** je Konto erzeugen, importieren, exportieren (privat nur mit Passphrase) und veröffentlichen; Autocrypt-Angebote werden erst nach Prüfung übernommen.
 - **Hell und dunkel**, folgt auf Wunsch dem System.
 
+### Sicherung und Neuinstallation
+
+![Einstellungen, Reiter Sicherheit, Karte „Sicherung“: Umfang, was nicht enthalten ist, und die Meldung nach dem Wiederherstellen mit Labels, Regeln und Makros](docs/bilder/sicherung.png)
+
+Unter **Einstellungen → Sicherheit → Sicherung** erstellst du eine verschlüsselte Datei für eine Neuinstallation.
+
+- **Enthalten:** Regeln, Makros, Labels, Favoriten, Kontofarben und Signaturen, Darstellung, Mitteilungen und weitere Einstellungen, private Schlüssel, Entwürfe, Postausgang, Adressbuch auf dem Gerät und Anrufliste.
+- **Nicht enthalten:** Konten, Kalender (auch der auf dem Gerät), Relay, Passwörter sowie die Anmeldungen bei Telefon, Chat und Meetling.
+- **Wiederherstellen:** Erst die Konten einrichten, selbst oder über den Relay, dann die Sicherung öffnen. Zugeordnet wird über die E-Mail-Adresse. Fehlt noch ein Konto, nennt die App es; nach dem Einrichten stellst du die Sicherung einfach noch einmal wieder her. Vorhandenes wird nie überschrieben.
+
 ## Grundsätze
 
 - **Nichts im Klartext auf der Platte.** Mails, Termine, Kontakte, Suchindex und PGP-Schlüssel liegen in einer SQLCipher-Datenbank (AES-256).
@@ -184,7 +194,7 @@ Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren,
 - **Lokale Suche** über Betreff, Absender, Empfänger und Text, im Ordner, im Konto oder über alle Konten. Verschlüsselte Nachrichten sind nur über Absender und Empfänger auffindbar, außer du schaltest ihre Durchsuchbarkeit bewusst ein. Die Suche auf dem Server nennt vorher das Zielkonto.
 - **Mitteilungen** bei neuen Mails (sofort per IMAP IDLE) und Terminerinnerungen; gesperrt nur mit Konto- bzw. Kalendername.
 - **Relay (optional):** Alle Verbindungen außer dem Telefon können über einen eigenen [secure-mail-relay](https://github.com/h2-invent-smc/secure-mail-relay) laufen. Die TLS-Verbindung endet erst am Zielserver; der Relay sieht keine Inhalte. Er kann Konten verschlüsselt ausliefern und ein Remote-Wipe anweisen.
-- **Sicherung** in einer separat verschlüsselten Datei mit eigenem Wiederherstellungsgeheimnis.
+- **Sicherung** in einer separat verschlüsselten Datei mit eigenem Wiederherstellungsgeheimnis ([Umfang](#sicherung-und-neuinstallation)).
 - **Oberfläche** nach den Vorgaben in `AGENTS.md` Abschnitt 12.
 
 ## Technik

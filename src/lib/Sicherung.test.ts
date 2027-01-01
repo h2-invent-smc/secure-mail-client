@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const inhalt = { accounts: 0, keys: 2, drafts: 1, attachments: 1, outbox: 1, davItems: 0, skipped: 3 };
+const inhalt = { accounts: 0, keys: 2, drafts: 1, attachments: 1, outbox: 1, davItems: 0, labels: 4, rules: 2, macros: 1, settings: true, localEvents: 0, missingAccounts: [] as string[], notRestored: [] as string[], skipped: 3 };
 
 vi.mock("./api", async (orig) => {
   const real = await orig<typeof import("./api")>();
@@ -71,6 +71,40 @@ describe("Sicherung", () => {
     expect((s).textContent).toContain("3 schon vorhandene Einträge");
     expect((s).textContent).toContain("Sendeaufträge sind angehalten");
     expect((screen.getByTestId("geheimnis-eingabe") as HTMLInputElement).value).toBe("");
+  });
+
+  it("Regeln, Makros, Labels, Darstellung: gemeldet und sofort neu geladen", async () => {
+    vi.mocked(api.backupStatus).mockResolvedValue({ hasSecret: true, lastBackup: null });
+    vi.mocked(api.uiPreferencesGet).mockResolvedValue({ theme: "dark", listWidth: 420, readerCollapsed: false, navigation: "list" });
+    const neu = vi.fn();
+    window.addEventListener(api.RESTORED, neu);
+    render(BackupSettings);
+    expect((await screen.findByTestId("sicherung-nicht-enthalten")).textContent).toContain("Konten, Kalender, Relay, Passwörter und die Anmeldungen bei Telefon, Chat");
+    await fireEvent.input(screen.getByTestId("geheimnis-eingabe"), { target: { value: "abcd" } });
+    await fireEvent.click(screen.getByTestId("wiederherstellen"));
+    expect((await screen.findByRole("status")).textContent).toContain("4 Labels, 2 Regeln, 1 Makros, Einstellungen und Darstellung");
+    await waitFor(() => expect(neu).toHaveBeenCalledTimes(1));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(screen.queryByTestId("nicht-uebernommen")).toBeNull();
+    expect(screen.queryByTestId("konten-fehlen")).toBeNull();
+    window.removeEventListener(api.RESTORED, neu);
+  });
+
+  it("Nicht Übernommenes, fehlende Konten und nicht gesicherte Termine werden genannt", async () => {
+    vi.mocked(api.backupStatus).mockResolvedValue({ hasSecret: true, lastBackup: null });
+    vi.mocked(api.backupRestore).mockResolvedValueOnce({
+      done: true,
+      contents: { ...inhalt, missingAccounts: ["alice@example.org"], notRestored: ["Regel „Rechnungen“"] },
+    });
+    render(BackupSettings);
+    await fireEvent.input(await screen.findByTestId("geheimnis-eingabe"), { target: { value: "abcd" } });
+    await fireEvent.click(screen.getByTestId("wiederherstellen"));
+    expect((await screen.findByTestId("nicht-uebernommen")).textContent).toContain("Regel „Rechnungen“");
+    expect(screen.getByTestId("konten-fehlen").textContent).toContain("alice@example.org");
+    vi.mocked(api.backupCreate).mockResolvedValueOnce({ done: true, contents: { ...inhalt, localEvents: 3 } });
+    await fireEvent.click(screen.getByTestId("sicherung-erstellen"));
+    expect((await screen.findByTestId("termine-fehlen")).textContent).toContain("3 Termine im Kalender auf diesem Gerät");
+    expect(screen.queryByTestId("konten-fehlen")).toBeNull();
   });
 
   it("Falsches Geheimnis: Fehlermeldung, Eingabe bleibt", async () => {

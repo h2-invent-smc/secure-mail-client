@@ -7,6 +7,7 @@
   import { onMount } from "svelte";
   import * as api from "./api";
   import { fullDate } from "./format";
+  import { prefs } from "./prefs.svelte";
 
   let status = $state<api.BackupStatus | null>(null);
   let shownSecret = $state("");
@@ -15,6 +16,9 @@
   let busy = $state(false);
   let error = $state("");
   let info = $state("");
+  let missing = $state<string[]>([]);
+  let accounts = $state<string[]>([]);
+  let events = $state(0);
 
   onMount(load);
 
@@ -30,6 +34,9 @@
     busy = true;
     error = "";
     info = "";
+    missing = [];
+    accounts = [];
+    events = 0;
     try {
       await action();
     } catch (e) {
@@ -47,12 +54,13 @@
       [c.outbox, "Sendeaufträge"],
       [c.davItems, "Kalender-/Kontakteinträge"],
       [c.accounts, "Konten"],
+      [c.labels, "Labels"],
+      [c.rules, "Regeln"],
+      [c.macros, "Makros"],
     ] as const;
-    const text = parts
-      .filter(([n]) => n > 0)
-      .map(([n, l]) => `${n} ${l}`)
-      .join(", ");
-    return text || "keine neuen Einträge";
+    const text = parts.filter(([n]) => n > 0).map(([n, l]) => `${n} ${l}`);
+    if (c.settings) text.push("Einstellungen und Darstellung");
+    return text.join(", ") || "keine neuen Einträge";
   }
 
   const newSecret = () =>
@@ -65,7 +73,10 @@
   const create = () =>
     run(async () => {
       const r = await api.backupCreate();
-      if (r.done && r.contents) info = `Sicherung gespeichert: ${summary(r.contents)}.`;
+      if (r.done && r.contents) {
+        info = `Sicherung gespeichert: ${summary(r.contents)}.`;
+        events = r.contents.localEvents;
+      }
       await load();
     });
 
@@ -78,7 +89,11 @@
             `Wiederhergestellt: ${summary(r.contents)}.` +
             (r.contents.skipped > 0 ? ` ${r.contents.skipped} schon vorhandene Einträge blieben unverändert.` : "") +
             (r.contents.outbox > 0 ? " Sendeaufträge sind angehalten: bitte im Postausgang prüfen und erst dann erneut senden." : "");
+          missing = r.contents.notRestored;
+          accounts = r.contents.missingAccounts;
           restoreSecret = "";
+          await prefs.load();
+          window.dispatchEvent(new Event(api.RESTORED));
         }
       } finally {
         await load();
@@ -89,10 +104,13 @@
 <div class="sicherung">
   <h2 id="sicherung-titel">Sicherung</h2>
   <p class="hint">
-    Sichert, was es nur auf diesem Gerät gibt: private Schlüssel, Entwürfe mit Anhängen, den Postausgang,
-    Kalender und Adressbuch auf diesem Gerät sowie noch nicht übertragene Änderungen und Konflikte. Dazu die
-    Kontoeinstellungen ohne Passwörter. Nachrichten bleiben auf dem Server. Die Datei ist mit einem eigenen
-    Wiederherstellungsgeheimnis verschlüsselt, nicht mit dem Master-Passwort.
+    Sichert für eine Neuinstallation: Regeln, Makros, Labels, Favoriten, Darstellung und weitere Einstellungen,
+    private Schlüssel, Entwürfe mit Anhängen, den Postausgang, das Adressbuch auf diesem Gerät und die Anrufliste.
+    Die Datei ist mit einem eigenen Wiederherstellungsgeheimnis verschlüsselt, nicht mit dem Master-Passwort.
+  </p>
+  <p class="hint" data-testid="sicherung-nicht-enthalten">
+    Nicht enthalten: Konten, Kalender, Relay, Passwörter und die Anmeldungen bei Telefon, Chat und Meetling. Das
+    gilt auch für Termine im Kalender auf diesem Gerät und für Änderungen, die noch nicht beim Server sind.
   </p>
 
   {#if shownSecret}
@@ -135,7 +153,7 @@
   {/if}
 
   <h3>Wiederherstellen</h3>
-  <p class="hint">Vorhandene Daten werden nie überschrieben. Wiederhergestellte Sendeaufträge bleiben angehalten, bis du sie im Postausgang prüfst.</p>
+  <p class="hint">Richte zuerst deine Konten wieder ein, damit Schlüssel, Entwürfe und Regeln zugeordnet werden. Vorhandene Daten werden nie überschrieben. Wiederhergestellte Sendeaufträge bleiben angehalten, bis du sie im Postausgang prüfst.</p>
   <form onsubmit={(e) => { e.preventDefault(); restore(); }}>
     <label>Wiederherstellungsgeheimnis
       <input
@@ -152,6 +170,21 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if info}<p class="info" role="status">{info}</p>{/if}
+  {#if events > 0}
+    <p class="warning" data-testid="termine-fehlen">Nicht gesichert: {events} {events === 1 ? "Termin" : "Termine"} im Kalender auf diesem Gerät. Nach einer Neuinstallation {events === 1 ? "ist er" : "sind sie"} weg.</p>
+  {/if}
+  {#if accounts.length > 0}
+    <div class="warning" data-testid="konten-fehlen">
+      <p>Diese Konten fehlen hier noch. Richte sie ein und stelle die Sicherung danach noch einmal wieder her, dann kommen auch ihre Schlüssel, Entwürfe und Regeln. Nichts wird doppelt angelegt.</p>
+      <ul>{#each accounts as a, i (i)}<li>{a}</li>{/each}</ul>
+    </div>
+  {/if}
+  {#if missing.length > 0}
+    <div class="warning" data-testid="nicht-uebernommen">
+      <p>Nicht übernommen, weil zum Beispiel ein Konto oder Ordner fehlt:</p>
+      <ul>{#each missing as m, i (i)}<li>{m}</li>{/each}</ul>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -177,6 +210,10 @@
   }
   .warning p {
     margin: 0 0 var(--sp-2);
+  }
+  ul {
+    margin: 0;
+    padding-left: var(--sp-5);
   }
   .secret {
     display: block;

@@ -53,6 +53,17 @@ export interface BackupContents {
   attachments: number;
   outbox: number;
   davItems: number;
+  labels: number;
+  rules: number;
+  macros: number;
+  /** Einstellungen und Ansichten sind enthalten. */
+  settings: boolean;
+  /** Termine im Kalender auf diesem Gerät, die nicht gesichert wurden. */
+  localEvents: number;
+  /** Adressen von Konten, die noch fehlen. */
+  missingAccounts: string[];
+  /** Namen von Einträgen, die nicht übernommen werden konnten. */
+  notRestored: string[];
   skipped: number;
 }
 
@@ -165,6 +176,8 @@ export const aliasDelete = (accountId: string, id: number) => invoke<void>("alia
 export const sendersList = () => invoke<Senders>("senders_list");
 /** Ereignis im Fenster, wenn sich Konten oder ihre Reihenfolge ändern. */
 export const ACCOUNTS_CHANGED = "smc:accounts";
+/** Ereignis im Fenster, nachdem eine Sicherung wiederhergestellt wurde. */
+export const RESTORED = "smc:restored";
 /** Ändert ein Konto. `password` nur bei neuem Passwort oder geändertem Server, Port oder Benutzernamen. */
 export const updateAccount = (id: string, input: AccountInput, password: string | null) =>
   invoke<Account>("update_account", { id, input, password });

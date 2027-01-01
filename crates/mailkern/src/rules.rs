@@ -352,6 +352,33 @@ pub fn save(conn: &Connection, mut r: Rule) -> Result<Rule> {
     Ok(r)
 }
 
+/// Nimmt eine Regel aus einer Sicherung auf; Konten und Ordner müssen schon
+/// auf diesen Tresor umgeschrieben sein. `false`: Die Regel gibt es schon
+/// (gleiche Kennung oder gleicher Inhalt), sie bleibt unverändert.
+pub(crate) fn restore(conn: &Connection, mut r: Rule) -> Result<bool> {
+    r.normalize();
+    let mut all = list(conn)?;
+    if all.iter().any(|x| {
+        x.id == r.id
+            || Rule {
+                id: r.id.clone(),
+                ..x.clone()
+            } == r
+    }) {
+        return Ok(false);
+    }
+    validate(conn, &r)?;
+    if all.len() >= MAX_RULES {
+        return Err(invalid("Zu viele Regeln (höchstens 100)"));
+    }
+    if !crate::account::valid_id(&r.id) {
+        r.id = crate::account::new_id();
+    }
+    all.push(r);
+    put_json(conn, RULES, &all)?;
+    Ok(true)
+}
+
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     let mut all = list(conn)?;
     let n = all.len();
