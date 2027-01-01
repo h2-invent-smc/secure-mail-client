@@ -39,6 +39,42 @@ STORES = {
 }
 
 
+# Das SDK verwirft die Meldung über den ersten Abschnitt eines gerade geöffneten
+# Threads, wenn vor dessen erster Nachricht ein Schlüssel eintrifft
+# (`ThreadEventCache::replace_in_memory_utds`). Ohne ihn scheitert jedes
+# weitere Schreiben, und der Thread zeigt bis zum Neustart nichts Neues.
+# Entfällt, sobald das SDK den Abschnitt selbst meldet.
+FIRST_CHUNK = """
+/// Legt den ersten, leeren Abschnitt an, wenn `updates` auf ihm aufbaut und vom
+/// Verlauf noch nichts gespeichert ist: Das SDK lässt ihn unter Umständen aus.
+fn restore_first_chunk(
+    txn: &Transaction<'_>,
+    linked_chunk_id: &Key,
+    updates: &[Update<Event, Gap>],
+) -> rusqlite::Result<()> {
+    let base = match updates.first() {
+        Some(Update::NewItemsChunk { previous, .. } | Update::NewGapChunk { previous, .. }) => {
+            *previous
+        }
+        Some(Update::PushItems { at, .. }) => Some(at.chunk_identifier()),
+        _ => None,
+    };
+    if base.is_none_or(|id| id.index() != 0) {
+        return Ok(());
+    }
+    let stored: bool = txn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ?)",
+        (linked_chunk_id,),
+        |row| row.get(0),
+    )?;
+    if stored {
+        return Ok(());
+    }
+    insert_chunk(txn, linked_chunk_id, None, 0, None, CHUNK_TYPE_EVENT_TYPE_STRING)
+}
+"""
+
+
 def rename(sql, prefix, tables):
     names = "|".join(sorted(tables.split(), key=len, reverse=True))
     out = re.sub(
@@ -286,6 +322,13 @@ def convert(name):
 
     if name == "event_cache":
         code = code.replace('!(%event_id, "Trying', '!("Trying')
+        code = swap(
+            code,
+            "            for update in updates {\n                match update {\n                    Update::NewItemsChunk",
+            "            restore_first_chunk(txn, &hashed_linked_chunk_id, &updates)?;\n"
+            "            for update in updates {\n                match update {\n                    Update::NewItemsChunk",
+        )
+        code = code.rstrip() + "\n" + FIRST_CHUNK
     if name == "state":
         code, n = re.subn(r"\n +\?room_id,(?=\n)", "", code)
         if n != 1:

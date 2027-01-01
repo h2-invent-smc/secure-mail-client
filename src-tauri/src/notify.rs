@@ -686,7 +686,7 @@ fn spawn_dispatcher(app: AppHandle, mut rx: mpsc::UnboundedReceiver<(String, boo
                 let app2 = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let st = app2.state::<Arc<AppState>>();
-                    let _ = crate::mail::run_sync(&app2, &st, &account).await;
+                    crate::mail::sync_news(&app2, &st, &account).await;
                 });
             }
         }

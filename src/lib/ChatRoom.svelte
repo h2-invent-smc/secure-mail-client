@@ -2,6 +2,7 @@
   // Ein Raum: Kopf, Verlauf und Eingabe. Nachrichten sind fremder Text und
   // erscheinen nur als Text, nie als HTML.
   import { onDestroy, tick, untrack } from "svelte";
+  import { chatReads } from "./chatReads.svelte";
   import * as api from "./api";
   import ChatActions from "./ChatActions.svelte";
   import ChatAvatar from "./ChatAvatar.svelte";
@@ -220,6 +221,18 @@
     else if (!ended && !started && scroller.scrollTop < EDGE * 3) void more();
   }
 
+  // Der Anfang des Verlaufs kann vor der Antwort auf das Öffnen da sein. Füllt
+  // er das Fenster nicht, kann auch niemand scrollen: dann hier nachladen.
+  $effect(() => {
+    if (!store.loading) untrack(fill);
+  });
+  // Nach einer Lücke, z. B. ohne Netz, beginnt der Verlauf wieder am Ende.
+  let whole = false;
+  $effect.pre(() => {
+    if (whole && !started) ended = false;
+    whole = started;
+  });
+
   async function more(again = true): Promise<boolean> {
     older = true;
     const ok = await store.act(async (r) => (ended = await api.chatRoomOlder(r)));
@@ -243,8 +256,10 @@
   function seen() {
     if (at || thread || reading || !below || !document.hasFocus() || !(room.unread || room.mentioned) || !items.length) return;
     reading = true;
+    const time = room.time;
     void api
       .chatRoomRead(id)
+      .then(() => chatReads.add(id, time))
       .catch(() => {})
       .finally(() => (reading = false));
   }
@@ -438,7 +453,7 @@
   }
 </script>
 
-<svelte:window onfocus={seen} onpointerdown={outside} />
+<svelte:window onfocus={seen} onresize={fill} onpointerdown={outside} />
 
 <section class="room" aria-label={room.name}>
   <header data-tauri-drag-region>

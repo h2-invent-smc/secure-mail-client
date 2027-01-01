@@ -4,8 +4,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+let ungelesen = 0;
 const ordner = [
-  { id: 1, name: "INBOX", displayName: "INBOX", delimiter: "/", specialUse: "inbox", selectable: true, total: 4, unread: 0 },
+  { id: 1, name: "INBOX", displayName: "INBOX", delimiter: "/", specialUse: "inbox", selectable: true, total: 4, get unread() { return ungelesen; } },
   { id: 3, name: "Trash", displayName: "Trash", delimiter: "/", specialUse: "trash", selectable: true, total: 0, unread: 0 },
 ];
 const zeile = (id: number, subject: string) => ({
@@ -31,7 +32,7 @@ vi.mock("./api", async (orig) => {
         smtpHost: "smtp.example.org", smtpPort: 465, smtpSecurity: "tls",
       },
     ]),
-    listFolders: vi.fn(async () => ordner),
+    listFolders: vi.fn(async () => ordner.map((o) => ({ ...o }))),
     listMessages: vi.fn(async (_a: string, f: number) => (f === 1 ? zeilen : [])),
     mailSyncInfo: vi.fn(async () => []),
     syncSoon: vi.fn(async () => {}),
@@ -66,6 +67,7 @@ import * as api from "./api";
 import Contacts from "./Contacts.svelte";
 import { nextAfterRemoval } from "./format";
 import Mailbox from "./Mailbox.svelte";
+import { navigation } from "./navigation.svelte";
 
 const row = (text: string) => screen.getByText(text).closest('[role="option"]') as HTMLElement;
 const selected = () => [...document.querySelectorAll('[role="option"][aria-selected="true"]')].map((e) => e.textContent?.trim() ?? "");
@@ -197,5 +199,25 @@ describe("Feature 45: Tooltip an den Symbolen", () => {
     expect(w.title).toBe("Weitergeleitet");
     expect(b.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("beantwortet");
     expect(w.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("weitergeleitet");
+  });
+});
+
+describe("Zahl am Bereich Mail", () => {
+  it.each([["eine", [10]], ["mehrere", [10, 11]]])("stimmt nach dem Löschen (%s), auch wenn die nächste Nachricht noch lädt", async (_n, ids) => {
+    ungelesen = 4;
+    render(Mailbox);
+    await fireEvent.click(await screen.findByText("Eins"));
+    if (ids.length > 1) await fireEvent.click(row("Zwei"), { ctrlKey: true });
+    await waitFor(() => expect(navigation.mail).toBe(4));
+    vi.mocked(api.readMessage).mockReturnValue(new Promise(() => {}));
+    vi.mocked(api.deleteMessages).mockImplementationOnce(async () => {
+      ungelesen = 4 - ids.length;
+      return "done" as never;
+    });
+    await fireEvent.keyDown(row("Eins"), { key: "Delete" });
+    await waitFor(() => expect(navigation.mail).toBe(4 - ids.length));
+    expect(screen.queryByText("Eins")).toBeNull();
+    ungelesen = 0;
+    vi.mocked(api.readMessage).mockImplementation(async () => ({ state: "loading" }) as never);
   });
 });

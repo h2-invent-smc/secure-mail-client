@@ -68,6 +68,7 @@ vi.mock("./api", async (orig) => ({
 }));
 
 import * as api from "./api";
+import { chatReads } from "./chatReads.svelte";
 import Chat from "./Chat.svelte";
 import { messageMarkdown } from "./chatMarkdown";
 import { applyChanges } from "./chatRooms.svelte";
@@ -142,6 +143,7 @@ const tickFor = async (items: api.ChatItem[]) => {
 };
 
 beforeEach(() => {
+  chatReads.clear();
   vi.clearAllMocks();
   onRooms = onItems = undefined;
   chat.view = { enabled: true, account: true, connection: { state: "online" } };
@@ -226,6 +228,26 @@ describe("Verlauf", () => {
     expect(api.chatRoomOlder).toHaveBeenCalledTimes(2);
   });
 
+  it("lädt Älteres auch, wenn der Verlauf vor dem Ende des Öffnens da ist", async () => {
+    let opened!: () => void;
+    vi.mocked(api.chatRoomOpen).mockImplementation((_, _at, cb) => ((onItems = cb), new Promise<void>((r) => (opened = r))));
+    await openTeam([msg("1", "Hallo")]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.chatRoomOlder).not.toHaveBeenCalled();
+    opened();
+    await waitFor(() => expect(api.chatRoomOlder).toHaveBeenCalledTimes(1));
+  });
+
+  it("lädt nach einer Lücke wieder Älteres", async () => {
+    await openTeam([msg("1", "Hallo")]);
+    await waitFor(() => expect(api.chatRoomOlder).toHaveBeenCalledTimes(1));
+    onItems!([{ op: "reset", items: [{ kind: "start", key: "s" }, msg("1", "Hallo")] }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.chatRoomOlder).toHaveBeenCalledTimes(1);
+    onItems!([{ op: "reset", items: [msg("9", "Nach der Lücke")] }]);
+    await waitFor(() => expect(api.chatRoomOlder).toHaveBeenCalledTimes(2));
+  });
+
   it("gelesen nur mit Fenster im Vordergrund", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     await openTeam();
@@ -233,6 +255,17 @@ describe("Verlauf", () => {
     vi.mocked(document.hasFocus).mockReturnValue(true);
     await fireEvent.focus(window);
     expect(api.chatRoomRead).toHaveBeenCalledWith(TEAM.id);
+    // Die Raumliste wartet nicht auf den nächsten Abgleich.
+    await waitFor(() => expect(screen.getByRole("list", { name: "Räume" }).querySelector(".badge")).toBeNull());
+  });
+
+  it("Lesemarke abgelehnt: der Raum bleibt ungelesen", async () => {
+    vi.mocked(api.chatRoomRead).mockRejectedValueOnce("Der Matrix-Server ist nicht erreichbar.");
+    await openTeam();
+    await waitFor(() => expect(api.chatRoomRead).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("list", { name: "Räume" }).querySelector(".badge")?.textContent).toContain("3");
+    expect(api.chatRoomRead).toHaveBeenCalledTimes(1);
   });
 
   it("nicht gesendet: Grund, erneut senden oder verwerfen", async () => {

@@ -12,6 +12,7 @@ Die Speicherlogik stammt aus [`matrix-sdk-sqlite`](https://crates.io/crates/matr
 | eigene Migrationen | Migrationen in `crates/tresor/src/chat.rs`, Schema in `chat_schema.sql` |
 | Verkleinern der Dateien | entfällt, der Tresor verwaltet seine Datei |
 | Protokollierung von Argumenten, Raum- und Nachrichtenkennungen | entfernt |
+| Schreiben scheitert, wenn das SDK den ersten Abschnitt eines Verlaufs nicht meldet | er wird ergänzt (`restore_first_chunk`), siehe `uebernehmen.py` |
 
 Das Verschlüsselungsprotokoll selbst (Olm, Megolm) liegt unverändert in `matrix-sdk-crypto` und `vodozemac`. Dieser Crate speichert nur, was sie liefern.
 
