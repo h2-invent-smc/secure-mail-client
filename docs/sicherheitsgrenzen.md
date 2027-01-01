@@ -221,3 +221,17 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Verschlüsselte Nachrichten bleiben verschlüsselt. Lesbar sind sie nur, wenn im Zielkonto der passende
   private Schlüssel hinterlegt ist; darauf weist eine Rückfrage hin.
 - Nachrichten über 25 MiB werden nicht verschoben.
+
+## Makros
+
+- Ein Makro läuft nur, wenn der Nutzer es an ausgewählten Nachrichten auslöst, nie beim Abgleich. Text und
+  Empfänger einer Weiterleitung stehen im Makro (im Tresor). Der Inhalt einer Nachricht löst nichts aus; er bestimmt
+  nur die Antwortadresse, wie bei jeder Antwort.
+- Vor jedem Versand fragt die Oberfläche nach. Höchstens 100 Nachrichten auf einmal; der Kern nimmt je Aufruf
+  höchstens 20 an.
+- Reihenfolge im Kern: markieren, senden, verschieben. Alle E-Mails zu einer Nachricht werden zuerst gebaut und
+  gemeinsam in den Postausgang gelegt. Fehlt ein nötiger Schlüssel, geht keine davon hinaus. Verschlüsselte
+  Originale werden nur verschlüsselt beantwortet oder weitergeleitet.
+- Nach einer Sperre läuft ein Makro nicht weiter, auch nicht nach erneutem Entsperren.
+- Grenze: Nach einem Fehler beim Verschieben sind die E-Mails schon gesendet. Die Meldung sagt das; ein zweiter
+  Versuch würde erneut senden.

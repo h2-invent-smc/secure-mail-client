@@ -23,6 +23,7 @@ mod keys;
 /// Linux-Umgebung für WebKitGTK (#161); öffentlich für `main`.
 pub mod linux_env;
 pub use bild::{ARG as IMAGE_ARG, worker as image_worker};
+mod macros;
 mod mail;
 mod mailto;
 mod meetling;
@@ -954,6 +955,11 @@ pub fn run() {
             mail::rules_reorder,
             mail::rules_log,
             mail::rules_run,
+            macros::macros_list,
+            macros::macros_save,
+            macros::macros_delete,
+            macros::macros_reorder,
+            macros::macro_run,
             mail::labels_list,
             mail::label_create,
             mail::label_rename,

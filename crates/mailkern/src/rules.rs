@@ -315,7 +315,7 @@ pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
     Ok(())
 }
 
-fn junk_folder(conn: &Connection, account: &str) -> Result<Option<i64>> {
+pub(crate) fn junk_folder(conn: &Connection, account: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND special_use = 'junk' AND selectable = 1
@@ -765,7 +765,7 @@ async fn apply<D: Db>(
     Ok(rep)
 }
 
-async fn set_junk<D: Db>(
+pub(crate) async fn set_junk<D: Db>(
     db: &D,
     session: &mut ImapSession,
     account: &str,

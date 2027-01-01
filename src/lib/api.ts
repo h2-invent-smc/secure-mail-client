@@ -285,6 +285,42 @@ export const rulesLog = () => invoke<RuleLogEntry[]>("rules_log");
 export const rulesRun = (accountId: string, folderId: number) =>
   invoke<{ rules: number; messages: number; errors: number }>("rules_run", { accountId, folderId });
 
+// Makros: Schritte, die der Nutzer von Hand auf Nachrichten anwendet.
+export type MacroStep =
+  | { kind: "markRead" }
+  | { kind: "markUnread" }
+  | { kind: "flag" }
+  | { kind: "label"; keyword: string }
+  | { kind: "reply"; text: string }
+  | { kind: "forward"; to: string[]; text: string }
+  | { kind: "spam" }
+  | { kind: "move"; folderId: number };
+export interface Macro {
+  id: string;
+  name: string;
+  steps: MacroStep[];
+}
+/** `done`: vollständig bearbeitet, `moved`: nicht mehr im Ordner, `sent`:
+ *  angenommene Antworten und Weiterleitungen, `error`: erster Fehler. */
+export interface MacroReport {
+  done: number[];
+  moved: number[];
+  sent: number;
+  error: string | null;
+}
+/** Fensterereignis: Makros wurden in den Einstellungen geändert. */
+export const MACROS_CHANGED = "smc:makros";
+const macrosChanged = <T,>(r: T): T => {
+  window.dispatchEvent(new Event(MACROS_CHANGED));
+  return r;
+};
+export const macrosList = () => invoke<Macro[]>("macros_list");
+export const macrosSave = (item: Macro) => invoke<Macro>("macros_save", { item }).then(macrosChanged);
+export const macrosDelete = (id: string) => invoke<void>("macros_delete", { id }).then(macrosChanged);
+export const macrosReorder = (id: string, up: boolean) => invoke<void>("macros_reorder", { id, up }).then(macrosChanged);
+export const macroRun = (id: string, accountId: string, folderId: number, messageIds: number[]) =>
+  invoke<MacroReport>("macro_run", { id, accountId, folderId, messageIds });
+
 export interface AttachmentInfo {
   index: number;
   name: string;

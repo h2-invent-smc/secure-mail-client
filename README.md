@@ -47,6 +47,17 @@ Standard ist reiner Text. Die HTML-Fassung wählst du je Nachricht. Der Kern ber
 
 Rechtsklick, Kontextmenü-Taste oder Umschalt+F10: gelesen/ungelesen, markieren, in einen Ordner verschieben, löschen, auch für eine Mehrfachauswahl. Nachrichten lassen sich außerdem auf einen Ordner der Seitenleiste ziehen. Beides geht auch in Ordner eines anderen Kontos; das Untermenü ist nach Konten gegliedert. Regeln sortieren neue Nachrichten automatisch.
 
+### Makros: mehrere Schritte mit einem Klick
+
+![Zwei ausgewählte Rechnungen, Kontextmenü „Makro anwenden (2)“ mit den Makros „Rechnung erledigen“, „Später lesen“ und „Werbung“](docs/bilder/makro-anwenden.png)
+
+![Einstellungen, Reiter Regeln & Makros: Makro „Rechnung erledigen“ mit den Schritten Antwort senden, Weiterleiten, Label setzen und In Ordner verschieben](docs/bilder/makros.png)
+
+- **Schritte:** gelesen oder ungelesen, markieren, Label setzen, Antwort senden, weiterleiten, in einen Ordner verschieben (auch in ein anderes Konto), als Spam. Anlegen unter Einstellungen → Regeln & Makros.
+- **Anwenden** auf eine oder mehrere Nachrichten: Kontextmenü, Blitz über der Nachricht oder Auswahlleiste. Anders als Regeln laufen Makros nie von selbst.
+- **Vor dem Senden fragt die App nach** und nennt die Zahl der E-Mails. Makros mit Versand gehen für höchstens 100 Nachrichten auf einmal.
+- **Verschoben wird zuletzt** und nur, wenn der Server die E-Mails angenommen hat. Antworten und Weiterleitungen verschlüsselter Nachrichten gehen nur verschlüsselt hinaus.
+
 ### Kalender und Kontakte
 
 <table>

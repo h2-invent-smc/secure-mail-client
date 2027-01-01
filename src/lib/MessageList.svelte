@@ -41,6 +41,9 @@
     onedit,
     moveTargetsFor,
     onmove,
+    macros = [],
+    onmacro,
+    onnewmacro,
     threads = null,
     expandAll = false,
     hasMore = false,
@@ -89,6 +92,11 @@
     moveTargetsFor?: (ids: number[]) => { targets: { id: number; label: string; group?: string }[]; hint: string };
     /** #192: Kontextmenü: Nachrichten in den Ordner verschieben. */
     onmove?: (ids: number[], target: number) => void;
+    /** Kontextmenü „Makro anwenden“: gespeicherte Makros. */
+    macros?: api.Macro[];
+    onmacro?: (ids: number[], macro: api.Macro) => void;
+    /** Noch kein Makro: eines anlegen (Einstellungen). */
+    onnewmacro?: () => void;
     /** Konversationsansicht: Nachricht → Wurzel (`null` = Einzelnachrichten). */
     threads?: Map<number, number> | null;
     /** Leiste über der Liste (z. B. Filterchips im gemeinsamen Posteingang). */
@@ -320,26 +328,30 @@
   const anyRead = $derived(menuRows.some((m) => m.seen));
   const anyUnflagged = $derived(menuRows.some((m) => !m.flagged));
   const anyFlagged = $derived(menuRows.some((m) => m.flagged));
-  const hasMenu = $derived(!!(onseen || onflag || ondelete || onedit || onmove));
+  const hasMenu = $derived(!!(onseen || onflag || ondelete || onedit || onmove || onmacro));
 
-  // #192: Untermenü „In Ordner verschieben“.
+  // Untermenüs „In Ordner verschieben“ (#192) und „Makro anwenden“.
   const SUB_WIDTH = 240;
-  let submenu = $state<{ x: number; y: number } | null>(null);
+  type Sub = "move" | "macro";
+  let submenu = $state<{ kind: Sub; x: number; y: number } | null>(null);
   let subEl = $state<HTMLDivElement | null>(null);
   let moveItem = $state<HTMLButtonElement | null>(null);
+  let macroItem = $state<HTMLButtonElement | null>(null);
+  const subItem = (kind: Sub) => (kind === "move" ? moveItem : macroItem);
   const searching_ = $derived(query.trim() !== "");
   const move = $derived(menu && onmove && moveTargetsFor && !searching_ ? moveTargetsFor(menu.ids) : null);
   const canMove = $derived(!!move && move.targets.length > 0);
   // Ohne Ziel und ohne Grund (Konto mit nur einem Ordner) entfällt der Eintrag.
   const showMove = $derived(!!onmove && (searching_ || canMove || !!move?.hint));
 
-  async function openSub(focus: boolean) {
-    if (!canMove || !menuEl || !moveItem) return;
-    if (!submenu) {
+  async function openSub(kind: Sub, focus: boolean) {
+    const item = subItem(kind);
+    if ((kind === "move" && !canMove) || !menuEl || !item) return;
+    if (submenu?.kind !== kind) {
       const outer = menuEl.getBoundingClientRect();
-      const top = moveItem.getBoundingClientRect().top;
+      const top = item.getBoundingClientRect().top;
       const x = outer.right + SUB_WIDTH <= window.innerWidth ? outer.right : Math.max(0, outer.left - SUB_WIDTH);
-      submenu = { x, y: top };
+      submenu = { kind, x, y: top };
       await tick();
       if (!submenu || !subEl) return;
       // Innerhalb des Fensters halten; lange Listen scrollen im Untermenü.
@@ -349,8 +361,15 @@
   }
 
   function closeSub(refocus: boolean) {
+    const item = submenu ? subItem(submenu.kind) : null;
     submenu = null;
-    if (refocus) moveItem?.focus();
+    if (refocus) item?.focus();
+  }
+
+  function chooseMacro(m: api.Macro) {
+    const ids = menu?.ids ?? [];
+    closeMenu();
+    if (ids.length > 0) onmacro?.(ids, m);
   }
 
   function chooseTarget(target: number) {
@@ -423,9 +442,9 @@
     } else if (e.key === "Escape" || e.key === "Tab") {
       e.preventDefault();
       closeMenu();
-    } else if (active === moveItem && (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ")) {
+    } else if ((active === moveItem || active === macroItem) && (e.key === "ArrowRight" || e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
-      void openSub(true);
+      void openSub(active === moveItem ? "move" : "macro", true);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const n = items.length;
@@ -810,7 +829,7 @@
       tabindex="-1"
       aria-label={menu.ids.length > 1 ? `${menu.ids.length} Nachrichten` : "Nachricht"}
       style:left="{Math.min(menu.x, (typeof window === "undefined" ? 9999 : window.innerWidth) - 240)}px"
-      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - (onmove ? 250 : 190))}px"
+      style:top="{Math.min(menu.y, (typeof window === "undefined" ? 9999 : window.innerHeight) - (onmove ? 250 : 190) - (onmacro ? 30 : 0))}px"
       bind:this={menuEl}
       onkeydown={menuKey}
       data-testid="kontextmenue"
@@ -847,10 +866,10 @@
           tabindex="-1"
           bind:this={moveItem}
           aria-haspopup="menu"
-          aria-expanded={!!submenu}
+          aria-expanded={submenu?.kind === "move"}
           aria-disabled={!canMove}
-          onclick={() => void openSub(true)}
-          onpointerenter={() => void openSub(false)}
+          onclick={() => void openSub("move", true)}
+          onpointerenter={() => void openSub("move", false)}
           data-testid="ctx-verschieben"
         >
           <Icon name="folder" size="s" />In Ordner verschieben{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
@@ -859,7 +878,7 @@
         {#if move?.hint}
           <p class="ctxhint" data-testid="ctx-verschieben-hinweis">{move.hint}</p>
         {/if}
-        {#if submenu && move}
+        {#if submenu?.kind === "move" && move}
           <div
             class="ctxmenu submenu"
             role="menu"
@@ -878,6 +897,45 @@
                 <Icon name="folder" size="s" /><span class="ctxlabel">{t.label}</span>
               </button>
             {/each}
+          </div>
+        {/if}
+      {/if}
+      {#if onmacro}
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          bind:this={macroItem}
+          aria-haspopup="menu"
+          aria-expanded={submenu?.kind === "macro"}
+          onclick={() => void openSub("macro", true)}
+          onpointerenter={() => void openSub("macro", false)}
+          data-testid="ctx-makro"
+        >
+          <Icon name="macro" size="s" />Makro anwenden{menu.ids.length > 1 ? ` (${menu.ids.length})` : ""}
+          <span class="ctxmore"><Icon name="chevronRight" size="s" /></span>
+        </button>
+        {#if submenu?.kind === "macro"}
+          <div
+            class="ctxmenu submenu"
+            role="menu"
+            tabindex="-1"
+            aria-label="Makros"
+            style:left="{submenu.x}px"
+            style:top="{submenu.y}px"
+            bind:this={subEl}
+            data-testid="ctx-makros"
+          >
+            {#each macros as m (m.id)}
+              <button type="button" role="menuitem" tabindex="-1" title={m.name} onclick={() => chooseMacro(m)}>
+                <Icon name="macro" size="s" /><span class="ctxlabel">{m.name}</span>
+              </button>
+            {/each}
+            {#if macros.length === 0}
+              <button type="button" role="menuitem" tabindex="-1" onclick={() => { closeMenu(); onnewmacro?.(); }}>
+                <Icon name="plus" size="s" /><span class="ctxlabel">Makro anlegen …</span>
+              </button>
+            {/if}
           </div>
         {/if}
       {/if}

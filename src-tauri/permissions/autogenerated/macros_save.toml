@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-macros-save"
+description = "Enables the macros_save command without any pre-configured scope."
+commands.allow = ["macros_save"]
+
+[[permission]]
+identifier = "deny-macros-save"
+description = "Denies the macros_save command without any pre-configured scope."
+commands.deny = ["macros_save"]

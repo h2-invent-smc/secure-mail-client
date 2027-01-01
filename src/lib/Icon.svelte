@@ -50,6 +50,8 @@
     // Tunnel: Bogen mit Pfeil hindurch.
     relay: "M3.5 15.5V10a6.5 6.5 0 0 1 13 0v5.5M2.5 15.5h15M6.5 12h7M11.5 10l2 2-2 2",
     rules: "M4 5h12M4 10h8M4 15h5M14 12.5l2 2 3-3.5",
+    // Blitz: gespeicherte Schritte auf einmal ausführen.
+    macro: "M11 3L4.5 11.5H9.5L8.5 17 15.5 8.5H10.5z",
     tag: "M3.5 3.5h6l7 7-6 6-7-7zM7 6.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z",
     key: "M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM9.5 9.5L16 3M13.5 5.5l2 2",
     user: "M10 3.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4zM3.8 17a6.2 6.2 0 0 1 12.4 0",
