@@ -11,12 +11,11 @@ use matrix_sdk::{RoomDisplayName, RoomState};
 use matrix_sdk_ui::timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt};
 use serde::Serialize;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tokio::time::Instant;
 
 use crate::timeline::{Person, person, summary};
 use crate::{Chat, Error, Result, text};
 
-/// Abstand zwischen zwei Meldungen der Liste; dazwischen sammelt sie.
+/// So lange sammelt die Liste Änderungen, bevor sie sich meldet.
 pub(crate) const GATHER: Duration = Duration::from_millis(150);
 /// Längster Entwurf. Er darf länger sein als eine Nachricht, damit beim Kürzen
 /// nichts verloren geht.
@@ -71,8 +70,6 @@ pub async fn watch(chat: &Chat, on: impl Fn(&[Room])) {
     let mut shown: Option<Vec<Room>> = None;
     // `None`: alle Räume neu lesen.
     let mut changed: Option<Vec<OwnedRoomId>> = None;
-    // Die erste Änderung gilt sofort, was kurz danach kommt gesammelt.
-    let mut ready;
     loop {
         match changed.take() {
             Some(ids) => {
@@ -100,7 +97,6 @@ pub async fn watch(chat: &Chat, on: impl Fn(&[Room])) {
             on(&list);
             shown = Some(list);
         }
-        ready = Instant::now() + GATHER;
         let next = tokio::select! {
             u = updates.recv() => u,
             // Andere Mitteilungsregeln: Welche Räume stumm sind, steht dort.
@@ -111,7 +107,7 @@ pub async fn watch(chat: &Chat, on: impl Fn(&[Room])) {
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        tokio::time::sleep_until(ready).await;
+        tokio::time::sleep(GATHER).await;
         changed = loop {
             match updates.try_recv() {
                 Ok(u) if !ids.contains(&u.room_id) => ids.push(u.room_id),

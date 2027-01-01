@@ -228,6 +228,26 @@ describe("Verlauf", () => {
     expect(api.chatRoomOlder).toHaveBeenCalledTimes(2);
   });
 
+  it("lädt Älteres auch, wenn der Verlauf vor dem Ende des Öffnens da ist", async () => {
+    let opened!: () => void;
+    vi.mocked(api.chatRoomOpen).mockImplementation((_, _at, cb) => ((onItems = cb), new Promise<void>((r) => (opened = r))));
+    await openTeam([msg("1", "Hallo")]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.chatRoomOlder).not.toHaveBeenCalled();
+    opened();
+    await waitFor(() => expect(api.chatRoomOlder).toHaveBeenCalledTimes(1));
+  });
+
+  it("lädt nach einer Lücke wieder Älteres", async () => {
+    await openTeam([msg("1", "Hallo")]);
+    await waitFor(() => expect(api.chatRoomOlder).toHaveBeenCalledTimes(1));
+    onItems!([{ op: "reset", items: [{ kind: "start", key: "s" }, msg("1", "Hallo")] }]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.chatRoomOlder).toHaveBeenCalledTimes(1);
+    onItems!([{ op: "reset", items: [msg("9", "Nach der Lücke")] }]);
+    await waitFor(() => expect(api.chatRoomOlder).toHaveBeenCalledTimes(2));
+  });
+
   it("gelesen nur mit Fenster im Vordergrund", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     await openTeam();

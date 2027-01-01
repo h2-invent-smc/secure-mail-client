@@ -221,6 +221,18 @@
     else if (!ended && !started && scroller.scrollTop < EDGE * 3) void more();
   }
 
+  // Der Anfang des Verlaufs kann vor der Antwort auf das Öffnen da sein. Füllt
+  // er das Fenster nicht, kann auch niemand scrollen: dann hier nachladen.
+  $effect(() => {
+    if (!store.loading) untrack(fill);
+  });
+  // Nach einer Lücke, z. B. ohne Netz, beginnt der Verlauf wieder am Ende.
+  let whole = false;
+  $effect.pre(() => {
+    if (whole && !started) ended = false;
+    whole = started;
+  });
+
   async function more(again = true): Promise<boolean> {
     older = true;
     const ok = await store.act(async (r) => (ended = await api.chatRoomOlder(r)));
@@ -441,7 +453,7 @@
   }
 </script>
 
-<svelte:window onfocus={seen} onpointerdown={outside} />
+<svelte:window onfocus={seen} onresize={fill} onpointerdown={outside} />
 
 <section class="room" aria-label={room.name}>
   <header data-tauri-drag-region>

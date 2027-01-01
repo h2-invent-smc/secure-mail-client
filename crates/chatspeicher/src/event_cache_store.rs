@@ -381,6 +381,7 @@ impl EventCacheStore for SqliteEventCacheStore {
         // Use a single transaction throughout this function, so that either all
         // updates work, or none is taken into account.
         self.write().await?.with_immediate_transaction::<_, Self::Error, _>(move |txn| {
+            restore_first_chunk(txn, &hashed_linked_chunk_id, &updates)?;
             for update in updates {
                 match update {
                     Update::NewItemsChunk { previous, new, next } => {
@@ -1741,4 +1742,39 @@ fn insert_chunk(
     }
 
     Ok(())
+}
+
+/// Legt den ersten, leeren Abschnitt an, wenn `updates` auf ihm aufbaut und vom
+/// Verlauf noch nichts gespeichert ist: Das SDK lässt ihn unter Umständen aus.
+fn restore_first_chunk(
+    txn: &Transaction<'_>,
+    linked_chunk_id: &Key,
+    updates: &[Update<Event, Gap>],
+) -> rusqlite::Result<()> {
+    let base = match updates.first() {
+        Some(Update::NewItemsChunk { previous, .. } | Update::NewGapChunk { previous, .. }) => {
+            *previous
+        }
+        Some(Update::PushItems { at, .. }) => Some(at.chunk_identifier()),
+        _ => None,
+    };
+    if base.is_none_or(|id| id.index() != 0) {
+        return Ok(());
+    }
+    let stored: bool = txn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_event_cache_linked_chunks WHERE linked_chunk_id = ?)",
+        (linked_chunk_id,),
+        |row| row.get(0),
+    )?;
+    if stored {
+        return Ok(());
+    }
+    insert_chunk(
+        txn,
+        linked_chunk_id,
+        None,
+        0,
+        None,
+        CHUNK_TYPE_EVENT_TYPE_STRING,
+    )
 }
