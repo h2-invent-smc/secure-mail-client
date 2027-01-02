@@ -77,6 +77,11 @@ fn mailbox(s: &str) -> Result<Mailbox> {
         .map_err(|_| Error::InvalidInput("Empfängeradresse ist ungültig"))
 }
 
+/// Gültige Empfängeradresse (mit oder ohne Namen)?
+pub fn valid_recipient(s: &str) -> bool {
+    mailbox(s).is_ok()
+}
+
 fn message_id_token(s: &str) -> Result<String> {
     let s = s.trim();
     let ok = s.starts_with('<')
@@ -752,22 +757,34 @@ pub fn enqueue_with_draft(
     mark: Option<(i64, Mark)>,
 ) -> Result<Vec<i64>> {
     let tx = conn.unchecked_transaction()?;
+    let ids = enqueue_marked(&tx, account, items, mark)?;
+    if let Some((home, d)) = draft {
+        crate::drafts::delete(&tx, home, d)?;
+    }
+    tx.commit()?;
+    Ok(ids)
+}
+
+/// Einträge mit vorgemerkter Markierung des Originals. Die Transaktion
+/// führt der Aufrufer.
+pub(crate) fn enqueue_marked(
+    conn: &Connection,
+    account: &str,
+    items: &[Outgoing],
+    mark: Option<(i64, Mark)>,
+) -> Result<Vec<i64>> {
     let ids = items
         .iter()
-        .map(|o| enqueue(&tx, account, o))
+        .map(|o| enqueue(conn, account, o))
         .collect::<Result<Vec<_>>>()?;
     if let Some((mid, m)) = mark {
         for id in &ids {
-            tx.execute(
+            conn.execute(
                 "UPDATE outbox SET mark_message = ?2, mark_flag = ?3 WHERE id = ?1",
                 params![id, mid, m.flag()],
             )?;
         }
     }
-    if let Some((home, d)) = draft {
-        crate::drafts::delete(&tx, home, d)?;
-    }
-    tx.commit()?;
     Ok(ids)
 }
 

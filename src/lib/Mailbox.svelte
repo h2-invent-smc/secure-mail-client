@@ -31,6 +31,8 @@
   import Drafts from "./Drafts.svelte";
   import Icon from "./Icon.svelte";
   import Loading from "./Loading.svelte";
+  import MacroConfirm from "./MacroConfirm.svelte";
+  import { MAX_SENDING, moveTarget, sendsMail } from "./macros";
   import MoveConfirm from "./MoveConfirm.svelte";
   import { phone } from "./telephony.svelte";
   import { showToast } from "./toast.svelte";
@@ -45,7 +47,7 @@
     onmode = () => {},
     composeTo = null,
   }: {
-    onsettings?: () => void;
+    onsettings?: (tab?: "makros") => void;
     onlock?: () => void;
     onmode?: (m: Mode) => void;
     /** Neue Nachricht öffnen: an diese Adresse (aus den Kontakten) bzw.
@@ -498,6 +500,7 @@
     void openId;
     void openAt;
     labelOpen = false;
+    macroOpen = false;
   });
   let newLabel = $state("");
 
@@ -634,6 +637,90 @@
         moveOpen = false;
         await loadMessages();
       }
+    });
+    acting = false;
+  }
+
+  // ------------------------------------------------------------- Makros
+  let macros = $state<api.Macro[]>([]);
+  let macroOpen = $state(false);
+  let confirmMacro = $state<{ macro: api.Macro; ids: number[]; encrypted: number; target: string } | null>(null);
+  let macroRun = $state<{ name: string; done: number; total: number } | null>(null);
+  async function loadMacros() {
+    macros = (await safe(() => api.macrosList(), macros)) ?? [];
+  }
+
+  /** Wendet ein Makro auf diese Nachrichten an. In Paketen: Der Fortschritt
+   *  ist sichtbar und die Konten sind zwischendurch frei. Ein Fehler betrifft
+   *  nur einzelne Nachrichten; gelingt in einem Paket nichts, ist Schluss. */
+  async function applyMacro(macro: api.Macro, ids: number[], confirmed = false) {
+    macroOpen = false;
+    const groups = groupIds(ids);
+    if (groups.length === 0) return;
+    if (acting || transfer) {
+      showToast("Bitte warten, bis die laufende Aktion fertig ist.");
+      return;
+    }
+    const total = groups.reduce((n, g) => n + g.ids.length, 0);
+    const sends = sendsMail(macro);
+    if (sends && total > MAX_SENDING) {
+      showToast(`Makros, die E-Mails senden, gehen für höchstens ${MAX_SENDING} Nachrichten auf einmal.`, 8000);
+      return;
+    }
+    const target = moveTarget(macro);
+    const to = target === null ? null : accountOfFolder(target);
+    const across = to === null ? [] : groups.filter((g) => g.accountId !== to).flatMap((g) => g.ids);
+    if (!confirmed) {
+      const secret = new Set([...messages, ...hits].filter((m) => m.encrypted && across.includes(m.id)).map((m) => m.id));
+      if (sends || secret.size > 0) {
+        confirmMacro = { macro, ids, encrypted: secret.size, target: to ? accountName(to) : "" };
+        return;
+      }
+    }
+    const view = viewKey();
+    const next = listRef?.nextAfter(ids) ?? null;
+    const size = sends ? 10 : across.length > 0 ? TRANSFER_CHUNK : 200;
+    const moved: number[] = [];
+    const finished: number[] = [];
+    let failed = "";
+    acting = true;
+    error = "";
+    macroRun = { name: macro.name, done: 0, total };
+    try {
+      run: for (const g of groups) {
+        for (let i = 0; i < g.ids.length; i += size) {
+          const r = await api.macroRun(macro.id, g.accountId, g.folderId, g.ids.slice(i, i + size));
+          moved.push(...r.moved);
+          finished.push(...r.done);
+          failed ||= r.error ?? "";
+          macroRun = { name: macro.name, done: finished.length, total };
+          if (r.error && r.done.length === 0) break run;
+        }
+      }
+    } catch (e) {
+      failed = api.errorText(e);
+    }
+    macroRun = null;
+    // Erledigte abwählen: Ein zweiter Versuch soll nicht doppelt senden.
+    if (failed) marked = marked.filter((id) => !finished.includes(id));
+    if (openId !== null && ids.includes(openId) && macro.steps.some((s) => s.kind === "markUnread")) keepUnread = openId;
+    if (failed) {
+      error = total === 1 ? `Makro „${macro.name}“: ${failed}` : `Makro „${macro.name}“: ${finished.length} von ${total} Nachrichten bearbeitet. ${failed}`;
+      if (prefs.readerCollapsed) showToast(error, 10000);
+    } else {
+      showToast(`Makro „${macro.name}“ auf ${total === 1 ? "die Nachricht" : `${total} Nachrichten`} angewendet`);
+    }
+    await guard(async () => {
+      const touched = [...groups.map((g) => g.accountId), ...(to ? [to] : [])];
+      // Inzwischen andere Ansicht gewählt: deren Auswahl nicht stören.
+      if (moved.length > 0 && viewKey() === view) {
+        const rest = failed ? marked : [];
+        await focusAfter(moved, failed ? null : next, touched);
+        marked = rest;
+      }
+      else await loadCounts(touched);
+      await loadMessages();
+      if (query.trim()) searchTick++;
     });
     acting = false;
   }
@@ -1161,7 +1248,7 @@
       } finally {
         booting = false;
       }
-      await loadLabels();
+      await Promise.all([loadLabels(), loadMacros()]);
       composeReady = true;
     });
     const unlisten = api.onSync((e) => {
@@ -1197,8 +1284,25 @@
         accounts = next;
       });
     window.addEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
+    // Sicherung wiederhergestellt: alles neu laden, was sie ändern kann.
+    const restored = () => {
+      void loadHtmlDefault();
+      void loadFlagColor();
+      void loadReadAfter();
+      void loadConversation();
+      void guard(async () => {
+        await loadExtras();
+        await Promise.all([loadLabels(), loadMacros()]);
+      });
+      accountsChanged();
+    };
+    window.addEventListener(api.RESTORED, restored);
+    const macrosChanged = () => void loadMacros();
+    window.addEventListener(api.MACROS_CHANGED, macrosChanged);
     return () => {
       window.removeEventListener(api.ACCOUNTS_CHANGED, accountsChanged);
+      window.removeEventListener(api.MACROS_CHANGED, macrosChanged);
+      window.removeEventListener(api.RESTORED, restored);
       dwell.cancel();
       void unlisten.then((f) => f());
     };
@@ -1216,7 +1320,7 @@
     onselect={selectPlace}
     onsync={sync}
     oncompose={compose}
-    {onsettings}
+    onsettings={() => onsettings()}
     {onlock}
     mode="mail"
     {onmode}
@@ -1304,6 +1408,9 @@
     ondropto={(_, target, ids) => void moveList(target, ids)}
     moveTargetsFor={special ? undefined : targetsFor}
     onmove={special ? undefined : (ids, target) => void moveList(target, ids)}
+    {macros}
+    onmacro={special ? undefined : (ids, m) => void applyMacro(m, ids)}
+    onnewmacro={() => onsettings("makros")}
     onseen={(ids, on) => void setSeen(ids, on)}
     onflag={(ids, on) => void setFlagged(ids, on)}
     onedit={inDrafts ? (id) => void editDraft(id) : undefined}
@@ -1381,7 +1488,7 @@
             aria-haspopup="listbox"
             aria-expanded={moveOpen}
             disabled={acting || (marked.length > 1 ? false : openId === null || !reading) || pane.kind !== "read" || moveTargets.length === 0}
-            onclick={() => (moveOpen = !moveOpen)}
+            onclick={() => { moveOpen = !moveOpen; labelOpen = macroOpen = false; }}
             data-testid="verschieben"
           >
             <Icon name="folder" />
@@ -1409,7 +1516,7 @@
             aria-haspopup="true"
             aria-expanded={labelOpen}
             disabled={acting || !openRow || pane.kind !== "read"}
-            onclick={() => { labelOpen = !labelOpen; moveOpen = false; }}
+            onclick={() => { labelOpen = !labelOpen; moveOpen = macroOpen = false; }}
             data-testid="labels"
           >
             <Icon name="tag" />
@@ -1430,6 +1537,30 @@
                 <button type="submit" class="small" disabled={acting || !newLabel.trim()}>Anlegen</button>
               </form>
             </div>
+          {/if}
+        </span>
+        <span class="movewrap">
+          <button
+            type="button"
+            class="iconbtn"
+            aria-label="Makro anwenden …"
+            title="Makro anwenden"
+            aria-haspopup="true"
+            aria-expanded={macroOpen}
+            disabled={acting || (marked.length > 1 ? false : !openRow) || pane.kind !== "read"}
+            onclick={() => { macroOpen = !macroOpen; moveOpen = labelOpen = false; }}
+            data-testid="makro"
+          >
+            <Icon name="macro" />
+          </button>
+          {#if macroOpen}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <ul class="movelist menu" aria-label="Makros" onkeydown={(e) => { if (e.key === "Escape") { e.preventDefault(); macroOpen = false; } }}>
+              {#each macros as m (m.id)}
+                <li><button type="button" onclick={() => void applyMacro(m, marked.length > 1 ? marked : openId !== null ? [openId] : [])} data-testid="makro-option">{m.name}</button></li>
+              {/each}
+              <li><button type="button" onclick={() => { macroOpen = false; onsettings("makros"); }}>{macros.length === 0 ? "Makro anlegen …" : "Makros bearbeiten …"}</button></li>
+            </ul>
           {/if}
         </span>
         <button
@@ -1506,6 +1637,22 @@
                       {#each g.folders as f (f.id)}<option value={f.id}>{folderLabel(f)}</option>{/each}
                     {/if}
                   {/each}
+                </select>
+              {/if}
+              {#if macros.length > 0}
+                <label for="mehrere-makro">Makro auf {marked.length} anwenden</label>
+                <select
+                  id="mehrere-makro"
+                  disabled={acting}
+                  onchange={(e) => {
+                    const m = macros.find((x) => x.id === e.currentTarget.value);
+                    e.currentTarget.value = "";
+                    if (m) void applyMacro(m, marked);
+                  }}
+                  data-testid="mehrere-makro"
+                >
+                  <option value="">Makro wählen …</option>
+                  {#each macros as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
                 </select>
               {/if}
               <button type="button" class="secondary" onclick={() => { marked = []; confirmMany = false; }}>Auswahl aufheben</button>
@@ -1603,6 +1750,34 @@
     <span class="transfertext">Wird nach „{transfer.to}“ verschoben …</span>
     {#if transfer.total > 1}<span class="transfercount">{transfer.done} von {transfer.total}</span>{/if}
   </div>
+{/if}
+
+{#if macroRun}
+  <div class="transfer" role="status" data-testid="makro-fortschritt">
+    <Icon name="macro" size="s" />
+    <span class="transfertext">Makro „{macroRun.name}“ läuft …</span>
+    {#if macroRun.total > 1}<span class="transfercount">{macroRun.done} von {macroRun.total}</span>{/if}
+  </div>
+{/if}
+
+{#if confirmMacro}
+  {@const c = confirmMacro}
+  <MacroConfirm
+    macro={c.macro}
+    count={c.ids.length}
+    encrypted={c.encrypted}
+    target={c.target}
+    onconfirm={() => {
+      // Vor dem Schließen lesen: `c` folgt `confirmMacro`.
+      const { macro, ids } = c;
+      confirmMacro = null;
+      void applyMacro(macro, ids, true);
+    }}
+    oncancel={() => {
+      confirmMacro = null;
+      listRef?.focusList();
+    }}
+  />
 {/if}
 
 {#if confirmTransfer}

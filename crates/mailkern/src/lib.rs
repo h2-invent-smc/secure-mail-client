@@ -21,6 +21,7 @@ pub mod html;
 pub mod html_view;
 pub mod imap;
 pub mod labels;
+pub mod macros;
 pub mod mailto;
 pub mod meetling;
 pub mod mime;

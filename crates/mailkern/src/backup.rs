@@ -1,12 +1,23 @@
 //! Sicherung und Wiederherstellung (Konzept Abschn. 7).
 //!
-//! Gesichert wird, was es nur auf diesem Gerät gibt: private (und
-//! öffentliche) OpenPGP-Schlüssel, lokale Entwürfe mit Anhängen,
-//! Konfliktfassungen und ausstehende Kalender-/Kontaktänderungen, Einträge
-//! nur auf diesem Gerät sowie der Postausgang. Dazu die Kontoeinstellungen
-//! ohne Passwörter (die liegen nur im Schlüsselbund des Systems), damit die
-//! Daten nach einem Zurücksetzen wieder einem Konto zugeordnet werden können.
-//! Nachrichten selbst liegen auf dem Server und werden neu abgeglichen.
+//! Gesichert wird, was nach einer Neuinstallation sonst fehlt: private (und
+//! öffentliche) OpenPGP-Schlüssel, der Postausgang, das Adressbuch nur auf
+//! diesem Gerät, Labels, Regeln, Makros, Favoriten, Kontofarben, Ansichten
+//! ([`PLAIN`]) und die Anrufliste. Was außerhalb des Tresors liegt
+//! (Erscheinungsbild, Mitteilungen), reicht die App als `app` durch.
+//!
+//! Nicht enthalten (Entscheidung des Inhabers, 2027-01-01): Konten, Kalender,
+//! Entwürfe, Relay, Passwörter und Token aller Art sowie die Anmeldungen bei
+//! Telefon, Chat und Meetling. Die Konten richtet der Nutzer oder das Relay
+//! zuerst wieder ein. Zu jedem Konto steht nur die Adresse in der Sicherung,
+//! um Schlüssel, Regeln und Signatur wieder zuzuordnen. Fehlt es noch, wird
+//! das genannt; die Wiederherstellung lässt sich wiederholen und legt nichts
+//! doppelt an.
+//!
+//! Regeln, Makros und Favoriten nennen Ordner mit ihrer lokalen Nummer. Die
+//! Sicherung enthält deshalb die Ordnerliste; beim Wiederherstellen werden
+//! die Nummern über Konto und Ordnername umgeschrieben. Was danach nicht
+//! gültig ist (Ordner oder Konto fehlt), wird weggelassen und genannt.
 //!
 //! Die Datei wird mit einem eigenen Wiederherstellungsgeheimnis verschlüsselt
 //! ([`tresor::backup`]). Beim Wiederherstellen bleiben Sendeaufträge
@@ -16,19 +27,52 @@
 //! Aufbau des Klartexts: `u32` Länge des Verzeichnisses (JSON) | Verzeichnis |
 //! Binärdaten, auf die das Verzeichnis mit Versatz und Länge zeigt.
 
+use std::collections::{BTreeMap, HashMap};
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::account;
+use crate::dav::store as dstore;
 use crate::error::{Error, Result};
+use crate::favorites::{self, Favorite};
+use crate::labels::{self, Label};
+use crate::macros::{self, Macro, Step};
+use crate::rules::{self, Action, Field, Rule};
+use crate::sip::{self, HistoryEntry};
+use crate::store;
 
-const FORMAT: u32 = 1;
+/// 1: mit Konten, Kalendern und Entwürfen (weiter lesbar), 2: ohne sie.
+const FORMAT: u32 = 2;
 const SECRET_KEY: &str = "backup_secret";
 const LAST_KEY: &str = "backup_last";
 /// Dateiendung einer Sicherung.
 pub const EXTENSION: &str = "smcsicherung";
 /// Hinweis an wiederhergestellten Sendeaufträgen.
 pub const RESTORED_NOTE: &str = "Aus einer Sicherung wiederhergestellt. Bitte prüfen, ob die Nachricht bereits gesendet wurde, und erst dann erneut senden.";
+
+/// Einfache Einstellungen, die unverändert übernommen werden, wenn sie im
+/// Ziel noch nicht gesetzt sind. Ungültige Werte verwerfen die Stellen, die
+/// sie lesen. Zugangsdaten und Geheimnisse gehören nie hierher.
+const PLAIN: [&str; 10] = [
+    "ui.conversation_expanded",
+    "ui.conversation_view",
+    "ui.html_default",
+    "ui.read_after_seconds",
+    "ui.flag_color",
+    "calendar.default_view",
+    "calendar.work_hours",
+    "auto_encrypt",
+    "autocrypt_send",
+    // Kontakte, mit denen nur Ende-zu-Ende telefoniert wird (Schutzregel).
+    "phone.e2e",
+];
+/// Legt Klartextkopien verschlüsselter Nachrichten an: nur übernehmen,
+/// solange keine Nachrichten da sind, sonst könnte die Sicherung eine
+/// bewusste Abschaltung aufheben.
+const SEARCH_ENCRYPTED: &str = "search_encrypted";
+const MAX_PLAIN: usize = 64 * 1024;
 
 /// Was eine Sicherung enthält oder was wiederhergestellt wurde.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -40,6 +84,20 @@ pub struct Contents {
     pub attachments: usize,
     pub outbox: usize,
     pub dav_items: usize,
+    pub labels: usize,
+    pub rules: usize,
+    pub macros: usize,
+    /// Termine im Kalender auf diesem Gerät, die nicht gesichert wurden.
+    pub local_events: usize,
+    /// Entwürfe auf diesem Gerät, die nicht gesichert wurden.
+    pub local_drafts: usize,
+    /// Adressen von Konten, die hier noch fehlen: Was an ihnen hängt, wurde
+    /// nicht übernommen.
+    pub missing_accounts: Vec<String>,
+    /// Einstellungen und Ansichten sind enthalten.
+    pub settings: bool,
+    /// Namen von Labels, Regeln, Makros, die nicht übernommen werden konnten.
+    pub not_restored: Vec<String>,
     /// Bereits vorhandene Einträge, die unverändert blieben.
     pub skipped: usize,
 }
@@ -64,6 +122,25 @@ struct AccountRec {
     smtp_security: String,
     signature: String,
     sync_minutes: i64,
+}
+
+/// Verweis auf ein Konto; die Zugangsdaten sind nicht enthalten.
+#[derive(Serialize, Deserialize)]
+struct AccountRef {
+    id: String,
+    email: String,
+    signature: String,
+}
+
+/// Ordner, auf den Regeln, Makros und Favoriten verweisen können.
+#[derive(Serialize, Deserialize)]
+struct FolderRec {
+    id: i64,
+    account_id: String,
+    name: String,
+    delimiter: Option<String>,
+    special_use: Option<String>,
+    selectable: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,6 +235,27 @@ struct Manifest {
     outbox: Vec<OutboxRec>,
     dav_accounts: Vec<DavAccountRec>,
     collections: Vec<DavCollectionRec>,
+    /// Fehlt in Sicherungen vor dieser Erweiterung.
+    #[serde(default)]
+    settings: Option<Settings>,
+}
+
+/// Einstellungen. Ältere Programmfassungen überlesen diesen Teil.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    accounts: Vec<AccountRef>,
+    folders: Vec<FolderRec>,
+    labels: Vec<Label>,
+    rules: Vec<Rule>,
+    macros: Vec<Macro>,
+    favorites: Vec<Favorite>,
+    account_colors: BTreeMap<String, String>,
+    account_order: Vec<String>,
+    calls: Vec<HistoryEntry>,
+    plain: BTreeMap<String, String>,
+    /// Einstellungen außerhalb des Tresors; Inhalt kennt nur die App.
+    app: Option<serde_json::Value>,
 }
 
 impl Manifest {
@@ -169,6 +267,14 @@ impl Manifest {
             attachments: self.drafts.iter().map(|d| d.attachments.len()).sum(),
             outbox: self.outbox.len(),
             dav_items: self.collections.iter().map(|c| c.items.len()).sum(),
+            labels: self.settings.as_ref().map_or(0, |s| s.labels.len()),
+            rules: self.settings.as_ref().map_or(0, |s| s.rules.len()),
+            macros: self.settings.as_ref().map_or(0, |s| s.macros.len()),
+            settings: self.settings.is_some(),
+            local_events: 0,
+            local_drafts: 0,
+            missing_accounts: Vec::new(),
+            not_restored: Vec::new(),
             skipped: 0,
         }
     }
@@ -243,11 +349,16 @@ fn setting(conn: &Connection, key: &str) -> Result<Option<Zeroizing<String>>> {
 // Sichern
 
 /// Erstellt eine verschlüsselte Sicherung mit dem hinterlegten Geheimnis.
-pub fn create(conn: &Connection, now: i64) -> Result<(Vec<u8>, Contents)> {
+/// `app`: Einstellungen der App, die außerhalb des Tresors liegen.
+pub fn create(
+    conn: &Connection,
+    now: i64,
+    app: Option<serde_json::Value>,
+) -> Result<(Vec<u8>, Contents)> {
     let secret = setting(conn, SECRET_KEY)?.ok_or(Error::InvalidInput(
         "Zuerst ein Wiederherstellungsgeheimnis einrichten",
     ))?;
-    let (plain, contents) = export(conn, now)?;
+    let (plain, contents) = export(conn, now, app)?;
     let sealed = tresor::backup::seal(&secret, &plain).map_err(|e| match e {
         tresor::Error::InvalidValue(m) => Error::InvalidInput(m),
         _ => Error::Encryption,
@@ -260,31 +371,58 @@ pub fn create(conn: &Connection, now: i64) -> Result<(Vec<u8>, Contents)> {
     Ok((sealed, contents))
 }
 
-fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)> {
-    let mut blobs = Blobs(Zeroizing::new(Vec::new()));
+fn export_settings(conn: &Connection, app: Option<serde_json::Value>) -> Result<Settings> {
+    let mut plain = BTreeMap::new();
+    for key in PLAIN.into_iter().chain([SEARCH_ENCRYPTED]) {
+        if let Some(v) = store::get_setting(conn, key)? {
+            plain.insert(key.to_owned(), v);
+        }
+    }
+    Ok(Settings {
+        accounts: collect(
+            conn,
+            "SELECT id, email, signature FROM accounts ORDER BY created, id",
+            |r| {
+                Ok(AccountRef {
+                    id: r.get(0)?,
+                    email: r.get(1)?,
+                    signature: r.get(2)?,
+                })
+            },
+        )?,
+        folders: collect(
+            conn,
+            "SELECT id, account_id, name, delimiter, special_use, selectable
+             FROM folders ORDER BY id",
+            |r| {
+                Ok(FolderRec {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    name: r.get(2)?,
+                    delimiter: r.get(3)?,
+                    special_use: r.get(4)?,
+                    selectable: r.get(5)?,
+                })
+            },
+        )?,
+        labels: labels::list(conn)?,
+        rules: rules::list(conn)?,
+        macros: macros::list(conn)?,
+        favorites: favorites::list(conn)?,
+        account_colors: favorites::colors(conn)?,
+        account_order: account::order(conn)?,
+        calls: sip::history(conn)?,
+        plain,
+        app,
+    })
+}
 
-    let accounts = collect(
-        conn,
-        "SELECT id, name, email, username, imap_host, imap_port, imap_security,
-                smtp_host, smtp_port, smtp_security, signature, sync_minutes
-         FROM accounts ORDER BY created, id",
-        |r| {
-            Ok(AccountRec {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                email: r.get(2)?,
-                username: r.get(3)?,
-                imap_host: r.get(4)?,
-                imap_port: r.get(5)?,
-                imap_security: r.get(6)?,
-                smtp_host: r.get(7)?,
-                smtp_port: r.get(8)?,
-                smtp_security: r.get(9)?,
-                signature: r.get(10)?,
-                sync_minutes: r.get(11)?,
-            })
-        },
-    )?;
+fn export(
+    conn: &Connection,
+    now: i64,
+    app: Option<serde_json::Value>,
+) -> Result<(Zeroizing<Vec<u8>>, Contents)> {
+    let mut blobs = Blobs(Zeroizing::new(Vec::new()));
 
     let raw_keys = collect(
         conn,
@@ -306,61 +444,13 @@ fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)>
         })
         .collect();
 
-    let draft_rows = collect(
-        conn,
-        "SELECT id, account_id, to_addrs, cc_addrs, bcc_addrs, subject, body, html,
-                encrypt, sign, protected, in_reply_to, refs, created, updated
-         FROM drafts
-         WHERE id NOT IN (SELECT draft_id FROM draft_origins WHERE changed = 0)
-         ORDER BY id",
-        |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                DraftRec {
-                    account_id: r.get(1)?,
-                    to: r.get(2)?,
-                    cc: r.get(3)?,
-                    bcc: r.get(4)?,
-                    subject: r.get(5)?,
-                    body: r.get(6)?,
-                    html: r.get(7)?,
-                    encrypt: r.get(8)?,
-                    sign: r.get(9)?,
-                    protected: r.get(10)?,
-                    in_reply_to: r.get(11)?,
-                    refs: r.get(12)?,
-                    created: r.get(13)?,
-                    updated: r.get(14)?,
-                    attachments: Vec::new(),
-                },
-            ))
-        },
+    // Entwürfe bleiben draußen; unveränderte Kopien vom Server zählen nicht.
+    let local_drafts: i64 = conn.query_row(
+        "SELECT count(*) FROM drafts
+         WHERE id NOT IN (SELECT draft_id FROM draft_origins WHERE changed = 0)",
+        [],
+        |r| r.get(0),
     )?;
-    let mut drafts = Vec::with_capacity(draft_rows.len());
-    for (id, mut d) in draft_rows {
-        let atts = collect(
-            conn,
-            &format!(
-                "SELECT name, mime, data FROM compose_attachments WHERE draft_id = {id} ORDER BY id"
-            ),
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    Zeroizing::new(r.get::<_, Vec<u8>>(2)?),
-                ))
-            },
-        )?;
-        d.attachments = atts
-            .iter()
-            .map(|(name, mime, data)| AttachmentRec {
-                name: name.clone(),
-                mime: mime.clone(),
-                data: blobs.put(data),
-            })
-            .collect();
-        drafts.push(d);
-    }
 
     // Postausgang: alles, was noch nicht angenommen wurde.
     let out_rows = collect(
@@ -390,10 +480,12 @@ fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)>
         })
         .collect();
 
+    // Nur das Adressbuch auf diesem Gerät. Sein Konto umfasst auch den
+    // Kalender; der kommt ohne Termine mit.
     let dav_accounts = collect(
         conn,
         "SELECT id, name, url, username, local, active, sync_minutes
-         FROM dav_accounts ORDER BY created, id",
+         FROM dav_accounts WHERE local = 1",
         |r| {
             Ok(DavAccountRec {
                 id: r.get(0)?,
@@ -406,17 +498,14 @@ fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)>
             })
         },
     )?;
-
-    // Sammlungen: alle (damit Zuordnung und Auswahl erhalten bleiben).
-    // Einträge: nur auf diesem Gerät, ausstehende Änderungen und Konflikte.
     let coll_rows = collect(
         conn,
-        "SELECT c.id, c.account_id, c.kind, c.href, c.name, c.color, c.enabled, a.local
-         FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id ORDER BY c.id",
+        "SELECT c.id, c.account_id, c.kind, c.href, c.name, c.color, c.enabled
+         FROM dav_collections c JOIN dav_accounts a ON a.id = c.account_id
+         WHERE a.local = 1 ORDER BY c.id",
         |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                r.get::<_, bool>(7)?,
                 DavCollectionRec {
                     account_id: r.get(1)?,
                     kind: r.get(2)?,
@@ -430,18 +519,24 @@ fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)>
         },
     )?;
     let mut collections = Vec::with_capacity(coll_rows.len());
-    for (id, local, mut c) in coll_rows {
-        let filter = if local {
-            ""
-        } else {
-            " AND (pending IS NOT NULL OR conflict_raw IS NOT NULL)"
-        };
+    let mut local_events = 0;
+    for (id, mut c) in coll_rows {
+        if c.kind == "calendar" {
+            let n: i64 = conn.query_row(
+                "SELECT count(*) FROM dav_items WHERE collection_id = ?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            local_events += n as usize;
+            collections.push(c);
+            continue;
+        }
         c.items = collect(
             conn,
             &format!(
                 "SELECT href, etag, raw, title, subtitle, start_at, end_at, recurring,
                         conflict_raw, pending, base_raw, pending_error, server_gone
-                 FROM dav_items WHERE collection_id = {id}{filter} ORDER BY id"
+                 FROM dav_items WHERE collection_id = {id} ORDER BY id"
             ),
             |r| {
                 Ok(DavItemRec {
@@ -467,14 +562,19 @@ fn export(conn: &Connection, now: i64) -> Result<(Zeroizing<Vec<u8>>, Contents)>
     let manifest = Manifest {
         format: FORMAT,
         created: now,
-        accounts,
+        accounts: Vec::new(),
         keys,
-        drafts,
+        drafts: Vec::new(),
         outbox,
         dav_accounts,
         collections,
+        settings: Some(export_settings(conn, app)?),
     };
-    let contents = manifest.contents();
+    let contents = Contents {
+        local_events,
+        local_drafts: local_drafts as usize,
+        ..manifest.contents()
+    };
     let json = Zeroizing::new(serde_json::to_vec(&manifest).map_err(|_| Error::BackupFormat)?);
     let len = u32::try_from(json.len()).map_err(|_| Error::BackupFormat)?;
     let mut out = Zeroizing::new(Vec::with_capacity(4 + json.len() + blobs.0.len()));
@@ -497,10 +597,15 @@ fn collect<T>(
 // ---------------------------------------------------------------------------
 // Wiederherstellen
 
-/// Öffnet eine Sicherung und übernimmt ihren Inhalt. Vorhandene Daten werden
-/// nie überschrieben; schon vorhandene Einträge zählen als übersprungen.
-/// Alles oder nichts: bei einem Fehler bleibt der Tresor unverändert.
-pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Result<Contents> {
+/// Entschlüsselte und geprüfte Sicherung, noch nicht übernommen.
+pub struct Opened {
+    plain: Zeroizing<Vec<u8>>,
+    blobs: usize,
+    manifest: Manifest,
+}
+
+/// Öffnet eine Sicherung, ohne etwas zu ändern.
+pub fn open(secret: &str, data: &[u8]) -> Result<Opened> {
     let plain = tresor::backup::open(secret, data).map_err(|e| match e {
         tresor::Error::WrongPassword => Error::BackupSecret,
         tresor::Error::InvalidValue(m) => Error::InvalidInput(m),
@@ -511,16 +616,37 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
     }
     let len = u32::from_le_bytes([plain[0], plain[1], plain[2], plain[3]]) as usize;
     let json = plain.get(4..4 + len).ok_or(Error::BackupFormat)?;
-    let blobs = &plain[4 + len..];
-    let m: Manifest = serde_json::from_slice(json).map_err(|_| Error::BackupFormat)?;
-    if m.format != FORMAT {
+    let manifest: Manifest = serde_json::from_slice(json).map_err(|_| Error::BackupFormat)?;
+    if !(1..=FORMAT).contains(&manifest.format) {
         return Err(Error::BackupFormat);
     }
+    Ok(Opened {
+        plain,
+        blobs: 4 + len,
+        manifest,
+    })
+}
 
+impl Opened {
+    /// Einstellungen der App, die außerhalb des Tresors liegen.
+    pub fn app(&self) -> Option<&serde_json::Value> {
+        self.manifest.settings.as_ref()?.app.as_ref()
+    }
+
+    /// Übernimmt den Inhalt. Vorhandene Daten werden nie überschrieben; schon
+    /// vorhandene Einträge zählen als übersprungen. Alles oder nichts: bei
+    /// einem Fehler bleibt der Tresor unverändert.
+    pub fn restore(&self, conn: &mut Connection, now: i64) -> Result<Contents> {
+        let blobs = self.plain.get(self.blobs..).ok_or(Error::BackupFormat)?;
+        restore_into(conn, &self.manifest, blobs, now)
+    }
+}
+
+fn restore_into(conn: &mut Connection, m: &Manifest, blobs: &[u8], now: i64) -> Result<Contents> {
     let mut done = Contents::default();
     let tx = conn.transaction()?;
-    // Konten: gleiche Kennung, sonst gleiche Adresse und gleicher Server.
-    let mut account_map = std::collections::HashMap::new();
+    // Konten (nur Format 1): gleiche Kennung, sonst gleiche Adresse und gleicher Server.
+    let mut account_map = HashMap::new();
     for a in &m.accounts {
         let existing: Option<String> = tx
             .query_row(
@@ -538,31 +664,31 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
                 id
             }
             None => {
-                let new = crate::account::NewAccount {
+                let new = account::NewAccount {
                     name: a.name.clone(),
                     email: a.email.clone(),
                     username: a.username.clone(),
-                    imap: crate::account::Server {
+                    imap: account::Server {
                         host: a.imap_host.clone(),
                         port: u16::try_from(a.imap_port).map_err(|_| Error::BackupFormat)?,
-                        security: crate::account::Security::parse(&a.imap_security)?,
+                        security: account::Security::parse(&a.imap_security)?,
                     },
-                    smtp: crate::account::Server {
+                    smtp: account::Server {
                         host: a.smtp_host.clone(),
                         port: u16::try_from(a.smtp_port).map_err(|_| Error::BackupFormat)?,
-                        security: crate::account::Security::parse(&a.smtp_security)?,
+                        security: account::Security::parse(&a.smtp_security)?,
                     },
                 }
                 .validate()?;
                 // Bisherige Kennung, damit gespeicherte Passwörter im
                 // Schlüsselbund wieder passen; sonst eine neue.
-                let acc = match crate::account::create_with_id(&tx, &a.id, new.clone()) {
+                let acc = match account::create_with_id(&tx, &a.id, new.clone()) {
                     Ok(acc) => acc,
-                    Err(Error::InvalidInput(_)) => crate::account::create(&tx, new)?,
+                    Err(Error::InvalidInput(_)) => account::create(&tx, new)?,
                     Err(e) => return Err(e),
                 };
-                crate::account::set_signature(&tx, &acc.id, &a.signature)?;
-                if crate::account::set_sync_minutes(&tx, &acc.id, a.sync_minutes as u32).is_err() {
+                account::set_signature(&tx, &acc.id, &a.signature)?;
+                if account::set_sync_minutes(&tx, &acc.id, a.sync_minutes as u32).is_err() {
                     // Ungültiger Takt: Standard behalten.
                 }
                 done.accounts += 1;
@@ -571,12 +697,41 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
         };
         account_map.insert(a.id.clone(), id);
     }
-    let map_account = |id: &str| account_map.get(id).cloned().ok_or(Error::BackupFormat);
+    // Format 2: nur zuordnen, nie anlegen.
+    let mut absent = HashMap::new();
+    for a in m.settings.iter().flat_map(|s| &s.accounts) {
+        let id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM accounts WHERE id = ?1 OR lower(email) = lower(?2)
+                 ORDER BY id = ?1 DESC, created, id LIMIT 1",
+                params![a.id, a.email],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else {
+            absent.insert(a.id.as_str(), a.email.as_str());
+            done.missing_accounts.push(a.email.clone());
+            continue;
+        };
+        if account::signature(&tx, &id)?.is_empty() {
+            account::set_signature(&tx, &id, &a.signature)?;
+        }
+        account_map.insert(a.id.clone(), id);
+    }
+    // `None`: Das Konto fehlt hier noch und ist oben schon genannt.
+    let map_account = |id: &str| match account_map.get(id) {
+        Some(a) => Ok(Some(a.clone())),
+        None if absent.contains_key(id) => Ok(None),
+        None => Err(Error::BackupFormat),
+    };
 
     // Schlüssel über den normalen Import (prüft Format und Zuordnung).
     for k in &m.keys {
         let account = match (&k.account_id, k.secret) {
-            (Some(a), _) => Some(map_account(a)?),
+            (Some(a), _) => match map_account(a)? {
+                Some(a) => Some(a),
+                None => continue,
+            },
             (None, true) => return Err(Error::BackupFormat),
             (None, false) => None,
         };
@@ -594,7 +749,9 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
     }
 
     for d in &m.drafts {
-        let account = map_account(&d.account_id)?;
+        let Some(account) = map_account(&d.account_id)? else {
+            continue;
+        };
         let exists: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM drafts WHERE account_id = ?1 AND created = ?2
                             AND subject = ?3 AND body = ?4)",
@@ -644,7 +801,9 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
     }
 
     for o in &m.outbox {
-        let account = map_account(&o.account_id)?;
+        let Some(account) = map_account(&o.account_id)? else {
+            continue;
+        };
         let raw = get(blobs, o.raw)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM outbox WHERE account_id = ?1 AND raw = ?2)",
@@ -665,7 +824,7 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
 
     // DAV-Konten: gleiche Kennung, gleiche Adresse und Benutzer, oder das
     // eine Konto „Auf diesem Gerät“.
-    let mut dav_map = std::collections::HashMap::new();
+    let mut dav_map = HashMap::new();
     for a in &m.dav_accounts {
         let existing: Option<String> = tx
             .query_row(
@@ -684,7 +843,7 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
                     // Nur gültige Serveradressen übernehmen (gleiche Prüfung wie beim Anlegen).
                     crate::dav::client::parse_base(&a.url)?;
                 }
-                let id = crate::account::new_id();
+                let id = account::new_id();
                 tx.execute(
                     "INSERT INTO dav_accounts (id, name, url, username, local, active)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -757,6 +916,205 @@ pub fn restore(conn: &mut Connection, secret: &str, data: &[u8], now: i64) -> Re
             }
         }
     }
+    if let Some(s) = &m.settings {
+        let maps = Maps {
+            accounts: &account_map,
+            folders: restore_folders(&tx, &s.folders, &account_map)?,
+        };
+        restore_settings(&tx, s, &maps, &mut done)?;
+    }
     tx.commit()?;
     Ok(done)
+}
+
+/// Kennungen der Sicherung → Kennungen in diesem Tresor.
+struct Maps<'a> {
+    accounts: &'a HashMap<String, String>,
+    folders: HashMap<i64, i64>,
+}
+
+/// Ordnet die Ordner über Konto und Name zu. Für Konten ohne Ordner (noch
+/// nie abgeglichen) werden sie eingetragen, damit Regeln, Makros und
+/// Favoriten sofort gelten; der erste Abgleich gleicht die Liste mit dem
+/// Server ab. Ohne `uidvalidity`
+/// gilt der Posteingang weiter als nie abgeglichen: Regeln laufen nicht über
+/// den Altbestand.
+fn restore_folders(
+    conn: &Connection,
+    folders: &[FolderRec],
+    accounts: &HashMap<String, String>,
+) -> Result<HashMap<i64, i64>> {
+    let mut fresh = Vec::new();
+    for a in accounts.values() {
+        let any: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM folders WHERE account_id = ?1)",
+            [a],
+            |r| r.get(0),
+        )?;
+        if !any {
+            fresh.push(a);
+        }
+    }
+    let mut map = HashMap::new();
+    for f in folders {
+        let Some(account) = accounts.get(&f.account_id) else {
+            continue;
+        };
+        if fresh.contains(&account) {
+            conn.execute(
+                "INSERT OR IGNORE INTO folders (account_id, name, delimiter, special_use, selectable)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![account, f.name, f.delimiter, f.special_use, f.selectable],
+            )?;
+        }
+        let id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM folders WHERE account_id = ?1 AND name = ?2",
+                params![account, f.name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = id {
+            map.insert(f.id, id);
+        }
+    }
+    Ok(map)
+}
+
+/// Schreibt Konten und Ordner einer Regel um; `None`: etwas davon fehlt.
+fn map_rule(r: &Rule, maps: &Maps<'_>) -> Option<Rule> {
+    let mut r = r.clone();
+    if !r.account_id.is_empty() {
+        r.account_id = maps.accounts.get(&r.account_id)?.clone();
+    }
+    for c in &mut r.conditions {
+        match c.field {
+            Field::Account => c.value = maps.accounts.get(&c.value)?.clone(),
+            Field::Folder => c.value = maps.folders.get(&c.value.parse().ok()?)?.to_string(),
+            _ => {}
+        }
+    }
+    for a in &mut r.actions {
+        if let Action::Move { folder_id } = a {
+            *folder_id = *maps.folders.get(folder_id)?;
+        }
+    }
+    Some(r)
+}
+
+fn map_macro(m: &Macro, maps: &Maps<'_>) -> Option<Macro> {
+    let mut m = m.clone();
+    for s in &mut m.steps {
+        if let Step::Move { folder_id } = s {
+            *folder_id = *maps.folders.get(folder_id)?;
+        }
+    }
+    Some(m)
+}
+
+/// Zählt das Ergebnis eines Eintrags. Ein ungültiger Eintrag hält die
+/// Wiederherstellung nicht auf, wird aber genannt.
+fn count(
+    r: Result<bool>,
+    name: String,
+    n: &mut usize,
+    done: &mut (usize, Vec<String>),
+) -> Result<()> {
+    match r {
+        Ok(true) => *n += 1,
+        Ok(false) => done.0 += 1,
+        Err(Error::InvalidInput(_) | Error::NotFound | Error::AccountNotFound) => done.1.push(name),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+fn restore_settings(
+    conn: &Connection,
+    s: &Settings,
+    maps: &Maps<'_>,
+    done: &mut Contents,
+) -> Result<()> {
+    let mut rest = (0, Vec::new());
+    for l in &s.labels {
+        let name = format!("Label „{}“", l.name);
+        count(labels::restore(conn, l), name, &mut done.labels, &mut rest)?;
+    }
+    for r in &s.rules {
+        let res = map_rule(r, maps)
+            .ok_or(Error::NotFound)
+            .and_then(|r| rules::restore(conn, r));
+        let name = format!("Regel „{}“", r.name);
+        count(res, name, &mut done.rules, &mut rest)?;
+    }
+    for m in &s.macros {
+        let res = map_macro(m, maps)
+            .ok_or(Error::NotFound)
+            .and_then(|m| macros::restore(conn, m));
+        let name = format!("Makro „{}“", m.name);
+        count(res, name, &mut done.macros, &mut rest)?;
+    }
+    done.skipped += rest.0;
+    done.not_restored = rest.1;
+
+    let mut favs = favorites::list(conn)?;
+    for f in &s.favorites {
+        if let (Some(a), Some(id)) = (
+            maps.accounts.get(&f.account_id),
+            maps.folders.get(&f.folder_id),
+        ) && favs.len() < favorites::MAX_FAVORITES
+        {
+            let f = Favorite {
+                account_id: a.clone(),
+                folder_id: *id,
+            };
+            if !favs.contains(&f) {
+                favs.push(f);
+            }
+        }
+    }
+    favorites::set(conn, &favs)?;
+
+    let colors = favorites::colors(conn)?;
+    for (a, key) in &s.account_colors {
+        if let Some(a) = maps.accounts.get(a)
+            && !colors.contains_key(a)
+            && dstore::COLOR_KEYS.contains(&key.as_str())
+        {
+            favorites::set_color(conn, a, Some(key))?;
+        }
+    }
+    let order: Vec<String> = s
+        .account_order
+        .iter()
+        .filter_map(|a| maps.accounts.get(a).cloned())
+        .collect();
+    account::restore_order(conn, &order)?;
+    let have = sip::history(conn)?;
+    let calls: Vec<HistoryEntry> = s
+        .calls
+        .iter()
+        .filter(|c| !have.contains(c))
+        .cloned()
+        .collect();
+    if !calls.is_empty() {
+        sip::add_history(conn, calls)?;
+    }
+
+    let no_mail: bool = conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM messages)", [], |r| {
+        r.get(0)
+    })?;
+    for (key, v) in &s.plain {
+        if store::get_setting(conn, key)?.is_some() || v.len() > MAX_PLAIN {
+            continue;
+        }
+        if PLAIN.contains(&key.as_str()) || (key == SEARCH_ENCRYPTED && no_mail) {
+            store::set_setting(conn, key, v)?;
+        } else if key == SEARCH_ENCRYPTED && v == "1" {
+            done.not_restored
+                .push("Einstellung „Verschlüsselte Nachrichten durchsuchbar machen“".to_owned());
+        }
+    }
+    done.settings = true;
+    Ok(())
 }

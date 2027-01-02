@@ -169,15 +169,19 @@ pub fn create(conn: &Connection, new: NewAccount) -> Result<Account> {
     create_with_id(conn, &new_id(), new)
 }
 
+/// Kennung im Format von [`new_id`]?
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Wie [`create`], mit vorgegebener Kennung (Wiederherstellen aus einer
 /// Sicherung: dieselbe Kennung findet die Passwörter im Schlüsselbund
 /// wieder). Nur Kennungen im Format von [`new_id`].
 pub(crate) fn create_with_id(conn: &Connection, id: &str, new: NewAccount) -> Result<Account> {
-    if id.len() != 32
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !valid_id(id) {
         return Err(Error::InvalidInput("Kontokennung ist ungültig"));
     }
     let n = new.validate()?;
@@ -214,10 +218,20 @@ pub fn get(conn: &Connection, id: &str) -> Result<Account> {
 /// Reihenfolge der Konten (#150): Liste der Kennungen im Tresor.
 const ORDER_KEY: &str = "mail.account_order";
 
-fn order(conn: &Connection) -> Result<Vec<String>> {
+pub(crate) fn order(conn: &Connection) -> Result<Vec<String>> {
     Ok(crate::store::get_setting(conn, ORDER_KEY)?
         .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
         .unwrap_or_default())
+}
+
+/// Übernimmt eine Reihenfolge aus einer Sicherung, wenn noch keine gewählt
+/// ist.
+pub(crate) fn restore_order(conn: &Connection, ids: &[String]) -> Result<()> {
+    if ids.is_empty() || crate::store::get_setting(conn, ORDER_KEY)?.is_some() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(ids).map_err(|_| Error::InvalidInput("Reihenfolge"))?;
+    crate::store::set_setting(conn, ORDER_KEY, &json)
 }
 
 /// Konten in der gewählten Reihenfolge; ohne Wahl (oder für neue Konten,

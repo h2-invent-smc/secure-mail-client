@@ -98,6 +98,8 @@ describe("Kontextmenü der Nachrichtenliste", () => {
     await fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(screen.getByTestId("ctx-markieren"));
     await fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByTestId("ctx-makro"));
+    await fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(screen.getByTestId("ctx-loeschen"));
     await fireEvent.keyDown(menu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(screen.getByTestId("ctx-gelesen"));

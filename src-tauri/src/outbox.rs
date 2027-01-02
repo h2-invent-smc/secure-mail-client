@@ -409,7 +409,7 @@ pub async fn reply_info(
         .await
 }
 
-async fn forward_attachments(
+pub(crate) async fn forward_attachments(
     db: &VaultDb,
     account_id: &str,
     message_id: i64,

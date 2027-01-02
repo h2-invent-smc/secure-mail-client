@@ -221,3 +221,35 @@ Festplattenverschlüsselung des Systems (FileVault, BitLocker, LUKS) und geschü
 - Verschlüsselte Nachrichten bleiben verschlüsselt. Lesbar sind sie nur, wenn im Zielkonto der passende
   private Schlüssel hinterlegt ist; darauf weist eine Rückfrage hin.
 - Nachrichten über 25 MiB werden nicht verschoben.
+
+## Makros
+
+- Ein Makro läuft nur, wenn der Nutzer es an ausgewählten Nachrichten auslöst, nie beim Abgleich. Text und
+  Empfänger einer Weiterleitung stehen im Makro (im Tresor). Der Inhalt einer Nachricht löst nichts aus; er bestimmt
+  nur die Antwortadresse, wie bei jeder Antwort.
+- Vor jedem Versand fragt die Oberfläche nach. Höchstens 100 Nachrichten auf einmal; der Kern nimmt je Aufruf
+  höchstens 20 an.
+- Reihenfolge im Kern: markieren, senden, verschieben. Alle E-Mails zu einer Nachricht werden zuerst gebaut und
+  gemeinsam in den Postausgang gelegt. Fehlt ein nötiger Schlüssel, geht keine davon hinaus. Verschlüsselte
+  Originale werden nur verschlüsselt beantwortet oder weitergeleitet.
+- Nach einer Sperre läuft ein Makro nicht weiter, auch nicht nach erneutem Entsperren.
+- Grenze: Nach einem Fehler beim Verschieben sind die E-Mails schon gesendet. Die Meldung sagt das; ein zweiter
+  Versuch würde erneut senden.
+
+## Sicherung
+
+- Enthalten sind auch Regeln und Makros mit ihren Texten und Adressen sowie die Anrufliste. Wer Datei und
+  Wiederherstellungsgeheimnis hat, liest sie.
+- Nicht enthalten: Konten (nur die Adresse zur Zuordnung, Signatur und Ordnernamen), Kalender,
+  Entwürfe, Relay, Passwörter, Token, das Wiederherstellungsgeheimnis und die Anmeldungen bei Telefon, Chat und Meetling.
+  Einfache Einstellungen kommen nur über eine feste Liste hinein und heraus (`PLAIN` in
+  `crates/mailkern/src/backup.rs`).
+- Entwürfe auf diesem Gerät, Termine im Kalender auf diesem Gerät und Kalender- oder Kontaktänderungen,
+  die noch nicht beim Server sind, gehen bei einer Neuinstallation verloren. Nach dem Sichern nennt die
+  App die Zahl der Entwürfe und Termine.
+- Private Schlüssel kommen erst zurück, wenn das Konto mit derselben Adresse wieder eingerichtet ist.
+- Regeln und Makros durchlaufen beim Wiederherstellen dieselbe Prüfung wie beim Speichern. Der erste
+  Abgleich danach gilt als erster: Regeln laufen nicht über vorhandene Nachrichten.
+- „Verschlüsselte Nachrichten durchsuchbar machen“ wird nur übernommen, solange keine Nachrichten da sind.
+- Erscheinungsbild, Mitteilungen und Update-Suche liegen außerhalb des Tresors und werden nach den
+  Tresordaten geschrieben. Scheitert das, nennt die App den Teil; die Tresordaten bleiben übernommen.

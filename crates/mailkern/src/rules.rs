@@ -315,7 +315,7 @@ pub fn validate(conn: &Connection, r: &Rule) -> Result<()> {
     Ok(())
 }
 
-fn junk_folder(conn: &Connection, account: &str) -> Result<Option<i64>> {
+pub(crate) fn junk_folder(conn: &Connection, account: &str) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT id FROM folders WHERE account_id = ?1 AND special_use = 'junk' AND selectable = 1
@@ -350,6 +350,33 @@ pub fn save(conn: &Connection, mut r: Rule) -> Result<Rule> {
     }
     put_json(conn, RULES, &all)?;
     Ok(r)
+}
+
+/// Nimmt eine Regel aus einer Sicherung auf; Konten und Ordner müssen schon
+/// auf diesen Tresor umgeschrieben sein. `false`: Die Regel gibt es schon
+/// (gleiche Kennung oder gleicher Inhalt), sie bleibt unverändert.
+pub(crate) fn restore(conn: &Connection, mut r: Rule) -> Result<bool> {
+    r.normalize();
+    let mut all = list(conn)?;
+    if all.iter().any(|x| {
+        x.id == r.id
+            || Rule {
+                id: r.id.clone(),
+                ..x.clone()
+            } == r
+    }) {
+        return Ok(false);
+    }
+    validate(conn, &r)?;
+    if all.len() >= MAX_RULES {
+        return Err(invalid("Zu viele Regeln (höchstens 100)"));
+    }
+    if !crate::account::valid_id(&r.id) {
+        r.id = crate::account::new_id();
+    }
+    all.push(r);
+    put_json(conn, RULES, &all)?;
+    Ok(true)
 }
 
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
@@ -765,7 +792,7 @@ async fn apply<D: Db>(
     Ok(rep)
 }
 
-async fn set_junk<D: Db>(
+pub(crate) async fn set_junk<D: Db>(
     db: &D,
     session: &mut ImapSession,
     account: &str,

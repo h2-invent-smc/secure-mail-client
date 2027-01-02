@@ -164,6 +164,30 @@ pub fn create(conn: &Connection, name: &str) -> Result<Label> {
     Ok(label)
 }
 
+/// Nimmt ein Label aus einer Sicherung auf. `false`: Schlüsselwort oder Name
+/// gibt es schon; das vorhandene Label bleibt.
+pub(crate) fn restore(conn: &Connection, l: &Label) -> Result<bool> {
+    let name = validate_name(&l.name)?;
+    if !valid_keyword(&l.keyword) || l.keyword.starts_with('$') {
+        return Err(invalid("Labelname enthält unzulässige Zeichen"));
+    }
+    let mut labels = list(conn)?;
+    if name_taken(&labels, &name, None)
+        || labels
+            .iter()
+            .any(|x| x.keyword.eq_ignore_ascii_case(&l.keyword))
+    {
+        return Ok(false);
+    }
+    if labels.len() >= MAX_LABELS {
+        return Err(invalid("Zu viele Labels (höchstens 100)"));
+    }
+    // Eine unbekannte Farbe verwirft `list`.
+    labels.push(Label { name, ..l.clone() });
+    save(conn, &labels)?;
+    Ok(true)
+}
+
 /// Benennt ein Label um (Schlüsselwort bleibt).
 pub fn rename(conn: &Connection, keyword: &str, name: &str) -> Result<Label> {
     let name = validate_name(name)?;

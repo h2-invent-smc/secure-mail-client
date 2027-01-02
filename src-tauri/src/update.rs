@@ -93,7 +93,7 @@ impl Updates {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Settings {
+pub(crate) struct Settings {
     check_on_start: bool,
 }
 
@@ -105,7 +105,7 @@ impl Default for Settings {
     }
 }
 
-fn load_settings(dir: &Path) -> Settings {
+pub(crate) fn load_settings(dir: &Path) -> Settings {
     std::fs::read(dir.join(SETTINGS_FILE))
         .ok()
         .filter(|d| d.len() <= 1024)
@@ -113,7 +113,7 @@ fn load_settings(dir: &Path) -> Settings {
         .unwrap_or_default()
 }
 
-fn store_settings(dir: &Path, s: Settings) -> std::io::Result<()> {
+pub(crate) fn store_settings(dir: &Path, s: Settings) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{SETTINGS_FILE}.tmp"));
     std::fs::write(

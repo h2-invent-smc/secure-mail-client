@@ -53,6 +53,19 @@ export interface BackupContents {
   attachments: number;
   outbox: number;
   davItems: number;
+  labels: number;
+  rules: number;
+  macros: number;
+  /** Einstellungen und Ansichten sind enthalten. */
+  settings: boolean;
+  /** Termine im Kalender auf diesem Gerät, die nicht gesichert wurden. */
+  localEvents: number;
+  /** Entwürfe auf diesem Gerät, die nicht gesichert wurden. */
+  localDrafts: number;
+  /** Adressen von Konten, die noch fehlen. */
+  missingAccounts: string[];
+  /** Namen von Einträgen, die nicht übernommen werden konnten. */
+  notRestored: string[];
   skipped: number;
 }
 
@@ -165,6 +178,8 @@ export const aliasDelete = (accountId: string, id: number) => invoke<void>("alia
 export const sendersList = () => invoke<Senders>("senders_list");
 /** Ereignis im Fenster, wenn sich Konten oder ihre Reihenfolge ändern. */
 export const ACCOUNTS_CHANGED = "smc:accounts";
+/** Ereignis im Fenster, nachdem eine Sicherung wiederhergestellt wurde. */
+export const RESTORED = "smc:restored";
 /** Ändert ein Konto. `password` nur bei neuem Passwort oder geändertem Server, Port oder Benutzernamen. */
 export const updateAccount = (id: string, input: AccountInput, password: string | null) =>
   invoke<Account>("update_account", { id, input, password });
@@ -284,6 +299,42 @@ export const rulesReorder = (id: string, up: boolean) => invoke<void>("rules_reo
 export const rulesLog = () => invoke<RuleLogEntry[]>("rules_log");
 export const rulesRun = (accountId: string, folderId: number) =>
   invoke<{ rules: number; messages: number; errors: number }>("rules_run", { accountId, folderId });
+
+// Makros: Schritte, die der Nutzer von Hand auf Nachrichten anwendet.
+export type MacroStep =
+  | { kind: "markRead" }
+  | { kind: "markUnread" }
+  | { kind: "flag" }
+  | { kind: "label"; keyword: string }
+  | { kind: "reply"; text: string }
+  | { kind: "forward"; to: string[]; text: string }
+  | { kind: "spam" }
+  | { kind: "move"; folderId: number };
+export interface Macro {
+  id: string;
+  name: string;
+  steps: MacroStep[];
+}
+/** `done`: vollständig bearbeitet, `moved`: nicht mehr im Ordner, `sent`:
+ *  angenommene Antworten und Weiterleitungen, `error`: erster Fehler. */
+export interface MacroReport {
+  done: number[];
+  moved: number[];
+  sent: number;
+  error: string | null;
+}
+/** Fensterereignis: Makros wurden in den Einstellungen geändert. */
+export const MACROS_CHANGED = "smc:makros";
+const macrosChanged = <T,>(r: T): T => {
+  window.dispatchEvent(new Event(MACROS_CHANGED));
+  return r;
+};
+export const macrosList = () => invoke<Macro[]>("macros_list");
+export const macrosSave = (item: Macro) => invoke<Macro>("macros_save", { item }).then(macrosChanged);
+export const macrosDelete = (id: string) => invoke<void>("macros_delete", { id }).then(macrosChanged);
+export const macrosReorder = (id: string, up: boolean) => invoke<void>("macros_reorder", { id, up }).then(macrosChanged);
+export const macroRun = (id: string, accountId: string, folderId: number, messageIds: number[]) =>
+  invoke<MacroReport>("macro_run", { id, accountId, folderId, messageIds });
 
 export interface AttachmentInfo {
   index: number;

@@ -29,7 +29,7 @@
 
   let view = $state<View>("loading");
   let settingsOpen = $state(false);
-  let settingsTab = $state<"telefon" | "chat" | undefined>(undefined);
+  let settingsTab = $state<"telefon" | "chat" | "makros" | undefined>(undefined);
   // Bereich: Mail, Kalender, Kontakte, Telefon oder Chat (nur für diese Sitzung).
   let mode = $state<Mode>("mail");
   let composeTo = $state<{ address: string; cc?: string; bcc?: string; subject?: string; body?: string } | null>(null);
@@ -288,7 +288,12 @@
     <div class="area">
       {#key viewGen}
         {#if mode === "mail"}
-          <Mailbox onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} {composeTo} />
+          <Mailbox
+            onsettings={(tab) => {
+              settingsTab = tab;
+              settingsOpen = true;
+            }}
+            onlock={doLock} onmode={setMode} {composeTo} />
         {:else if mode === "calendar"}
           <Calendar draft={eventDraft} onsettings={() => (settingsOpen = true)} onlock={doLock} onmode={setMode} />
         {:else if mode === "phone"}

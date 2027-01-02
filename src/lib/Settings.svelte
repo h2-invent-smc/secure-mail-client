@@ -5,7 +5,7 @@
   import RotateKeySettings from "./RotateKeySettings.svelte";
   import RelaySettings from "./RelaySettings.svelte";
   import LabelSettings from "./LabelSettings.svelte";
-  import RulesSettings from "./RulesSettings.svelte";
+  import AutomationSettings from "./AutomationSettings.svelte";
   import StartSettings from "./StartSettings.svelte";
   import HtmlDefaultSettings from "./HtmlDefaultSettings.svelte";
   import FlagColorSettings from "./FlagColorSettings.svelte";
@@ -17,7 +17,7 @@
   import WorkHoursSettings from "./WorkHoursSettings.svelte";
   import ContactSettings from "./ContactSettings.svelte";
   // Einstellungen als Dialog mit Reitern: Konten, Kalender, Kontakte,
-  // Schlüssel, Mitteilungen, Sicherheit, Relay, Regeln, Darstellung.
+  // Schlüssel, Mitteilungen, Sicherheit, Relay, Regeln & Makros, Darstellung.
   import { onMount } from "svelte";
   import * as api from "./api";
   import Accounts from "./Accounts.svelte";
@@ -31,7 +31,7 @@
   import { prefs } from "./prefs.svelte";
   import { THEME_PREFS, type ThemePref } from "./theme";
 
-  let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab } = $props();
+  let props: { autoLockMinutes: number; onclose?: () => void; initialTab?: Tab | "makros" } = $props();
 
   type Tab = "konten" | "kalender" | "kontakte" | "meetling" | "telefon" | "chat" | "schluessel" | "mitteilungen" | "sicherheit" | "relay" | "regeln" | "darstellung";
   const TABS: { id: Tab; label: string; icon: string }[] = [
@@ -47,7 +47,7 @@
     { id: "mitteilungen", label: "Mitteilungen", icon: "bell" },
     { id: "sicherheit", label: "Sicherheit", icon: "lock" },
     { id: "relay", label: "Relay", icon: "relay" },
-    { id: "regeln", label: "Regeln", icon: "rules" },
+    { id: "regeln", label: "Regeln & Makros", icon: "rules" },
     { id: "darstellung", label: "Darstellung", icon: "eye" },
   ];
   let tab = $state<Tab>("konten");
@@ -67,7 +67,7 @@
   let autoLockMinutes = $state(0);
   $effect.pre(() => {
     autoLockMinutes = props.autoLockMinutes;
-    if (props.initialTab) tab = props.initialTab;
+    if (props.initialTab) tab = props.initialTab === "makros" ? "regeln" : props.initialTab;
   });
   let oldPassword = $state("");
   let newPassword = $state("");
@@ -194,7 +194,7 @@
       {:else if tab === "schluessel"}
         <Keys />
       {:else if tab === "regeln"}
-        <RulesSettings />
+        <AutomationSettings initial={props.initialTab === "makros" ? "makros" : "regeln"} />
       {:else if tab === "relay"}
         <div class="cards">
           <section class="card" aria-labelledby="relay-titel"><RelaySettings /></section>
@@ -221,7 +221,7 @@
 
           <section class="card">
             <h2>Master-Passwort ändern</h2>
-            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen; mit einer Sicherung bleiben Schlüssel und Entwürfe trotzdem erhalten.</p>
+            <p class="hint">Schützt den Tresor mit allen Nachrichten, Entwürfen und privaten Schlüsseln. Es lässt sich nicht wiederherstellen; mit einer Sicherung bleiben private Schlüssel und Einstellungen trotzdem erhalten.</p>
             <form onsubmit={(e) => { e.preventDefault(); changePassword(); }}>
               <label>Aktuelles Passwort
                 <input type="password" autocomplete="current-password" bind:value={oldPassword} required />
